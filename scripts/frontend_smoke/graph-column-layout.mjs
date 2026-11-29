@@ -98,6 +98,12 @@ function target(id) {
 function nodeXs() {
   return JSON.parse(vm.runInContext('JSON.stringify(graphView.nodes.reduce(function(a,n){ a[n.id] = n.x; return a; }, {}))', sandbox));
 }
+function orderByY(nodes) {
+  return nodes.slice().sort((a, b) => a.y - b.y).map(n => n.id).join(',');
+}
+function ySnapshot(nodes) {
+  return nodes.map(n => n.id + ':' + n.y).join(',');
+}
 
 check('列几何: 列宽随最宽节点、窄节点居中、列缝 32 不放大', () => {
   const prev = capture();
@@ -321,6 +327,175 @@ check('自动整理: 同父子卡聚簇、簇序跟父节点上下顺序、簇�
     vm.runInContext('autoArrangeGraph()', sandbox);
     const twice = nodes.map(n => n.id + ':' + n.y).join(',');
     if (once !== twice) throw new Error('整理两次不是定点：' + once + ' vs ' + twice);
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 团内按父卡输出端口排，同端口才按 y', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'p', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'c0', x: 452, y: 100, w: 200, h: 60 },
+        { id: 'c1', x: 452, y: 0, w: 200, h: 60 },
+        { id: 'c2', x: 452, y: -100, w: 200, h: 60 },
+        { id: 'c3', x: 452, y: 50, w: 200, h: 60 },
+        { id: 'c4', x: 452, y: -50, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'p', to: 'c0', type: 'primary', fromPort: 'out-0' },
+        { from: 'p', to: 'c1', type: 'primary', fromPort: 'out-1' },
+        { from: 'p', to: 'c2', type: 'primary', fromPort: 'out-2' },
+        { from: 'p', to: 'c3', type: 'primary', fromPort: 'out-1' },
+        { from: 'p', to: 'c4', type: 'primary', fromPort: 'out-1' },
+      ],
+      layerOf: { p: 0, c0: 1, c1: 1, c2: 1, c3: 1, c4: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id !== 'p'));
+    if (order !== 'c0,c4,c1,c3,c2') throw new Error('团内应按端口排、同端口按 y：' + order);
+    const once = ySnapshot(nodes);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodes) !== once) throw new Error('二次整理不是定点');
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 无锚卡按自身 y 插在团之间，不再落列尾', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'a', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'b', x: 140, y: 200, w: 200, h: 60 },
+        { id: 'a1', x: 452, y: -300, w: 200, h: 60 },
+        { id: 'a2', x: 452, y: -100, w: 200, h: 60 },
+        { id: 'f', x: 452, y: 0, w: 200, h: 60 },
+        { id: 'b1', x: 452, y: 100, w: 200, h: 60 },
+        { id: 'b2', x: 452, y: 300, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'a', to: 'a1', type: 'primary' },
+        { from: 'a', to: 'a2', type: 'primary' },
+        { from: 'b', to: 'b1', type: 'primary' },
+        { from: 'b', to: 'b2', type: 'primary' },
+      ],
+      layerOf: { a: 0, b: 0, a1: 1, a2: 1, f: 1, b1: 1, b2: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id !== 'a' && n.id !== 'b'));
+    if (order !== 'a1,a2,f,b1,b2') throw new Error('无锚卡应插在团之间：' + order);
+    const once = ySnapshot(nodes);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodes) !== once) throw new Error('二次整理不是定点');
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 无锚卡夹在团内时让到团外最近一侧，团不拆', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'a', x: 140, y: 0, w: 200, h: 60 },
+        { id: 'fTop', x: 452, y: -150, w: 200, h: 60 },
+        { id: 'a1', x: 452, y: -200, w: 200, h: 60 },
+        { id: 'a2', x: 452, y: 0, w: 200, h: 60 },
+        { id: 'a3', x: 452, y: 200, w: 200, h: 60 },
+        { id: 'fBottom', x: 452, y: 150, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'a', to: 'a1', type: 'primary' },
+        { from: 'a', to: 'a2', type: 'primary' },
+        { from: 'a', to: 'a3', type: 'primary' },
+      ],
+      layerOf: { a: 0, fTop: 1, a1: 1, a2: 1, a3: 1, fBottom: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id !== 'a'));
+    if (order !== 'fTop,a1,a2,a3,fBottom') throw new Error('团内无锚卡应让到团外：' + order);
+    const ids = order.split(',');
+    const aIdx = ['a1', 'a2', 'a3'].map(id => ids.indexOf(id));
+    if (aIdx[1] !== aIdx[0] + 1 || aIdx[2] !== aIdx[1] + 1) throw new Error('团被拆开：' + order);
+    const once = ySnapshot(nodes);
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    if (ySnapshot(nodes) !== once) throw new Error('二次整理不是定点');
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 父卡在右侧的无锚卡按自身 y 插空，不落列尾', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'q', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'r', x: 140, y: 200, w: 200, h: 60 },
+        { id: 'q1', x: 452, y: -200, w: 200, h: 60 },
+        { id: 'c', x: 452, y: 0, w: 200, h: 60 },
+        { id: 'r1', x: 452, y: 200, w: 200, h: 60 },
+        { id: 'pRight', x: 764, y: -500, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'q', to: 'q1', type: 'primary' },
+        { from: 'r', to: 'r1', type: 'primary' },
+        { from: 'pRight', to: 'c', type: 'primary' },
+      ],
+      layerOf: { q: 0, r: 0, q1: 1, c: 1, r1: 1, pRight: 2 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id === 'q1' || n.id === 'c' || n.id === 'r1'));
+    if (order !== 'q1,c,r1') throw new Error('父在右侧的卡应插在团之间：' + order);
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 父卡同列的无锚卡按自身 y 排，不落列尾', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        { id: 'a', x: 140, y: -200, w: 200, h: 60 },
+        { id: 'a1', x: 452, y: -200, w: 200, h: 60 },
+        { id: 'pSame', x: 452, y: -500, w: 200, h: 60 },
+        { id: 'cSame', x: 452, y: -400, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'a', to: 'a1', type: 'primary' },
+        { from: 'pSame', to: 'cSame', type: 'primary' },
+      ],
+      layerOf: { a: 0, a1: 1, pSame: 1, cSame: 1 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id !== 'a'));
+    if (order !== 'pSame,cSame,a1') throw new Error('父同列的无锚卡应按 y 排：' + order);
+    return true;
+  } finally { restore(prev); }
+});
+
+check('自动整理: 父卡跨多列时按父卡上下位置排，不按列号', () => {
+  const prev = capture();
+  try {
+    const nodes = seed({
+      nodes: [
+        // 每个父列各放两张卡：单张会被整列居中到 y=0，测不出跨列上下差。
+        { id: 'p0', x: 140, y: 500, w: 200, h: 60 },
+        { id: 'x0', x: 140, y: -500, w: 200, h: 60 },
+        { id: 'p1', x: 452, y: -500, w: 200, h: 60 },
+        { id: 'x1', x: 452, y: 500, w: 200, h: 60 },
+        { id: 'c0', x: 764, y: 0, w: 200, h: 60 },
+        { id: 'c1', x: 764, y: 0, w: 200, h: 60 },
+      ],
+      edges: [
+        { from: 'p0', to: 'c0', type: 'primary' },
+        { from: 'p1', to: 'c1', type: 'primary' },
+      ],
+      layerOf: { p0: 0, x0: 0, p1: 1, x1: 1, c0: 2, c1: 2 },
+    });
+    vm.runInContext('autoArrangeGraph()', sandbox);
+    const order = orderByY(nodes.filter(n => n.id === 'c0' || n.id === 'c1'));
+    if (order !== 'c1,c0') throw new Error('簇序应先按父卡上下位置：' + order);
     return true;
   } finally { restore(prev); }
 });

@@ -260,7 +260,8 @@ function _graphLayerIndexMap(nodes, edges, overrides) {
 }
 
 // 父节点表（自动整理列内聚类用）：每个节点只认第一条结构入边，草稿/联系横连不算——
-// 与 _graphLayerIndexMap 的分层口径逐条一致，别单独放宽。返回 {子 id: 父 id}。
+// 与 _graphLayerIndexMap 的分层口径逐条一致，别单独放宽。返回 {子 id: {parent, port}}；
+// port 是这条入边的 fromPort，团内按父卡输出端口排序时要用（2026-11-29）。
 function _graphParentMap(nodes, edges) {
   const map = {};
   const byId = {};
@@ -268,9 +269,17 @@ function _graphParentMap(nodes, edges) {
   (edges || []).forEach(e => {
     if (!e || e.draft || e.link) return;
     if (!byId[e.from] || !byId[e.to]) return; // 指向图外/草稿的边不建父关系
-    if (!Object.prototype.hasOwnProperty.call(map, e.to)) map[e.to] = e.from;
+    if (!Object.prototype.hasOwnProperty.call(map, e.to)) {
+      map[e.to] = { parent: e.from, port: e.fromPort || '' };
+    }
   });
   return map;
+}
+
+// fromPort（out-0/out-1/…）→ 端口序号；缺端口/旧数据落到 Infinity（团内排最后，再按 y）。
+function _graphPortIndex(port) {
+  const m = /^out-(\d+)$/.exec(String(port || ''));
+  return m ? Number(m[1]) : Infinity;
 }
 
 // 列清单：唯一事实源。opts 可传 nodes/edges/overrides/layerMap/excludeIds。
@@ -897,9 +906,11 @@ function autoArrangeGraph(preservePinned) {
   _realignGraphColumns({ force: true, silentUpdate: true, silentEdges: true });
 
   // 4) 列内排序：同一父节点的子卡聚成一簇，簇与簇之间按父节点的纵向顺序排；
-  //    簇内仍按用户摆的当前 y（同簇才谈「用户顺序」，跨簇不再让 y 把两家的孩子交错）。
+  //    簇内按父卡输出端口（out-N）排，同一端口再按用户摆的 y。
   //    父节点必须先定序，所以按列从左到右处理，用父节点的终点 y 当簇锚。
-  //    找不到锚的卡（无父边、父节点同列或在右侧、父节点不在本图）落到列尾，按自身 y 排。
+  //    无锚卡（无父边、父节点同列或在右侧、父节点不在本图）不再整段落列尾：
+  //    按自身 y 插到团与团之间的空隙；正好夹在某个团内部时，挪到该团上方或下方
+  //    （离团心近的那一侧），团保持完整。2026-11-29 用户拍板。
   const parentOf = _graphParentMap(graphView.nodes, graphView.edges);
   const colsInOrder = _graphColumns().slice().sort((a, b) => a.layer - b.layer);
   const colIndexOf = {};
@@ -907,35 +918,92 @@ function autoArrangeGraph(preservePinned) {
   const finalY = {};
   colsInOrder.forEach((col, ci) => {
     if (!col.members.length) return;
-    const keyed = col.members.map(n => {
-      const pid = parentOf[n.id];
+    const clusters = new Map();
+    const singles = [];
+    col.members.forEach(n => {
+      const info = parentOf[n.id];
+      const pid = info ? info.parent : null;
       const pci = pid != null ? colIndexOf[pid] : undefined;
       const anchored = pci != null && pci < ci && finalY[pid] != null;
-      return { node: n, pci: anchored ? pci : Infinity, py: anchored ? finalY[pid] : Infinity };
-    });
-    keyed.sort((A, B) => {
-      if (A.pci !== B.pci) {
-        if (A.pci === Infinity) return 1;   // 无锚的整段排在有锚的簇之后
-        if (B.pci === Infinity) return -1;
-        return A.pci - B.pci;               // 父节点在更左的列 → 簇更靠前
+      if (!anchored) { singles.push(n); return; }
+      let cluster = clusters.get(pid);
+      if (!cluster) {
+        cluster = { pid: pid, pci: pci, py: finalY[pid], items: [] };
+        clusters.set(pid, cluster);
       }
-      if (A.py !== B.py) {
-        if (A.py === Infinity) return 1;
-        if (B.py === Infinity) return -1;
-        return A.py - B.py;                 // 簇序 = 父节点自上而下的顺序
-      }
-      if (A.node.y !== B.node.y) return A.node.y - B.node.y; // 簇内＝用户摆的顺序
-      return A.node.id < B.node.id ? -1 : (A.node.id > B.node.id ? 1 : 0);
+      cluster.items.push({ node: n, port: _graphPortIndex(info.port) });
     });
+    const clusterList = Array.from(clusters.values()).sort((A, B) => {
+      if (A.py !== B.py) return A.py - B.py;       // 簇序 = 父节点自上而下的顺序
+      if (A.pci !== B.pci) return A.pci - B.pci;   // 父节点同高时，靠左的列先
+      return A.pid < B.pid ? -1 : (A.pid > B.pid ? 1 : 0);
+    });
+    clusterList.forEach(cluster => {
+      cluster.items.sort((A, B) => {
+        if (A.port !== B.port) {
+          if (A.port === Infinity) return 1;
+          if (B.port === Infinity) return -1;
+          return A.port - B.port;                  // 团内 = 父卡输出端口顺序
+        }
+        if (A.node.y !== B.node.y) return A.node.y - B.node.y; // 同端口再按用户 y
+        return A.node.id < B.node.id ? -1 : (A.node.id > B.node.id ? 1 : 0);
+      });
+      // 预计算本团当前纵向跨度：给无锚卡选「团前/团后」用。
+      cluster.top = Infinity;
+      cluster.bottom = -Infinity;
+      cluster.items.forEach(item => {
+        const h = _layoutNodeSize(item.node).h;
+        cluster.top = Math.min(cluster.top, item.node.y - h / 2);
+        cluster.bottom = Math.max(cluster.bottom, item.node.y + h / 2);
+      });
+      cluster.mid = (cluster.top + cluster.bottom) / 2;
+    });
+    // 无锚卡按自身 y 分到团与团之间的空隙；夹在团内就按离团心远近让到团前/团后。
+    const gaps = Array.from({ length: clusterList.length + 1 }, () => []);
+    singles.forEach(n => {
+      let best = null;
+      let bestDist = Infinity;
+      clusterList.forEach((cluster, idx) => {
+        if (n.y >= cluster.top && n.y <= cluster.bottom) {
+          const dist = Math.abs(n.y - cluster.mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { idx: idx, before: n.y < cluster.mid };
+          }
+        }
+      });
+      if (!best) {
+        clusterList.forEach((cluster, idx) => {
+          const dist = Math.abs(n.y - cluster.mid);
+          if (dist < bestDist) {
+            bestDist = dist;
+            best = { idx: idx, before: n.y < cluster.mid };
+          }
+        });
+      }
+      if (!best) gaps[0].push(n);
+      else gaps[best.before ? best.idx : best.idx + 1].push(n);
+    });
+    gaps.forEach(gap => gap.sort((a, b) => {
+      if (a.y !== b.y) return a.y - b.y;
+      return a.id < b.id ? -1 : (a.id > b.id ? 1 : 0);
+    }));
+    const ordered = [];
+    for (let i = 0; i <= clusterList.length; i++) {
+      gaps[i].forEach(n => ordered.push(n));
+      if (i < clusterList.length) {
+        clusterList[i].items.forEach(item => ordered.push(item.node));
+      }
+    }
     let total = 0;
-    keyed.forEach(k => { total += _layoutNodeSize(k.node).h; });
-    total += GRAPH_COL_STACK_GAP * (keyed.length - 1);
+    ordered.forEach(n => { total += _layoutNodeSize(n).h; });
+    total += GRAPH_COL_STACK_GAP * (ordered.length - 1);
     let cursor = -total / 2;
-    keyed.forEach(k => {
-      const h = _layoutNodeSize(k.node).h;
-      k.node.y = Math.round(cursor + h / 2);
+    ordered.forEach(n => {
+      const h = _layoutNodeSize(n).h;
+      n.y = Math.round(cursor + h / 2);
       cursor += h + GRAPH_COL_STACK_GAP;
-      finalY[k.node.id] = k.node.y;
+      finalY[n.id] = n.y;
     });
   });
 
