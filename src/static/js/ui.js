@@ -539,7 +539,13 @@ function showToast(msg, duration = null, opts) {
   toast.style.pointerEvents = wantCopy ? 'auto' : 'none';
   // 时长只认 toastMsg 的两个常量：显式传了听调用方的，没传时报错类走长档
   const life = duration == null ? (wantCopy ? TOAST_MS_LONG : TOAST_MS) : duration;
-  requestAnimationFrame(() => {
+  // T612：计时器可能先于点亮帧跑完（主线程被长任务堵住／标签页在后台时 rAF 挂起），
+  // 那时 _hiding 已置位、计时器已清空，再点亮就没人负责关掉＝永久停留。
+  // 旧帧一并取消，避免上一条 toast 的残留帧点亮新内容。
+  if (toast._raf) cancelAnimationFrame(toast._raf);
+  toast._raf = requestAnimationFrame(() => {
+    toast._raf = 0;
+    if (toast._hiding) return;
     toast.style.opacity = '1';
     toast.style.transform = 'translateX(-50%) translateY(0)';
   });
@@ -554,6 +560,7 @@ function _toastArm(toast, ms) {
   toast._hiding = false;
   toast._timer = setTimeout(() => {
     toast._hiding = true;
+    if (toast._raf) { cancelAnimationFrame(toast._raf); toast._raf = 0; }
     toast.style.opacity = '0';
     toast.style.transform = 'translateX(-50%) translateY(10px)';
     // 兜底②：淡出不是移除节点，透明条若仍可交互会继续吃鼠标事件、
@@ -578,6 +585,7 @@ function _toastDismiss(toast) {
   clearTimeout(toast._pauseTimer);
   toast._paused = false;
   toast._hiding = true;
+  if (toast._raf) { cancelAnimationFrame(toast._raf); toast._raf = 0; }
   toast.style.opacity = '0';
   toast.style.transform = 'translateX(-50%) translateY(10px)';
   toast.style.pointerEvents = 'none';

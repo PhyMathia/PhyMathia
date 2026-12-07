@@ -2343,6 +2343,65 @@ check('报错 toast 不会赖着不走：暂停有兜底／淡出禁交互／重
   return true;
 });
 
+// T612（2026-12-07）：淡出可被「点亮帧」反超。showToast 用 rAF 置 opacity:1，
+// 主线程长任务／后台标签页会把 rAF 挂到计时器之后：计时器先置 0 并清空自己，
+// 迟到的 rAF 再点亮＝永久停留。用例把 toast 段抽到独立 vm，按「计时器先跑、
+// 点亮帧后到」的真实顺序回放；cancelAnimationFrame 故意留空桩，逼源码里的
+// _hiding 守卫自己兜底（真机即便取消失败也不许复亮）。
+check('toast 淡出不被点亮帧反超：计时器先跑完仍保持隐藏（T612）', () => {
+  const src = fs.readFileSync('src/static/js/ui.js', 'utf8');
+  const start = src.indexOf('// ====== 简易 Toast ======');
+  const end = src.indexOf('function showCompletionCard');
+  if (start < 0 || end <= start) throw new Error('ui.js 未找到 toast 段（切片标记变了？）');
+  const toast = { style: {}, _hiding: false, addEventListener() {} };
+  let timers = [];
+  let frames = [];
+  let nextTimerId = 0;
+  const timerFns = new Map();
+  const ctx = vm.createContext({
+    TOAST_MS: 2500,
+    TOAST_MS_LONG: 3600,
+    UI_ICON_SVG: { clipboard: '<svg/>', check: '<svg/>' },
+    escapeHtml: (t) => String(t == null ? '' : t),
+    navigator: { clipboard: { writeText: async () => {} } },
+    window: { addEventListener() {} },
+    document: {
+      addEventListener() {},
+      body: { appendChild() {} },
+      getElementById: () => toast,
+      createElement: () => toast,
+    },
+    requestAnimationFrame: (cb) => { frames.push(cb); return frames.length; },
+    // 故意不实现取消：模拟「取消已来不及」的环境，守卫生效才绿
+    cancelAnimationFrame: () => {},
+    setTimeout: (fn) => { const id = ++nextTimerId; timerFns.set(id, fn); timers.push(id); return id; },
+    clearTimeout: (id) => { timerFns.delete(id); timers = timers.filter((x) => x !== id); },
+  });
+  vm.runInContext(src.slice(start, end), ctx, { filename: 'ui.js#toast' });
+  const call = (expr) => vm.runInContext(expr, ctx);
+  // ① 计时器先跑完（长任务／后台标签页），迟到帧不许再点亮
+  call('showToast("第一条提示", 100)');
+  if (!timers.length || !frames.length) throw new Error('showToast 未同时装计时器与点亮帧');
+  timerFns.get(timers.shift())();
+  if (toast.style.opacity !== '0' || !toast._hiding) throw new Error('计时器到时未淡出');
+  frames.shift()();
+  if (toast.style.opacity !== '0') throw new Error('迟到的点亮帧把已淡出的 toast 又点亮了（永久停留）');
+  // ② 正常顺序（点亮帧先到）不受影响
+  frames = [];
+  call('showToast("第二条提示", 100)');
+  frames.shift()();
+  if (toast.style.opacity !== '1') throw new Error('正常顺序未点亮');
+  timerFns.get(timers.shift())();
+  if (toast.style.opacity !== '0') throw new Error('正常顺序未按时淡出');
+  // ③ 手动关闭后迟到帧同样不许点亮
+  frames = [];
+  call('showToast("第三条提示", 100)');
+  call('_toastDismiss(document.getElementById("phymathia_toast"))');
+  frames.shift()();
+  if (toast.style.opacity !== '0') throw new Error('手动关闭后被迟到帧点亮');
+  return true;
+});
+
 check('aurora-glass--dialog：表单类弹窗档（深浅两套 + 可读性优先的底色 + 降级）', () => {
   const css = fs.readFileSync('src/static/css/styles.css', 'utf8');
   if (!/\.aurora-glass--dialog \{/.test(css)) throw new Error('缺 --dialog 弹窗变体');
