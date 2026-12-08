@@ -61,6 +61,7 @@ import { run as _recipes } from './frontend_smoke/recipes.mjs';
 import { run as _phi } from './frontend_smoke/phi.mjs';
 import { run as _contextmenu } from './frontend_smoke/contextmenu.mjs';
 import { run as _node_fs_toolbar } from './frontend_smoke/node-fs-toolbar.mjs';
+import { run as _node_fs_sentinel } from './frontend_smoke/node-fs-sentinel.mjs';
 import { run as _canvas_text_scale } from './frontend_smoke/canvas-text-scale.mjs';
 import { run as _particle_glyph } from './frontend_smoke/particle-glyph.mjs';
 import { run as _hotkey_registry } from './frontend_smoke/hotkey-registry.mjs';
@@ -126,6 +127,7 @@ _recipes();
 _phi();
 _contextmenu();
 _node_fs_toolbar(); // 划词快捷工具（2026-10-25）：按语义插在 contextmenu 之后，纯同步静态契约
+_node_fs_sentinel(); // 渲染态编辑 v2 哨兵层（2026-12-08，Muya P2）：纯函数行为契约＋构建顺序，纯同步
 _canvas_text_scale(); // 画布字号档（2026-11-15）：同属画布工具条，纯同步（行为断言换 documentElement 记录桩）
 _particle_glyph(); // 进度胶囊「工作中」粒子图标（2026-11-18）：纯同步（DOM 断言自带 createElementNS 记录桩）
 _hotkey_registry(); // 快捷键注册表（2026-11-15，#468/#469）：纯同步，接画布工具条域之后

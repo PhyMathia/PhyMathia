@@ -55,6 +55,9 @@ const entries = [
   // 节点全屏划词快捷工具（2026-10-25）：选区/消息监听自带、画布函数运行期 typeof
   // 守卫调用，加载期零副作用；放 graph-custom 之后取其全屏/预览页挂接点
   'node-fs-toolbar.js',
+  // 渲染态编辑 v2 的私有块哨兵层（2026-12-08，Muya P2）：纯函数、零 DOM、零副作用；
+  // 排在编辑件之前，P3 的 v2 壳运行期调用。普通内容不进 Muya 时完全不参与。
+  'node-fs-sentinel.js',
   // 渲染态直接编辑（2026-11-18）：全屏正文 contenteditable 会话＋DOM→markdown 序列化，
   // 复用 toolbar 的取文/写回/归一助手（运行期调用），紧跟其后同族归堆
   'node-fs-edit.js',
