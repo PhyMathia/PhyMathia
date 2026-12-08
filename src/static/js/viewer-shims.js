@@ -37,6 +37,10 @@ window.__UTOPIA__ = {
 
 // ---------- 会话级全局（子系统按全局名读取） ----------
 window.currentLevel = 'university';
+// 查看器是只读产物：讲解方式固定为「大学通识 + 默认风格、无自定义偏好」，
+// 不读 localStorage（那边只是内存垫片），也不会改。
+window.currentStyle = 'default';
+window.currentCustomStyle = '';
 window.sessions = {};
 window.chatHistory = [];
 window.isStreaming = false;

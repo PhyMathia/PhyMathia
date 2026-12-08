@@ -21,12 +21,12 @@
 const SETTINGS_GROUPS = [
   // 图标语义（2026-11-17 用户：图标不合适）：一语义一图标，全栏不重复。
   // 「Φ 助手」改用机器人、钥匙整条下线（快捷键＝键盘、账号＝人像卡）、技能改用拼图块；
-  // 学士帽还给难度档位（LEVEL_ICON_SVG 仍在用），侧栏难度改用表盘。
+  // 学士帽还给知识门槛（LEVEL_ICON_SVG 仍在用），侧栏讲解方式改用表盘。
   // ✦ 不在侧栏出现：它在 knowledge.js 是 ai_extract 来源标记、新手引导拿它当「AI」记号。
   { label: '设置', items: [
     { id: 'appearance', label: '外观', icon: 'sun' },
     { id: 'display', label: '显示读数', icon: 'monitor' },
-    { id: 'level', label: '难度等级', icon: 'gauge' },
+    { id: 'level', label: '讲解方式', icon: 'gauge' },
     { id: 'model', label: '模型', icon: 'sliders' }
   ]},
   { label: '功能', items: [
@@ -455,22 +455,46 @@ function _settingsPageSelection() {
 }
 
 function _settingsPageLevel() {
-  let cur = 'university';
+  let cur = DEFAULT_LEVEL;
+  let curStyle = DEFAULT_STYLE;
   try { if (typeof currentLevel !== 'undefined' && currentLevel) cur = currentLevel; } catch (e) {}
-  // 说明与 server config.py 的 LEVEL_PROMPTS 同口径（只压缩措辞，不改语义）
+  try { if (typeof currentStyle !== 'undefined' && currentStyle) curStyle = currentStyle; } catch (e) {}
+  // 说明与 config.py 的 LEVEL_PROMPTS / STYLE_PROMPTS 同口径（只压缩措辞，不改语义）
   const LEVEL_DESCS = {
-    middle: '通俗易懂多类比，少用大学术语，公式从简、推导不跳步',
-    university: '标准大学教学深度，专业术语会解释，推导步骤完整',
-    research: '学术深度＋前沿研究视角，可用高级数学工具，推导抓关键'
+    middle: '只用初高中代数、几何与基础三角；不引入微积分、线代；术语用日常语言解释',
+    university: '可用基础微积分与基础线代，常规大学术语首次出现解释一句',
+    research: '允许高级数学工具与前沿视角，默认熟悉基础术语'
+  };
+  // 回应风格只影响「怎么讲」，不改变数学工具上限（两轴边界见 config.js 注释）
+  const STYLE_DESCS = {
+    default: '先结论再一条主线，兼顾直观与逻辑',
+    intuitive: '先结论＋生活类比，弱化形式演算',
+    concise: '结论先行，像高质量复习笔记',
+    rigorous: '教材口吻，强调假设、边界与逻辑链'
   };
   const list = [];
+  const styleList = [];
   try {
     for (const k of ['middle', 'university', 'research']) {
       list.push({ label: LEVEL_LABELS[k], desc: LEVEL_DESCS[k], active: cur === k, onclick: "settingsSetLevel('" + k + "')" });
     }
+    for (const k of ['default', 'intuitive', 'concise', 'rigorous']) {
+      styleList.push({ label: STYLE_LABELS[k], desc: STYLE_DESCS[k], active: curStyle === k, onclick: "settingsSetStyle('" + k + "')" });
+    }
   } catch (e) {}
-  return _sHead('难度等级', '决定 AI 讲解的深度、术语与推导详略；顶栏按钮与这里同步。') +
-    _sSection('当前档位', _sCards(list)) +
+  let custom = '';
+  try { custom = typeof sanitizeCustomStyle === 'function' ? sanitizeCustomStyle(getCurrentCustomStyleValue()) : ''; } catch (e) { custom = ''; }
+  return _sHead('讲解方式', '门槛只能用哪些数学工具，风格只管怎么讲；两轴叠加后追加在每条提问末尾。') +
+    _sSection('知识门槛', _sCards(list)) +
+    _sSection('回应风格', _sCards(styleList)) +
+    _sSection('自定义偏好',
+      '<div class="settings-row" style="display:block">' +
+      '<span class="settings-row-text" style="display:block"><span class="settings-row-label">补充说明（可留空）</span>' +
+      '<span class="settings-row-desc">只调整侧重与举例方向，不能越过上面的门槛</span></span>' +
+      '<input type="text" maxlength="500" value="' + _settingsEsc(custom) + '"' +
+      ' placeholder="比如：多举生活实例、少用希腊字母" onchange="settingsSetCustomStyle(this.value)"' +
+      ' style="width:100%;margin-top:8px;background:transparent;color:var(--text-primary);border:1px solid var(--border);border-radius:8px;padding:8px 10px;font-size:var(--fs-sm)"></div>'
+    ) +
     '<div class="settings-note">切换后新回答立即生效，已生成的画布内容不会改写。</div>';
 }
 
@@ -1990,6 +2014,22 @@ function settingsSetLevel(key) {
   } catch (e) {}
   renderSettingsPage();
 }
+function settingsSetStyle(key) {
+  if (_settingsGuard()) return;
+  if (['default', 'intuitive', 'concise', 'rigorous'].indexOf(key) === -1) return;
+  try {
+    if (typeof setStyle === 'function') setStyle(key);
+  } catch (e) {}
+  _settingsToast('回应风格已设为「' + (STYLE_LABELS[key] || key) + '」');
+  renderSettingsPage();
+}
+function settingsSetCustomStyle(text) {
+  if (_settingsGuard()) return;
+  try {
+    if (typeof setCustomStyle === 'function') setCustomStyle(text);
+  } catch (e) {}
+  renderSettingsPage();
+}
 function settingsSetThinking(value) {
   if (_settingsGuard()) return;
   if (['', 'low', 'medium', 'high', 'max'].indexOf(value) === -1) return;
@@ -2180,6 +2220,8 @@ try {
     window.settingsPickStyle = settingsPickStyle;
     window.settingsSetThemeSplit = settingsSetThemeSplit;
     window.settingsSetLevel = settingsSetLevel;
+    window.settingsSetStyle = settingsSetStyle;
+    window.settingsSetCustomStyle = settingsSetCustomStyle;
     window.settingsSetThinking = settingsSetThinking;
     window.settingsSetFallback = settingsSetFallback;
     window.settingsSetQuizSource = settingsSetQuizSource;

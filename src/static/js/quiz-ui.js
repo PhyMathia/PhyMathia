@@ -670,7 +670,7 @@ async function _scoreOpenAnswer(question, answer) {
   const formulas = Array.isArray(context.formulas) ? context.formulas.join('\n') : '';
   const knowledgeContext = `知识点：${context.title || question.title || ''}\n概述：${context.summary || ''}\n分类：${context.category || ''}\n相关公式：${formulas || '无'}`;
   const systemPrompt = `你是 PhyMathia 的深度问答评分老师。请基于提供的知识点上下文，评估学生的回答。
-${getLevelPrompt()}
+${getLevelOnlyPrompt()}
 评分维度：
 - physics：物理直觉是否准确、是否有物理意义
 - math：数学结构是否准确、是否抓住关键量
@@ -886,7 +886,7 @@ async function askQuizExplain() {
         messages: [
           {
             role: 'system',
-            content: '你是 PhyMathia。用户只要求解析知识检测中的一道题。请用简洁中文直接解析，不要生成完整学习卡片，不要输出 XML 标签，不要生成知识图谱、HTML 可视化或延伸思考。\n\n' + getLevelPrompt()
+            content: '你是 PhyMathia。用户只要求解析知识检测中的一道题。请用简洁中文直接解析，不要生成完整学习卡片，不要输出 XML 标签，不要生成知识图谱、HTML 可视化或延伸思考。\n\n' + getLevelOnlyPrompt()
           },
           { role: 'user', content: prompt }
         ],

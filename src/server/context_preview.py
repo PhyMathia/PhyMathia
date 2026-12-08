@@ -9,7 +9,7 @@ from fastapi import APIRouter
 from . import concept as concept_mod
 from . import context as context_mod
 from . import profile as profile_mod
-from .config import LEVEL_PROMPTS
+from .config import DEFAULT_LEVEL, DEFAULT_STYLE, build_pedagogy_suffix
 from .prompts import BRANCH_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT
 from .request_ctx import enforce_retired_linear_chat_gate, has_canvas_anchor
 
@@ -20,7 +20,9 @@ router = APIRouter(prefix="/api/context", tags=["context-preview"])
 async def preview_context(
     session_id: str = "",
     prompt: str = "",
-    level: str = "university",
+    level: str = DEFAULT_LEVEL,
+    style: str = DEFAULT_STYLE,
+    custom_style: str = "",
     quick: int = 0,
     branch_id: str = "",
     source_module: str = "",
@@ -108,7 +110,9 @@ async def preview_context(
     user_content = prompt
     if tail_parts:
         user_content = "<上下文>\n" + "\n\n".join(tail_parts) + "\n</上下文>\n\n" + prompt
-    suffix = LEVEL_PROMPTS.get(level, LEVEL_PROMPTS["university"])
+    # 讲解方式后缀（T613）：门槛＋风格＋自定义偏好，与 chat 路径同一个函数拼，
+    # 位置也一致（末条 user 尾部）——预览里看到的就是真机发的。
+    suffix = build_pedagogy_suffix(level, style, custom_style)
     messages.append({"role": "user", "content": user_content + suffix})
     total_chars = sum(len(str(m.get("content") or "")) for m in messages)
     total_tokens = context_mod.estimate_tokens("".join(str(m.get("content") or "") for m in messages))

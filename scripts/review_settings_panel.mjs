@@ -94,6 +94,16 @@ const ctx = {
     { key: 'candy', label: '糖果磨砂', desc: '' }
   ],
   LEVEL_LABELS: { middle: '中学', university: '大学', research: '科研' },
+  // T613 讲解方式两轴：沙箱只跑 settings.js，常量得在这里备一份（与 config.js 同形，
+  // 真实页面由 config.js 提供；这里只需要键与文案存在，不需要逐字同步——逐字同步
+  // 由 frontend_smoke/pedagogy-style.mjs 扫源码守）
+  STYLE_LABELS: { default: '默认', intuitive: '直观', concise: '简洁', rigorous: '严谨' },
+  DEFAULT_LEVEL: 'university',
+  DEFAULT_STYLE: 'default',
+  sanitizeCustomStyle: (t) => String(t || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+  getCurrentCustomStyleValue: () => store.get('phymathia_custom_style') || '',
+  setStyle(v) { calls.push('setStyle:' + v); },
+  setCustomStyle(v) { calls.push('setCustomStyle:' + v); },
   THEME_DEFAULT_FAMILY: { night: 'aurora' },
   APP_VERSION,
   STORAGE_KEY_SETTINGS_TAB: 'phymathia_settings_tab',
@@ -202,7 +212,7 @@ try {
   content.innerHTML.includes('外观') ? ok('默认停在「外观」页') : bad('默认页', content.innerHTML.slice(0, 80));
 
   const expect = {
-    appearance: '深浅模式', display: '生成速度', level: '难度等级', model: '模型设置', memory: '记忆与画像',
+    appearance: '深浅模式', display: '生成速度', level: '讲解方式', model: '模型设置', memory: '记忆与画像',
     phi: '深度思考', quiz: '出题素材源', canvas: '允许 AI 自动判断回答方式',
     selection: '划词助手',
     skills: '技能',
@@ -393,8 +403,14 @@ try {
   (ahtml.match(/settings-choice--icon/g) || []).length === 2 && ahtml.includes('aria-label="深色模式"') && ahtml.includes('aria-label="浅色模式"')
     ? ok('外观页：深浅模式是月/日图标钮（文案在 aria 标签里）') : bad('深浅图标钮', ahtml.slice(0, 120));
   ctx.settingsSelectTab('level');
-  content.innerHTML.includes('settings-card-desc') && content.innerHTML.includes('推导不跳步')
-    ? ok('难度页：三档升级为带说明的卡片（与 LEVEL_PROMPTS 同口径）') : bad('难度卡片', content.innerHTML.slice(0, 120));
+  // T613：这页从「难度等级」扩成「讲解方式」两轴——门槛三卡＋风格四卡＋自定义偏好框
+  const lvHtml = content.innerHTML;
+  lvHtml.includes('settings-card-desc') && lvHtml.includes('不引入微积分')
+    ? ok('讲解方式页：知识门槛三档带说明卡片（与 LEVEL_PROMPTS 同口径）') : bad('门槛卡片', lvHtml.slice(0, 120));
+  ['默认', '直观', '简洁', '严谨'].every(k => lvHtml.includes('>' + k + '<'))
+    ? ok('讲解方式页：回应风格四档就位') : bad('风格四档', lvHtml.slice(0, 200));
+  lvHtml.includes('customStyleInput') || lvHtml.includes('自定义偏好')
+    ? ok('讲解方式页：自定义偏好输入就位') : bad('自定义偏好', lvHtml.slice(0, 200));
   ctx.settingsSelectTab('quiz');
   content.innerHTML.includes('本地先出，不足再让 AI 补') && content.innerHTML.includes('settingsOpenQuiz')
     ? ok('检测页：素材源卡片说明可见＋开始检测入口') : bad('检测页卡片', content.innerHTML.slice(0, 120));

@@ -174,6 +174,8 @@ from .prompts import (
     HARNESS_CHAT_REDLINE,
     HARNESS_COACH_REPORT_PROMPT,
     _level_requirement,
+    _pedagogy_suffix,
+    strip_pedagogy_suffix,
     build_apply_messages,
     build_coach_stats_block,
     build_evaluate_messages,
@@ -1445,19 +1447,21 @@ async def _compact_history_budget(
 def _splice_attempt_messages(
     messages: list, level: str, history: list, phase: str,
     current_tools, tool_choice, readonly_enabled: bool,
+    style: str = "", custom_style: str = "",
 ) -> list:
-    """计划阶段：T150 只增不改——工具提示/历史块/难度后缀插回最后一条 user 尾部。
+    """计划阶段：T150 只增不改——工具提示/历史块/讲解方式块插回最后一条 user 尾部。
 
     harness 前缀缓存拍板（2026-10-01）：难度文本后置出 system 后，build 期已把它
     追加到最后一条 user 尾部；工具提示与历史块要插回它前面（原文＋工具提示＋
     history＋难度），保证发请求时难度仍居消息尾部，不落进内容中部。副本换槽
     整表换新，build 期产出的消息本体不动；后续 tool 轮对这张表只 append，
-    provider 看到的消息序列前缀只增不减（前缀缓存不被中途改写打穿）。"""
-    level_text = _level_requirement(level)
-    level_suffix = ("\n\n" + level_text) if level_text else ""
-    base_content = messages[-1]["content"]
-    if level_suffix and base_content.endswith(level_suffix):
-        base_content = base_content[: -len(level_suffix)]
+    provider 看到的消息序列前缀只增不减（前缀缓存不被中途改写打穿）。
+
+    T613：末尾不再只有难度一段，而是「门槛＋风格＋自定义偏好」整块（带固定
+    标记）。这里按标记**整块剥离再重拼**——只剥难度那一段会把风格与自定义偏好
+    漏在正文中部，既污染内容又把标记变成悬空残骸。"""
+    suffix = _pedagogy_suffix(level, style, custom_style)
+    base_content = strip_pedagogy_suffix(messages[-1]["content"])
     if current_tools:
         if phase == "chat":
             # 答疑模式：纯只读工具表，用专用提示（通用 AUTO 提示的
@@ -1477,7 +1481,7 @@ def _splice_attempt_messages(
     if history_text:
         base_content += history_text
     # T150：只增不改——拼进最后一条 user 的副本后整表换新
-    return messages[:-1] + [{**messages[-1], "content": base_content + level_suffix}]
+    return messages[:-1] + [{**messages[-1], "content": base_content + suffix}]
 
 
 def _execute_dry_run(
@@ -2278,6 +2282,8 @@ async def review_graph(
     phase: str = "normal",
     context: str = "",
     level: str = "",
+    style: str = "",
+    custom_style: str = "",
     focus_node_ids=None,
     mode: str = "auto",
     self_check: str = "auto",
@@ -2416,19 +2422,19 @@ async def review_graph(
 
     def messages_for_attempt(retry_errors: str = "") -> list:
         if phase == "evaluate":
-            return build_evaluate_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            return build_evaluate_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
         if phase == "apply":
-            return build_apply_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            return build_apply_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
         if phase == "expand":
-            return build_expand_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            return build_expand_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
         if phase == "preset":
-            return build_preset_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            return build_preset_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
         if phase == "forge":
-            return build_forge_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            return build_forge_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
         if phase == "chat":
             # 答疑模式（三模式切换器）：normal 提示词 + 只读红线段；
             # 工具表同 normal，解析路径完全同构
-            messages = build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            messages = build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
             # T150：只增不改——红线段拼进头部消息的副本换槽，不动 build 期消息本体
             messages[0] = {**messages[0], "content": messages[0]["content"] + HARNESS_CHAT_REDLINE}
             return messages
@@ -2438,19 +2444,20 @@ async def review_graph(
             # 【前面】——外层会把 user 尾部重组为「原文＋工具提示＋history＋难度」
             # （见 _splice_attempt_messages），若统计块压住难度后缀，重组的 endswith 剥离会失配、
             # 难度文本在正文里出现两遍。
-            messages = build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+            messages = build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
             messages[0] = {**messages[0], "content": messages[0]["content"] + HARNESS_COACH_REPORT_PROMPT}
             for idx in range(len(messages) - 1, -1, -1):
                 if isinstance(messages[idx], dict) and messages[idx].get("role") == "user":
-                    content = str(messages[idx].get("content") or "")
-                    level_text = _level_requirement(level)
-                    level_suffix = ("\n\n" + level_text) if level_text else ""
-                    if level_suffix and content.endswith(level_suffix):
-                        content = content[: -len(level_suffix)]
-                    messages[idx] = {**messages[idx], "content": content + coach_block + level_suffix}
+                    # 统计块要插在讲解方式块【前面】：整块剥离再重拼，只剥难度
+                    # 一段会让风格/自定义偏好留在正文中部（T613）
+                    content = strip_pedagogy_suffix(messages[idx].get("content") or "")
+                    messages[idx] = {
+                        **messages[idx],
+                        "content": content + coach_block + _pedagogy_suffix(level, style, custom_style),
+                    }
                     break
             return messages
-        return build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids)
+        return build_review_messages(current, instruction, retry_errors, full_context, level, focus_node_ids, style, custom_style)
 
     # ---- 计划阶段：T94 上下文预算与历史压缩（T396 拆分）----
     history, history_compacted, context_est = await _compact_history_budget(
@@ -2532,6 +2539,7 @@ async def review_graph(
                 # ---- 计划阶段：T150 尾部拼接（T396 拆分，见 _splice_attempt_messages）----
                 messages = _splice_attempt_messages(
                     messages, level, history, phase, current_tools, tool_choice, readonly_enabled,
+                    style, custom_style,
                 )
                 if attempt == 0:
                     context_metrics = _log_context_metrics(

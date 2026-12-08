@@ -1651,6 +1651,44 @@
     .level-option:hover { background: var(--hover-bg); }
     .level-option.active { background: var(--btn-active-bg); color: var(--accent); }
     .level-option .level-emoji { font-size: 16px; }
+    /* 讲解方式面板两轴分组（T613）：门槛走 .level-option 行、风格走 chip 行、
+       自定义偏好一行输入框。面板宽由内容擑开，这里只定分组与控件的观感。 */
+    .level-group-title {
+      padding: var(--sp-2) var(--sp-5) var(--sp-1);
+      font-size: var(--fs-xs);
+      color: var(--text-secondary);
+    }
+    .style-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--sp-2);
+      padding: var(--sp-1) var(--sp-5) var(--sp-3);
+    }
+    .style-chip {
+      padding: var(--sp-1) var(--sp-3);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      cursor: pointer;
+      transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
+    }
+    .style-chip:hover { background: var(--hover-bg); }
+    .style-chip.active { background: var(--btn-active-bg); border-color: var(--accent); color: var(--accent); }
+    .style-custom { padding: 0 var(--sp-4) var(--sp-2); }
+    .style-custom input {
+      width: 100%;
+      box-sizing: border-box;
+      padding: var(--sp-2) var(--sp-3);
+      border: 1px solid var(--border);
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--text-primary);
+      font-size: var(--fs-sm);
+      outline: none;
+    }
+    .style-custom input:focus { border-color: var(--accent); }
     /* 知识菜单「知识检测」二级子菜单（2026-10-03）：悬停父项向左展开——菜单贴屏右缘，向右会溢出视口。
        子面板是父行的 DOM 子节点，指针从父行移进去不算离开父行，无需留缝隙桥接；
        触屏没有 hover，点父行 toggle .open 兜底；两处关菜单路径（closeKnowledgeMenu／外点关闭）

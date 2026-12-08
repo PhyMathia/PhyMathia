@@ -38,7 +38,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 import main as main_mod  # noqa: E402
 from server import context_preview as cp  # noqa: E402
 from server import http_client as http_client_mod  # noqa: E402  出网口补丁单点（T163）
-from server.config import LEVEL_PROMPTS  # noqa: E402
+from server.config import LEVEL_PROMPTS, STYLE_PROMPTS, build_pedagogy_suffix  # noqa: E402
 from server.prompts import BRANCH_SYSTEM_PROMPT, DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT  # noqa: E402
 
 PREVIEW = "/api/context/preview"
@@ -172,19 +172,43 @@ class AssemblyTest(unittest.TestCase):
         self.assertEqual(out["messages"][0]["content"], BRANCH_SYSTEM_PROMPT)
 
     def test_level_suffix_lands_on_last_user_message(self):
-        """难度后缀挂在末条 user 消息尾部——前缀缓存要求易变部分一律不进 system。"""
-        for level, suffix in LEVEL_PROMPTS.items():
+        """讲解方式块挂在末条 user 消息尾部——前缀缓存要求易变部分一律不进 system。"""
+        for level in LEVEL_PROMPTS:
             with self.subTest(level=level):
                 out = _run(_call(prompt="讲讲梯度", branch_id="br_1", level=level))
                 last = out["messages"][-1]
                 self.assertEqual(last["role"], "user")
-                self.assertTrue(last["content"].endswith(suffix),
-                                "难度后缀没落在末条 user 消息尾部")
+                self.assertTrue(last["content"].endswith(build_pedagogy_suffix(level)),
+                                "讲解方式块没落在末条 user 消息尾部")
+
+    def test_style_and_custom_style_ride_the_tail_block(self):
+        """T613：风格与自定义偏好与门槛同一块、同一位置——预览必须与真机一致。"""
+        out = _run(_call(
+            prompt="讲讲梯度", branch_id="br_1",
+            level="research", style="intuitive", custom_style="多举生活实例",
+        ))
+        last = out["messages"][-1]["content"]
+        expected = build_pedagogy_suffix("research", "intuitive", "多举生活实例")
+        self.assertTrue(last.endswith(expected))
+        self.assertIn(STYLE_PROMPTS["intuitive"], last)
+        self.assertIn("【自定义开始】", last)
+        self.assertIn("多举生活实例", last)
+        self.assertNotIn(STYLE_PROMPTS["intuitive"], out["messages"][0]["content"],
+                         "风格文本漏进了 system —— 切风格会打灭整段前缀缓存")
+
+    def test_empty_custom_style_omits_wrapper(self):
+        out = _run(_call(prompt="讲讲梯度", branch_id="br_1", custom_style="   "))
+        self.assertNotIn("【自定义开始】", out["messages"][-1]["content"])
 
     def test_unknown_level_falls_back_to_university(self):
         out = _run(_call(prompt="讲讲梯度", branch_id="br_1", level="不存在的难度"))
         self.assertTrue(out["messages"][-1]["content"].endswith(
-            LEVEL_PROMPTS["university"]))
+            build_pedagogy_suffix("university", "default")))
+
+    def test_unknown_style_falls_back_to_default(self):
+        out = _run(_call(prompt="讲讲梯度", branch_id="br_1", style="不存在的风格"))
+        self.assertTrue(out["messages"][-1]["content"].endswith(
+            build_pedagogy_suffix("university", "default")))
 
     def test_first_message_is_always_system(self):
         out = _run(_call(prompt="讲讲梯度", branch_id="br_1"))
@@ -215,7 +239,8 @@ class AssemblyTest(unittest.TestCase):
         self.assertIn("<上下文>", last)
         self.assertIn("</上下文>", last)
         self.assertTrue(last.rstrip().endswith(
-            LEVEL_PROMPTS["university"]), "上下文块把难度后缀挤到了中间")
+            build_pedagogy_suffix("university", "default")),
+            "上下文块把讲解方式后缀挤到了中间")
 
 
 def _run(coro):

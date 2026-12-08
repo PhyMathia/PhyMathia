@@ -11,7 +11,7 @@
 同一份提示词与同一份取材，逐个模型真跑一次，量首字延迟／总时长／产出完整度。
 
 口径要点：
-- 提示词与前端 `_buildVisualizationPrompt` 逐字对齐（只把 `getLevelPrompt()` 换成同义一句，
+- 提示词与前端 `_buildVisualizationPrompt` 逐字对齐（只把 `getPedagogySuffix()` 换成同义一句，
   对所有模型一致，不影响横向比较）。
 - 密钥只从 `data/users/<账号>/auth.json` 的 `modelKeys` 读，只用于本机代理请求，**不打印**。
 - 服务需在跑（`python3 src/main.py -p 5050`）；本脚本只发请求，不写任何应用数据。

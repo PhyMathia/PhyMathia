@@ -20,6 +20,7 @@
 //   continent-core         知识大陆主契约（六文件组拼接源）
 //   serial-quiz-retest     串行边界：重测同类题/定位到画布全链路（用 _runner 的 M2 夹具）
 //   memory-v2              记忆功能 v2 可感知性＋确定性信号采集
+//   pedagogy-style         讲解方式两轴（门槛/风格）常量同步＋发送链＋面板载体（T613）
 //   design-ruler           设计尺子＋横屏视觉打磨（尾部含一条收口线）
 //   serial-utopia          串行边界：utopia 快照导入（写共享 phymathia_sessions 键）
 //   continent-v8           大陆 v8.1–v8.12 几何/海岸线/海域换色系列
@@ -76,6 +77,7 @@ import { run as _phi_tiers } from './frontend_smoke/phi-tiers.mjs';
 import { run as _continent_core } from './frontend_smoke/continent-core.mjs';
 import { run as _serial_quiz_retest } from './frontend_smoke/serial-quiz-retest.mjs';
 import { run as _memory_v2 } from './frontend_smoke/memory-v2.mjs';
+import { run as _pedagogy_style } from './frontend_smoke/pedagogy-style.mjs';
 import { run as _design_ruler } from './frontend_smoke/design-ruler.mjs';
 import { run as _serial_utopia } from './frontend_smoke/serial-utopia.mjs';
 import { run as _continent_v8 } from './frontend_smoke/continent-v8.mjs';
@@ -140,6 +142,7 @@ _phi_tiers();
 await _continent_core();
 _serial_quiz_retest();
 _memory_v2();
+_pedagogy_style();
 await _design_ruler();
 await _serial_utopia();
 _continent_v8();

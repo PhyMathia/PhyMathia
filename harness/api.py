@@ -215,6 +215,10 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None) 
         "phase": str(payload.get("phase") or "normal"),
         "context": context,
         "level": str(payload.get("level") or ""),
+        # 讲解方式第二、三段（T613）：风格与自定义偏好。与 level 同位置追加到最后
+        # 一条 user 尾部；空值＝该段省略，与旧载荷逐字节一致。
+        "style": str(payload.get("style") or ""),
+        "custom_style": str(payload.get("custom_style") or ""),
         "focus_node_ids": payload.get("focus_node_ids") or [],
         "retries": _safe_int(payload.get("retries") or 2, 2),
         "mode": str(payload.get("mode") or "auto"),

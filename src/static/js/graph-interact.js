@@ -1166,10 +1166,11 @@ async function _regenerateModuleContent(message, moduleKey, confusion) {
       if (branchModel) agentModel = branchModel;
     }
     if (agentModel && typeof proxyChatWithModel === 'function' && typeof collectStreamText === 'function') {
+      // 讲解方式后缀（T613）：门槛＋风格＋自定义偏好一律挂末条 user 尾部，不占 system。
+      // 与主聊天 models_routes 同一位置——system 保持常驻可缓存，切风格不伤前缀。
       const resp = await proxyChatWithModel(agentModel, {
         messages: [
-          { role: 'system', content: getLevelPrompt() },
-          { role: 'user', content: prompt }
+          { role: 'user', content: prompt + getPedagogySuffix() }
         ],
         stream: true,
         session_bucket: 'phymathia-module',
@@ -1210,12 +1211,23 @@ window.vizNodeAlreadyGenerated = _vizNodeAlreadyGenerated;
 // 它自己那颗 AbortController 也接上了任务账：面板上的「停」掐得掉这条流（过去是一颗
 // 谁都不认领的 controller）。
 async function generateVizNode(nodeId, fromQueue = false, handoffTaskId = null) {
-  if (_generatingVizNodes.has(nodeId)) return;
+  // 静默早退是「点了没反应」的元凶（2026-11-27 用户报生成不了viz、日志里连请求都没有）：
+  // 三条早退各留一句结论，至少让用户知道卡在哪，而不是对着按钮反复点。
+  if (_generatingVizNodes.has(nodeId)) {
+    if (typeof showToast === 'function') showToast('这条可视化正在生成中');
+    return;
+  }
   const node = _findGraphNode(nodeId);
-  if (!node || node.kind !== 'module' || node.moduleKey !== 'viz') return;
+  if (!node || node.kind !== 'module' || node.moduleKey !== 'viz') {
+    console.warn('[viz] 非交互可视化节点，忽略生成请求:', nodeId);
+    return;
+  }
   const messages = _getChatHistory();
   const message = messages[node.messageIndex];
-  if (!message) return;
+  if (!message) {
+    if (typeof showToast === 'function') showToast('找不到这条回答的原文，无法生成可视化');
+    return;
+  }
   // 幂等闸（E2E 2026-11-22 case 3）：成品已经在时（刷新续跑先完成、任务重试晚到）
   // 不再发请求，只把账面收干净。
   if (typeof _vizNodeAlreadyGenerated === 'function' && _vizNodeAlreadyGenerated(nodeId)) {
@@ -1493,8 +1505,8 @@ async function _regenWorkflowNodeContent(node, text, signal, oldContent) {
     : (typeof _workflowImageDataUrls === 'function' ? await _workflowImageDataUrls(node) : null);
   const buildBody = imgs => ({
     messages: [
-      { role: 'system', content: getLevelPrompt() },
-      { role: 'user', content: prompt },
+      // 门枫＋风格＋自定义偏好挂 user 尾（T613），system 不再携带任何档位文本
+      { role: 'user', content: prompt + getPedagogySuffix() },
     ],
     stream: true,
     session_bucket: 'phymathia-module',

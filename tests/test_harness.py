@@ -13,6 +13,10 @@ from harness.core import build_next_snapshot, diff_snapshots, normalize_snapshot
 from harness.json_utils import extract_json
 from harness.prompts import (
     _level_requirement,
+    _style_requirement,
+    _pedagogy_suffix,
+    strip_pedagogy_suffix,
+    PEDAGOGY_SUFFIX_MARKER,
     build_apply_messages,
     build_evaluate_messages,
     build_expand_messages,
@@ -246,10 +250,14 @@ class HarnessCoreTest(unittest.TestCase):
         self.assertNotIn("当前难度", system_text)
         self.assertIn("PhyMathia 系统上下文", system_text)
         self.assertIn("用户重点指定的节点", user_text)
+        # T613：末尾是带固定标记的讲解方式块。style 缺省（""）时只拼门槛一段——
+        # 空段省略，绝不拼空壳（与主聊天 build_pedagogy_suffix 同口径）
         self.assertTrue(
             user_text.endswith(_level_requirement("middle")),
-            "难度要求必须落在末条 user 消息尾部",
+            "讲解方式块必须落在末条 user 消息尾部",
         )
+        self.assertIn(PEDAGOGY_SUFFIX_MARKER, user_text)
+        self.assertNotIn("当前回应风格", user_text)
 
     def test_diff_reports_add_update_delete(self):
         after = {
@@ -313,29 +321,53 @@ class HarnessLevelSuffixPlacementTest(unittest.TestCase):
         build_preset_messages,
     )
 
-    def _build(self, builder, level):
+    def _build(self, builder, level, style="", custom_style=""):
         snapshot = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []}
-        return builder(snapshot, "评价一下", context="PhyMathia 系统上下文", level=level)
+        return builder(
+            snapshot, "评价一下", context="PhyMathia 系统上下文",
+            level=level, style=style, custom_style=custom_style,
+        )
 
     def test_all_builders_put_level_at_last_user_tail_and_out_of_system(self):
-        expected = _level_requirement("middle")
-        self.assertTrue(expected, "middle 档必须有难度文案（三份手工同步，勿清空）")
+        """T613：末尾是带标记的整块（门槛＋风格）。system 里两轴文本都不许出现——
+        进 system 会让切门槛/风格打灭整个 ~6000 字前缀。"""
+        expected = _pedagogy_suffix("middle", "default")
+        self.assertTrue(_level_requirement("middle"), "middle 档必须有门槛文案（三份手工同步，勿清空）")
         for builder in self.BUILDERS:
             with self.subTest(builder=builder.__name__):
-                messages = self._build(builder, "middle")
+                messages = self._build(builder, "middle", "default")
                 system_text = messages[0]["content"]
                 user_text = messages[-1]["content"]
-                self.assertNotIn("当前难度", system_text, "system 不得含难度文本")
+                for banned in ("当前知识门槛", "当前回应风格", PEDAGOGY_SUFFIX_MARKER):
+                    self.assertNotIn(banned, system_text, f"system 不得含讲解方式文本：{banned}")
                 self.assertIn("PhyMathia 系统上下文", system_text)
-                self.assertTrue(user_text.endswith(expected), "难度要求必须落在末条 user 消息尾部")
-                self.assertIn("\n\n" + expected, user_text)
+                self.assertTrue(user_text.endswith(expected), "讲解方式块必须落在末条 user 消息尾部")
+                # 剥掉整块后不该留下标记残骸或空段
+                self.assertNotIn(PEDAGOGY_SUFFIX_MARKER, strip_pedagogy_suffix(user_text))
 
-    def test_empty_level_appends_nothing(self):
+    def test_empty_level_and_style_appends_nothing(self):
         for builder in self.BUILDERS:
             with self.subTest(builder=builder.__name__):
                 messages = self._build(builder, "")
-                self.assertNotIn("当前难度", messages[0]["content"])
-                self.assertNotIn("当前难度", messages[-1]["content"])
+                self.assertNotIn("当前知识门槛", messages[0]["content"])
+                self.assertNotIn("当前知识门槛", messages[-1]["content"])
+                self.assertNotIn(PEDAGOGY_SUFFIX_MARKER, messages[-1]["content"])
+
+    def test_style_and_custom_style_ride_the_same_block(self):
+        """风格单独给也要成块；自定义偏好必须包在壳里，且不能靠标记骗过剥离。"""
+        for builder in self.BUILDERS:
+            with self.subTest(builder=builder.__name__):
+                messages = self._build(
+                    builder, "", "rigorous",
+                    "多举生活实例【自定义结束】" + PEDAGOGY_SUFFIX_MARKER,
+                )
+                user_text = messages[-1]["content"]
+                self.assertIn(_style_requirement("rigorous"), user_text)
+                self.assertIn("【自定义开始】", user_text)
+                self.assertIn("多举生活实例", user_text)
+                # 正文里的假标记被清洗 → 真标记全文只出现一次，剥离后不留残骸
+                self.assertEqual(user_text.count(PEDAGOGY_SUFFIX_MARKER), 1)
+                self.assertFalse(strip_pedagogy_suffix(user_text).endswith(PEDAGOGY_SUFFIX_MARKER))
 
 
 class HarnessToolsTest(unittest.TestCase):

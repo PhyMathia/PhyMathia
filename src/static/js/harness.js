@@ -912,7 +912,10 @@ let harnessLastAppliedReport = null;
         snapshot,
         instruction,
         model: _harnessModelForRequest(model),
-        level: localStorage.getItem('phymathia_level') || 'university',
+        // 讲解方式两轴（T613）：门槛＋风格＋自定义偏好，Φ 评审按它们判「该不该扣分」
+        level: getCurrentLevelValue(),
+        style: getCurrentStyleValue(),
+        custom_style: getCurrentCustomStyleValue(),
         retries: 2,
       });
     } catch (err) {

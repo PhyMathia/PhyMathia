@@ -957,7 +957,12 @@ class WorkflowContextPartsSplitTest(unittest.TestCase):
         self.assertIn("拿不准时按更短的一档", t)
         self.assertIn("不强制", t)
         self.assertIn("用户额外要求优先", t)
-        self.assertIn("难度档位只决定术语深度", t)
+        # T613：旧的「难度档位只决定术语深度…不决定篇幅」单轴口径已换成两轴契约
+        # ——门槛与风格共同决定术语深度、工具上限、推导详略与篇幅，任何组合都给结论
+        self.assertIn("知识门槛", t)
+        self.assertIn("回应风格", t)
+        self.assertIn("并优先于各模块的默认展开要求", t)
+        self.assertIn("必须给出准确的核心结论", t)
         self.assertNotIn("完整、可直接阅读的答案", t)
         self.assertNotIn("分发节点，不生成正文内容", t)
         self.assertNotIn("不重新生成完整回答", t)

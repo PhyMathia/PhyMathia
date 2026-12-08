@@ -17,6 +17,7 @@ from .config import (
     LEVEL_PROMPTS,
     OPENCODE_DEFAULT_API_KEY,
     resolve_api_key,
+    resolve_level,
     validate_model_target,
 )
 from . import accounts
@@ -856,7 +857,10 @@ async def _ai_extract_knowledge(messages: list, provider: str, api_key: str, mod
         return [], [], []
 
     # 取最近一轮对话（最后一条 user 消息及之后）
-    level_suffix = LEVEL_PROMPTS.get(level, LEVEL_PROMPTS["university"])
+    # 知识提取/公式描述只吃「门槛」这一轴（T613 拍板）：它们产的是知识点与公式
+    # 描述，与回答的展开风格无关——注入 style/custom 只会让摘要跟着变长变短，
+    # 污染知识库。难度串前仍保留「难度要求：」标签，与历史口径逐字节一致。
+    level_suffix = LEVEL_PROMPTS[resolve_level(level)]
     system_prompt = EXTRACT_PROMPT.replace("{profile_digest}", profile_digest.strip() or "（暂无，首次记录可全部用 new）")
     msgs = [{"role": "system", "content": system_prompt + "\n\n难度要求：" + level_suffix}]
     last_user_idx = -1
@@ -1097,7 +1101,7 @@ async def _describe_formulas(summary: str, formulas: list, knowledge_items: list
     if knowledge_lines:
         user_parts.append("知识点列表：\n" + "\n".join(knowledge_lines))
     msgs = [
-        {"role": "system", "content": DESCRIBE_PROMPT + "\n\n难度要求：" + LEVEL_PROMPTS.get(level, LEVEL_PROMPTS["university"])},
+        {"role": "system", "content": DESCRIBE_PROMPT + "\n\n难度要求：" + LEVEL_PROMPTS[resolve_level(level)]},
         {"role": "user", "content": "\n".join(user_parts)},
     ]
     # 出网样板收口（T222）：同 extract 处说明；桶固定 phymathia-describe

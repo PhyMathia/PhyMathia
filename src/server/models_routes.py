@@ -22,7 +22,10 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 from . import accounts, concept, context, generation_tasks, http_client, llm_common, profile, skill_refs, skill_registry, usage_stats, viz_style
-from .config import AI_PROVIDERS, LEVEL_PROMPTS, STRICT_MODULE_MAX_TOKENS, validate_model_target
+from .config import (
+    AI_PROVIDERS, DEFAULT_LEVEL, DEFAULT_STYLE, STRICT_MODULE_MAX_TOKENS,
+    build_pedagogy_suffix, resolve_level, resolve_style, validate_model_target,
+)
 from .context import (
     _branch_context_instruction,
     _delete_socratic_state,
@@ -464,13 +467,20 @@ async def api_models_chat(request: Request):
         if context_parts:
             current_text = "<上下文>\n" + "\n\n".join(context_parts) + "\n</上下文>\n\n" + prompt
 
-        level = payload.get("level", "university")
+        level = payload.get("level", DEFAULT_LEVEL)
         if not isinstance(level, str):
             # 契约外形状（list/dict 不可哈希）不进 LEVEL_PROMPTS.get——T231
             # graph_path 同款守卫口径，异常客户端不该打成裸 500
-            level = "university"
-        level_suffix = LEVEL_PROMPTS.get(level, LEVEL_PROMPTS["university"])
-        user_text = current_text + level_suffix
+            level = DEFAULT_LEVEL
+        # 讲解方式两轴（T613）：门槛管工具上限，风格管展开与口吻。自定义偏好
+        # 再包一层壳（截断＋哨兵清洗），空串整段省略——三段都不进 system，
+        # 与旧难度后缀同位置，前缀缓存零额外代价。
+        style = resolve_style(payload.get("style", DEFAULT_STYLE))
+        custom_style = payload.get("custom_style", "")
+        if not isinstance(custom_style, str):
+            custom_style = ""
+        pedagogy_suffix = build_pedagogy_suffix(level, style, custom_style)
+        user_text = current_text + pedagogy_suffix
         # skill 三段式的「投递」端（2026-11-16）。顺序固定：分析步给候选 → 模块生成按
         # 计划注入 → 两者都没有才回落 embedding 判定。
         # ① 分析步（mode=analysis）：追加候选卡，让模型在正文前吐 <skill_plan>；
@@ -522,7 +532,7 @@ async def api_models_chat(request: Request):
             messages.append({"role": "user", "content": user_text})
 
         ctx_text = "".join(_message_text_for_log(m) for m in messages)
-        logger.info(f"AI proxy (built msgs): {provider}/{model_name}, level={level}, msgs={len(messages)}, ctx_chars={len(ctx_text)}, est_tokens={estimate_tokens(ctx_text)}, budget={context_budget}, images={len(image_parts)}")
+        logger.info(f"AI proxy (built msgs): {provider}/{model_name}, level={resolve_level(level)}, style={style}, msgs={len(messages)}, ctx_chars={len(ctx_text)}, est_tokens={estimate_tokens(ctx_text)}, budget={context_budget}, images={len(image_parts)}")
     else:
         # 旧格式：直接使用传入的 messages（兼容向后）
         messages = payload.get("messages", [])

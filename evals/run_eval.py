@@ -113,7 +113,7 @@ class ServerAdapter:
 
     def __init__(self, base_url='http://localhost:5050', slot='agent', model_ref=None,
                  provider=None, model_name=None, api_key=None, upstream_base_url=None,
-                 level='university', timeout=300):
+                 level='university', style='', custom_style='', timeout=300):
         self.base_url = base_url.rstrip('/')
         self.slot = slot
         self.model_ref = model_ref
@@ -122,6 +122,9 @@ class ServerAdapter:
         self.api_key = api_key
         self.upstream_base_url = upstream_base_url
         self.level = level
+        # 讲解方式另两轴（T613）：留空＝该段不注入（与真机 payload 同形状）
+        self.style = style
+        self.custom_style = custom_style
         self.timeout = timeout
         self.model = None       # 解析后的模型条目 dict
         self.model_desc = ''    # 人话描述（进报告 meta）
@@ -185,6 +188,8 @@ class ServerAdapter:
         return {
             'prompt': DIRECT_PROMPT,
             'level': self.level,
+            'style': self.style,
+            'custom_style': self.custom_style,
             'workflow_context': {
                 'mode': 'direct',
                 'question': question,
@@ -226,7 +231,12 @@ class ServerAdapter:
         self._ask('1+1 等于几？只回答数字。', timeout=60)
 
     def describe(self):
-        return 'server（真机工作流 direct 通道；模型 %s；难度档 %s）' % (self.model_desc, self.level)
+        axes = '门槛 %s' % (self.level or '缺省')
+        if self.style:
+            axes += ' ＋ 风格 %s' % self.style
+        if self.custom_style:
+            axes += ' ＋ 自定义偏好'
+        return 'server（真机工作流 direct 通道；模型 %s；%s）' % (self.model_desc, axes)
 
     def run(self, item, index):
         try:
@@ -656,6 +666,14 @@ def selftest():
     pl = sa._payload('求 ∫2x dx')
     ok(pl['prompt'] == DIRECT_PROMPT and pl['stream'] is False and pl['session_bucket'] == 'phymathia-eval',
        'server payload：direct 同款指令＋非流式＋评测会话桶')
+    # T613：两轴透传——风格/自定义偏好留空时原样发空串（服务端据此省略该段）
+    ok(pl.get('level') == 'university' and pl.get('style') == '' and pl.get('custom_style') == '',
+       'server payload：讲解方式两轴缺省为空（不注入风格段）')
+    sa2 = ServerAdapter('http://x', level='middle', style='rigorous', custom_style='多举例子')
+    sa2.model = sa.model
+    pl2 = sa2._payload('q')
+    ok(pl2['level'] == 'middle' and pl2['style'] == 'rigorous' and pl2['custom_style'] == '多举例子',
+       'server payload：--level/--style/--custom-style 三轴透传')
     wf = pl['workflow_context']
     ok(wf['mode'] == 'direct' and wf['question'] == '求 ∫2x dx'
        and wf['target']['kind'] == 'direct' and wf['requirements'] == EVAL_REQUIREMENT,
@@ -763,7 +781,10 @@ def main():
     ap.add_argument('--api-key', default=None, help='[server] 手动直连：上游密钥（mock 用 mock 即可）')
     ap.add_argument('--upstream-base-url', default=None,
                     help='[server] 手动直连：上游 base_url（mock 上游 http://127.0.0.1:5065/v1）')
-    ap.add_argument('--level', default='university', help='[server] 难度档位（LEVEL_PROMPTS 键）')
+    ap.add_argument('--level', default='university', help='[server] 知识门槛（LEVEL_PROMPTS 键）')
+    ap.add_argument('--style', default='',
+                    help='[server] 回应风格（STYLE_PROMPTS 键：default/intuitive/concise/rigorous；留空不注入）')
+    ap.add_argument('--custom-style', default='', help='[server] 自定义偏好正文（≤500 字；留空不注入）')
     ap.add_argument('--timeout', type=int, default=300, help='[server] 单题超时秒数')
     ap.add_argument('--judge', action='store_true',
                     help='开启 model-judge 双轨（语义判卷；gate 仍用规则分）')
@@ -804,7 +825,8 @@ def main():
         adapter = ServerAdapter(
             args.base_url, slot=args.slot, model_ref=args.model,
             provider=args.provider, model_name=args.model_name, api_key=args.api_key,
-            upstream_base_url=args.upstream_base_url, level=args.level, timeout=args.timeout)
+            upstream_base_url=args.upstream_base_url, level=args.level,
+            style=args.style, custom_style=args.custom_style, timeout=args.timeout)
         adapter.preflight()   # 健康＋模型解析＋一发探针：上游调不动早停
         print('真机就绪：%s' % adapter.describe())
 
@@ -854,6 +876,8 @@ def main():
     if args.adapter == 'server':
         meta.update({'adapter_desc': adapter.describe(), 'model': safe_model_for_report(adapter.model),
                      'level': args.level,
+                     'style': args.style,
+                     'custom_style': args.custom_style,
                      'sent_ok': adapter.sent_ok, 'sent_fail': adapter.sent_fail})
     if judge_client is not None:
         meta['judge'] = {'model': judge_client.model_desc,

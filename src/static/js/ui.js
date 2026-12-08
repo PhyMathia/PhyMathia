@@ -1,19 +1,36 @@
-// ====== 难度等级管理 ======
+// ====== 讲解方式管理（知识门槛 + 回应风格，T613）======
+// 两轴分开存（phymathia_level / phymathia_style / phymathia_custom_style），
+// 发送时由 getPedagogySuffix() 拼成一段进末条 user 尾部。
 function _setPanelTriggerState(panelId, expanded) {
   document.querySelectorAll('[aria-controls="' + panelId + '"]').forEach(btn => {
     if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-expanded', String(expanded));
   });
 }
 
-let currentLevel = localStorage.getItem(STORAGE_KEY_LEVEL) || 'university';
+let currentLevel = localStorage.getItem(STORAGE_KEY_LEVEL) || DEFAULT_LEVEL;
+let currentStyle = localStorage.getItem(STORAGE_KEY_STYLE) || DEFAULT_STYLE;
+let currentCustomStyle = localStorage.getItem(STORAGE_KEY_CUSTOM_STYLE) || '';
 
 function updateLevelUI() {
-  document.getElementById('levelBtn').innerHTML = LEVEL_ICON_SVG[currentLevel] + ' ' + LEVEL_LABELS[currentLevel];
-  document.querySelectorAll('.level-option').forEach(el => {
+  const btn = document.getElementById('levelBtn');
+  if (btn) btn.innerHTML = LEVEL_ICON_SVG[currentLevel] + ' ' + LEVEL_LABELS[currentLevel];
+  document.querySelectorAll('.level-option[data-level]').forEach(el => {
     el.classList.toggle('active', el.dataset.level === currentLevel);
   });
 }
+
+function updateStyleUI() {
+  document.querySelectorAll('.level-option[data-style]').forEach(el => {
+    el.classList.toggle('active', el.dataset.style === currentStyle);
+  });
+  const input = document.getElementById('customStyleInput');
+  // 只在未聚焦时回填：用户正在敲字时被重绘会把光标顶掉
+  if (input && document.activeElement !== input) input.value = currentCustomStyle || '';
+}
+
 function setLevel(level) {
+  // 未知值不落盘：面板上的 data-level 来自 index.html，坏值只会来自手改
+  if (!LEVEL_PROMPTS[level]) return;
   currentLevel = level;
   localStorage.setItem(STORAGE_KEY_LEVEL, level);
   updateLevelUI();
@@ -21,6 +38,30 @@ function setLevel(level) {
   if (typeof window.reportProfileEvent === 'function') window.reportProfileEvent('difficulty', String(level || ''));
   toggleLevelPanel();
 }
+
+// 点风格不关面板（与难度不同：风格带自定义框，一次可能改两项），也不再上报画像
+// ——difficulty 是旧信号的唯一合法形状，风格切换还没进画像模型。
+function setStyle(style) {
+  if (!STYLE_PROMPTS[style]) return;
+  currentStyle = style;
+  try { localStorage.setItem(STORAGE_KEY_STYLE, style); } catch (e) {}
+  updateStyleUI();
+}
+
+function setCustomStyle(text) {
+  currentCustomStyle = sanitizeCustomStyle(text);
+  try { localStorage.setItem(STORAGE_KEY_CUSTOM_STYLE, currentCustomStyle); } catch (e) {}
+  updateStyleUI();
+  if (typeof toastMsg === 'function') {
+    toastMsg(currentCustomStyle ? '自定义偏好已保存' : '自定义偏好已清空', 1800);
+  }
+}
+
+function saveCustomStyleInput() {
+  const input = document.getElementById('customStyleInput');
+  if (input) setCustomStyle(input.value);
+}
+
 function toggleLevelPanel(e) {
   e?.stopPropagation();
   const panel = document.getElementById('levelPanel');
@@ -41,17 +82,20 @@ function toggleLevelPanel(e) {
     if (dataBtn && typeof dataBtn.setAttribute === 'function') dataBtn.setAttribute('aria-expanded', 'false');
     void panel.offsetHeight;
     _positionPanel('levelPanel', trigger);
+    updateLevelUI();
+    updateStyleUI();
   }
 }
 document.addEventListener('click', (e) => {
   const panel = document.getElementById('levelPanel');
   const btn = document.getElementById('levelBtn');
-  if (panel && !panel.contains(e.target) && !btn.contains(e.target)) {
+  if (panel && !panel.contains(e.target) && !(btn && btn.contains(e.target))) {
     panel.classList.remove('show');
     _setPanelTriggerState('levelPanel', false);
   }
 });
 updateLevelUI();
+updateStyleUI();
 
 // ====== 模型设置管理（由 models.js 模块接管）=====
 

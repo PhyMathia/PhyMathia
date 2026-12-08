@@ -407,7 +407,7 @@ async function _aiGenerateQuizQuestions(pool, requestId, verify = QUIZ_AI_VERIFY
   const difficultyHint = _quizDifficultyRatioHint(implicit, pool);
   const prompts = await _loadQuizPromptFile();
   const systemPrompt = (prompts.generate || DEFAULT_QUIZ_GENERATION_PROMPT)
-    .replace(/\{\{LEVEL_PROMPT\}\}/g, getLevelPrompt())
+    .replace(/\{\{LEVEL_PROMPT\}\}/g, getLevelOnlyPrompt())
     .replace(/\{\{QUESTION_COUNT\}\}/g, quizTargetCount);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   // 空闲超时守卫：流式有数据就续期，只有持续无响应才中止（推理模型友好）
@@ -879,7 +879,7 @@ async function _aiVerifyQuizQuestions(pool, questions) {
   if (!model || !questions || questions.length < 2) return null;
   const prompts = await _loadQuizPromptFile();
   const systemPrompt = (prompts.verify || DEFAULT_QUIZ_VERIFY_PROMPT)
-    .replace(/\{\{LEVEL_PROMPT\}\}/g, getLevelPrompt())
+    .replace(/\{\{LEVEL_PROMPT\}\}/g, getLevelOnlyPrompt())
     .replace(/\{\{QUESTION_COUNT\}\}/g, quizTargetCount);
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const guard = (typeof _quizAbortGuard === 'function') ? _quizAbortGuard(controller) : null;

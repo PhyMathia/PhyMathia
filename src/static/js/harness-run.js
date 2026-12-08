@@ -651,7 +651,10 @@ var _harnessRunSeq = 0;
           // logs/harness_events/<phiId>.jsonl，并在响应里回一个 event_id；前端把
           // 它存进历史条目，反馈与应用批次据此归因（缺 id 时后端静默跳过不落盘）。
           session_id: (typeof _phiId === 'function' ? _phiId() : '') || '',
-          level: localStorage.getItem('phymathia_level') || 'university',
+          // 讲解方式两轴（T613）：与主聊天同源，切风格/门槛立即作用于 Φ 评审口径
+          level: getCurrentLevelValue(),
+          style: getCurrentStyleValue(),
+          custom_style: getCurrentCustomStyleValue(),
           focus_node_ids: focusIds,
           // 记忆第二步「用起来」：带设备标识，服务端据此注入画像一行摘要
           // （user_profile，服务端算，前端不缓存不重算）；缺失时后端静默跳过。
