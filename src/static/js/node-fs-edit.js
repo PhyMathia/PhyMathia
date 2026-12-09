@@ -708,6 +708,9 @@ function _nodeFsEditOpenV2(nodeId) {
     nodeId: node.id, overlay, container, origContainer: container, scroller,
     origSrc: src, dirty: false, handlers: [], headHtml: null, fmt: null,
     engine: 'v2', sentinelMap: sent.map, editorText: sent.text, muya: null, ready: false,
+    // 开窗指纹（P4）：编辑期间原文被别处更新（重新生成／预览窗已保存／另一处编辑）时，
+    // 整篇写回会静默冲掉新内容；保存前用同一算法对账（非空行序列，见 _nodeFsEditSrcSig）
+    srcSig: _nodeFsEditSrcSig(src),
   };
   // 一行 hint（硬规则 9：这是什么＋一句怎么用）；加载完再换成正文档
   if (body && typeof document.createElement === 'function') {
@@ -963,6 +966,15 @@ function saveNodeFsEdit(stay) {
     let md = '';
     try { md = String(session.muya.getMarkdown() || ''); }
     catch (e) { _nodeFsEditToast('编辑器还没准备好，稍后再试'); return; }
+    // 开窗指纹对账（P4）：哨兵 map 也锁在开窗那一刻，原文若被别处更新过，继续写回
+    // 会把新内容连同新私有块一起冲掉。宁可拒存让用户重开，也不写半对新半对旧。
+    // 双端冲突的另外两个方向：本页全屏在编辑时，预览窗保存由 _nodeFsEditFromBridge 的
+    // _nodeFsEditSession 闸拒绝；这边写回后，预览窗的旧快照指纹同样失效、保存必被拒。
+    const srcNow = typeof _nodeFsSourceText === 'function' ? String(_nodeFsSourceText(node, message) || '') : '';
+    if (!session.srcSig || _nodeFsEditSrcSig(srcNow) !== session.srcSig) {
+      _nodeFsEditToast('节点内容在编辑期间有更新，按 Esc 退出重开再改');
+      return;
+    }
     if (!md.trim()) { _nodeFsEditToast('正文全空就不保存了——要删节点请在画布上操作'); return; }
     const restored = nodeFsRestore(md, session.sentinelMap);
     if (!restored || !restored.ok) {
@@ -1067,6 +1079,13 @@ function _nodeFsEditStay(session, node, message, src) {
   // 哨兵 map 的块原文与刚写回的 src 一致，下一次保存继续可用。
   if (session.engine === 'v2') {
     session.origSrc = src;
+    // 指纹跟着「写回后读回来的原文」续签，而不是写回值本身：answer 节点的展示管道
+    // （剥 extend／建议追问）可能让 _nodeFsSourceText 与 next 有差，拿 next 续签会让
+    // 下一次 Ctrl+S 误判成「原文被别处改过」。读回口径与保存前的对账口径保持同一把尺。
+    const readBack = typeof _nodeFsSourceText === 'function'
+      ? String(_nodeFsSourceText(node, message) || '')
+      : src;
+    session.srcSig = _nodeFsEditSrcSig(readBack);
     session.dirty = false;
     try {
       const meta = session.overlay && session.overlay.querySelector ? session.overlay.querySelector('.graph-node-fs-meta') : null;
@@ -1142,14 +1161,25 @@ document.addEventListener('keydown', (ev) => {
 // 校验段刻意做成同步函数（冒烟只写同步用例的域约束）：异步的只有成品重渲，由接收端
 // （node-fs-toolbar.js _nodeFsPreviewAction）在 ok 时另调。
 
-// 开窗时对原文打的指纹（djb2＋长度）：整篇写回没有加粗那套「在现原文里定位」的
+// 开窗时对原文打的指纹（djb2＋非空行数）：整篇写回没有加粗那套「在现原文里定位」的
 // 自校准，开窗后原文若被更新过（重新生成／另一处已保存），旧窗整篇覆盖会静默冲掉
 // 新内容——签名对不上就拒绝，让用户关窗重开。
+// 口径（P0 实测，2026-12-08）：Muya 的 getMarkdown 会补空行、归一列表缩进与文末换行，
+// 所以指纹只认「非空行序列」（行尾空白去掉、空行跳过），不能按全文字节——否则只改
+// 排版的保存写回后再开一次就会误判成「原文被别处改过」。
 function _nodeFsEditSrcSig(src) {
-  const s = String(src || '');
+  const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
   let h = 5381;
-  for (let i = 0; i < s.length; i++) h = ((((h << 5) + h) + s.charCodeAt(i)) >>> 0);
-  return h.toString(36) + '_' + s.length.toString(36);
+  let n = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/[ \t]+$/, '');
+    if (!line) continue;
+    n++;
+    for (let j = 0; j < line.length; j++) h = ((((h << 5) + h) + line.charCodeAt(j)) >>> 0);
+    // 行分隔符也入账：避免 ['ab','c'] 与 ['a','bc'] 拼出同一串
+    h = ((((h << 5) + h) + 10) >>> 0);
+  }
+  return h.toString(36) + '_' + n.toString(36);
 }
 
 // 桥来的 HTML 只在主应用解析一次、只读不回注（序列化器与自检全部只读遍历）。

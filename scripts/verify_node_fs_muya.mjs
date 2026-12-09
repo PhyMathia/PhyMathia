@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// 渲染态编辑 v2（Muya P3，2026-12-09）真机回归：隔离实例 + Playwright 四连——
+// 渲染态编辑 v2（Muya P3/P4，2026-12-09）真机回归：隔离实例 + Playwright——
 // ① 纯散文改动落盘；② 含公式节点保存后重开全屏公式仍在；③ 取消不落盘；
-// ④ v1↔v2 开关切换后各自可用。另加 Ctrl+S 快存留编辑态。
+// ④ v1↔v2 开关切换后各自可用；另加 Ctrl+S 快存留编辑态、P4 指纹闸与快存后续签。
 // 跑法：node scripts/verify_node_fs_muya.mjs      （约 1 分钟，全绿 exit 0）
 // 隔离口径：scripts/lib/test_server.mjs（T415，端口先探后占），不碰 data/、不连 5050。
 import { chromium } from 'playwright';
@@ -189,6 +189,50 @@ await step('Esc 有改动弹三选条：放弃修改→退出且正文回快存�
 });
 
 // ============================================================
+// ③b P4 安全闸：开窗指纹对账 + 快存后续签
+// ============================================================
+console.log('③b P4 指纹闸与快存续签');
+await step('编辑期间原文被别处更新：保存拒写，正文停在外部版本、仍留在编辑态', async () => {
+  await openMuya();
+  await clickParaAndType('指纹闸甲');
+  // 模拟另一个端保存/重新生成：节点与 custom 轨的 content 同时被改
+  await page.evaluate(() => {
+    const n = _findGraphNode('n1');
+    const next = String(n.content || '') + '\n\n外部更新标记';
+    n.content = next;
+    const entry = ((_graphState().customNodes) || []).find(x => x && x.id === 'n1');
+    if (entry) entry.content = next;
+  });
+  const before = await content();
+  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.waitForTimeout(500);
+  const st = await page.evaluate(() => ({
+    editing: !!document.querySelector('.graph-node-fs-content[contenteditable="true"]'),
+    saved: String(_findGraphNode('n1').content || ''),
+  }));
+  must(st.editing, '指纹不符不该退出编辑');
+  must(st.saved === before, '指纹不符却写回了：' + st.saved);
+  must((await toastTextOf()).includes('更新'), '提示应说原文有更新：' + await toastTextOf());
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+});
+await step('Ctrl+S 快存后续签：再改再快存，第二次仍能写回（不误判指纹）', async () => {
+  await openMuya();
+  await clickParaAndType('续签甲');
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(500);
+  await clickParaAndType('续签乙');
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(600);
+  const saved = await content();
+  must(saved.includes('续签甲') && saved.includes('续签乙'), '两次快存都应写回：' + saved);
+  const editing = await page.evaluate(() => !!document.querySelector('.graph-node-fs-content[contenteditable="true"]'));
+  must(editing, '第二次快存后应仍在编辑态');
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+});
+
+// ============================================================
 // ④ v1↔v2 开关切换
 // ============================================================
 console.log('④ v1↔v2 开关');
@@ -225,7 +269,7 @@ await step('全程无页面脚本报错', async () => {
   must(pageErrors.length === 0, '页面脚本报错：' + pageErrors.join(' | '));
 });
 
-console.log('\n渲染态编辑 Muya P3 回归：' + passed + ' ✓ / ' + failed + ' ✗');
+console.log('\n渲染态编辑 Muya P3/P4 回归：' + passed + ' ✓ / ' + failed + ' ✗');
 await browser.close();
 srv.stop();
 if (failed) process.exit(1);

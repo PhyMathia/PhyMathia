@@ -1193,6 +1193,165 @@ export function run() {
     }
   });
 
+  // ===== 渲染态编辑 v2 写回接线（P4，2026-12-09）=====
+
+  check('node-fs-edit v2: 保存走 _nodeFsBoldWrite（哨兵还原），空内容拒写，不碰 v1 序列化器', () => {
+    const realState = sandbox._graphState;
+    const realFind = sandbox._findGraphNode;
+    const realHistory = sandbox._getChatHistory;
+    const realUndo = sandbox._pushGraphUndo;
+    const realSave = sandbox._saveGraphState;
+    const realRender = sandbox.renderGraphCanvas;
+    const realReadonly = sandbox.phyIsReadonly;
+    const realFinalize = sandbox._markNodeHumanFinalized;
+    const realSaveCustom = sandbox._saveCustomNodes;
+    const realExit = sandbox._nodeFsEditExit;
+    const realToast = sandbox._nodeFsEditToast;
+    const realSer = sandbox._nodeFsSerializeContent;
+    const state = {
+      nodes: [{ id: 'n_v2', kind: 'summary', messageIndex: -1, busy: false, content: '旧正文' }],
+      customNodes: [{ id: 'n_v2', kind: 'summary', content: '旧正文' }],
+      harnessNodeOverrides: {},
+    };
+    const toasts = [];
+    let exited = 0; let finalized = 0; let savedCustom = 0;
+    try {
+      sandbox._graphState = () => state;
+      sandbox._findGraphNode = (id) => state.nodes.find(n => n && n.id === String(id)) || null;
+      sandbox._getChatHistory = () => [];
+      sandbox._pushGraphUndo = () => {};
+      sandbox._saveGraphState = () => {};
+      sandbox.renderGraphCanvas = () => {};
+      sandbox.phyIsReadonly = () => false;
+      sandbox._markNodeHumanFinalized = () => { finalized++; };
+      sandbox._saveCustomNodes = () => { savedCustom++; };
+      sandbox._nodeFsEditExit = () => { exited++; };
+      sandbox._nodeFsEditToast = (m) => { toasts.push(String(m)); };
+      // v2 路径不许再碰 v1 的 DOM 序列化器（保留给 v1 与预览窗）
+      sandbox._nodeFsSerializeContent = () => { throw new Error('v2 保存调了 _nodeFsSerializeContent'); };
+      const session = {
+        nodeId: 'n_v2', engine: 'v2', ready: true, dirty: true,
+        srcSig: sandbox._nodeFsEditSrcSig('旧正文'), sentinelMap: [], muya: null,
+      };
+      sandbox.__nfsV2Session = session;
+      vm.runInContext('_nodeFsEditSession = __nfsV2Session', sandbox);
+      // ① 空内容拒绝：Muya 只回了空白，不写回
+      session.muya = { getMarkdown: () => '   \n' };
+      sandbox.saveNodeFsEdit(false);
+      if (state.customNodes[0].content !== '旧正文') throw new Error('空内容却写回了');
+      if (!toasts.some(t => t.indexOf('空') >= 0)) throw new Error('空内容没拒：' + JSON.stringify(toasts));
+      if (exited) throw new Error('拒存不该退出编辑');
+      // ② 正常保存：哨兵换回原始块，整篇走 _nodeFsBoldWrite（custom 轨）
+      session.dirty = true;
+      session.sentinelMap = [{ kind: 'formula', src: '<formula>x</formula>', start: 0, end: 0 }];
+      session.muya = { getMarkdown: () => '改过的正文\n\n\u0000PHY0\u0000\n' };
+      sandbox.saveNodeFsEdit(false);
+      const want = '改过的正文\n\n<formula>x</formula>\n';
+      if (state.customNodes[0].content !== want) throw new Error('哨兵没还原/没写回：' + JSON.stringify(state.customNodes[0].content));
+      if (state.nodes[0].content !== want) throw new Error('节点 content 没跟上');
+      if (!finalized || !savedCustom) throw new Error('人工定稿/落盘钩子没走');
+      if (!exited) throw new Error('保存成功没退出编辑');
+      return true;
+    } finally {
+      sandbox._graphState = realState;
+      sandbox._findGraphNode = realFind;
+      sandbox._getChatHistory = realHistory;
+      sandbox._pushGraphUndo = realUndo;
+      sandbox._saveGraphState = realSave;
+      sandbox.renderGraphCanvas = realRender;
+      sandbox.phyIsReadonly = realReadonly;
+      sandbox._markNodeHumanFinalized = realFinalize;
+      sandbox._saveCustomNodes = realSaveCustom;
+      sandbox._nodeFsEditExit = realExit;
+      sandbox._nodeFsEditToast = realToast;
+      sandbox._nodeFsSerializeContent = realSer;
+      vm.runInContext('_nodeFsEditSession = null; delete globalThis.__nfsV2Session', sandbox);
+    }
+  });
+
+  check('node-fs-edit v2: 开窗指纹对账——原文变过拒写（非空行口径），同节点双端冲突拒，快存后续签', () => {
+    const sig = sandbox._nodeFsEditSrcSig;
+    if (typeof sig !== 'function') throw new Error('_nodeFsEditSrcSig 未暴露');
+    // 指纹口径：空行/行尾空白/CRLF 归一不算内容变化；真字符变化/行合并必须变
+    if (sig('a\n\nb\n') !== sig('a\r\nb')) throw new Error('空行/CRLF 没归一');
+    if (sig('a \nb\t') !== sig('a\nb')) throw new Error('行尾空白没归一');
+    if (sig('a\nb') === sig('ab')) throw new Error('行分隔没入账（换行合并撞车）');
+    if (sig('a\nb') === sig('a\nc')) throw new Error('真字符变化没识别');
+
+    const realState = sandbox._graphState;
+    const realFind = sandbox._findGraphNode;
+    const realHistory = sandbox._getChatHistory;
+    const realUndo = sandbox._pushGraphUndo;
+    const realSave = sandbox._saveGraphState;
+    const realRender = sandbox.renderGraphCanvas;
+    const realReadonly = sandbox.phyIsReadonly;
+    const realExit = sandbox._nodeFsEditExit;
+    const realToast = sandbox._nodeFsEditToast;
+    const realBold = sandbox._nodeFsBoldWrite;
+    const realSer = sandbox._nodeFsSerializeContent;
+    const state = {
+      nodes: [{ id: 'n_v2s', kind: 'summary', messageIndex: -1, busy: false, content: '旧正文' }],
+      customNodes: [{ id: 'n_v2s', kind: 'summary', content: '旧正文' }],
+      harnessNodeOverrides: {},
+    };
+    const toasts = [];
+    let wrote = 0;
+    try {
+      sandbox._graphState = () => state;
+      sandbox._findGraphNode = (id) => state.nodes.find(n => n && n.id === String(id)) || null;
+      sandbox._getChatHistory = () => [];
+      sandbox._pushGraphUndo = () => {};
+      sandbox._saveGraphState = () => {};
+      sandbox.renderGraphCanvas = () => {};
+      sandbox.phyIsReadonly = () => false;
+      sandbox._nodeFsEditExit = () => {};
+      sandbox._nodeFsEditToast = (m) => { toasts.push(String(m)); };
+      sandbox._nodeFsBoldWrite = () => { wrote++; return { ok: true, message: '已保存' }; };
+      sandbox._nodeFsSerializeContent = () => { throw new Error('v2 保存调了 _nodeFsSerializeContent'); };
+      const session = {
+        nodeId: 'n_v2s', engine: 'v2', ready: true, dirty: true,
+        srcSig: sig('旧正文'), sentinelMap: [], muya: { getMarkdown: () => '我改的正文\n' },
+      };
+      sandbox.__nfsV2Session = session;
+      vm.runInContext('_nodeFsEditSession = __nfsV2Session', sandbox);
+      // 编辑期间原文被别处更新（预览窗保存/重新生成）：指纹对不上，拒写且一次不写
+      state.nodes[0].content = '别处已经改过';
+      state.customNodes[0].content = '别处已经改过';
+      sandbox.saveNodeFsEdit(false);
+      if (wrote) throw new Error('指纹不符却写了');
+      if (state.customNodes[0].content !== '别处已经改过') throw new Error('拒写却动了正文');
+      if (!toasts.some(t => t.indexOf('更新') >= 0)) throw new Error('指纹不符没提示：' + JSON.stringify(toasts));
+      // 同节点双端冲突：本页全屏（即使引擎是 v2）在编辑时，预览窗保存必须被拒
+      const probe = editEl('DIV', [editEl('P', [editT('改过的正文')])], { textContent: '改过的正文' });
+      const conflict = sandbox._nodeFsEditFromBridge(state.nodes[0], '<p>x</p>', sig('别处已经改过'), probe);
+      if (conflict.ok || String(conflict.message).indexOf('全屏') < 0) throw new Error('v2 会话没触发双端冲突闸');
+      // 快存取写回后的新原文续签：下一次保存对账的是新版本（按写回后读回口径）
+      const stay = {
+        engine: 'v2', overlay: { querySelector: () => null }, origSrc: '', dirty: true,
+        srcSig: sig('旧正文'), sentinelMap: [],
+      };
+      state.nodes[0].content = '改过的正文\n';
+      state.customNodes[0].content = '改过的正文\n';
+      sandbox._nodeFsEditStay(stay, state.nodes[0], null, '改过的正文\n');
+      if (stay.srcSig !== sig('改过的正文\n')) throw new Error('快存后指纹没续签');
+      if (stay.dirty) throw new Error('快存后 dirty 没清');
+      return true;
+    } finally {
+      sandbox._graphState = realState;
+      sandbox._findGraphNode = realFind;
+      sandbox._getChatHistory = realHistory;
+      sandbox._pushGraphUndo = realUndo;
+      sandbox._saveGraphState = realSave;
+      sandbox.renderGraphCanvas = realRender;
+      sandbox.phyIsReadonly = realReadonly;
+      sandbox._nodeFsEditExit = realExit;
+      sandbox._nodeFsEditToast = realToast;
+      sandbox._nodeFsBoldWrite = realBold;
+      sandbox._nodeFsSerializeContent = realSer;
+      vm.runInContext('_nodeFsEditSession = null; delete globalThis.__nfsV2Session', sandbox);
+    }
+  });
+
   // ===== 格式工具条（2026-11-25，backlog 591①，node-fs-fmt.js）=====
 
   check('node-fs-fmt: 自包含工厂可在裸上下文里构造，safeUrl 三档口径（补协议/拒危险协议/空）', () => {
