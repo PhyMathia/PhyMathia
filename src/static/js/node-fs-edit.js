@@ -633,7 +633,24 @@ function _nodeFsEditToast(msg) {
 // saveNodeFsEdit → _nodeFsBoldWrite 同一条写回链路。
 const NODE_FS_MUYA_JS = '/dist/muya.js';
 const NODE_FS_MUYA_CSS = '/dist/muya.css';
+const NODE_FS_MUYA_SKIN_CSS = '/dist/muya-skin.min.css';
 let _nodeFsMuyaLoad = null;
+
+// 皮肤与 vendor CSS 分开懒加载：vendor 是上游原样产物，皮肤是本地覆盖层。
+// 两者都不带 ?v=（服务端 no-cache+ETag），插入顺序保证皮肤最后进文档。
+function _nodeFsEnsureMuyaSkin() {
+  if (typeof document === 'undefined' || !document.createElement) return;
+  try {
+    if (document.querySelector('link[data-node-fs-muya-skin]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = NODE_FS_MUYA_SKIN_CSS;
+    link.setAttribute('data-node-fs-muya-skin', '1');
+    // 皮肤失败不挡编辑：至少 vendor 默认样式还能用
+    link.onerror = () => {};
+    document.head.appendChild(link);
+  } catch (e) { /* 沙箱/无 head：没有皮肤也能编辑 */ }
+}
 
 // P3 期间的切换口（P6 设置页接 UI 后仍可留作调试）：'muya' 开 v2，其它值回 v1。
 // 只写存储，不改当前会话；切换后下一次开编辑生效。
@@ -648,7 +665,10 @@ function _nodeFsEditEngineSet(mode) {
 // 不带 ?v=：服务端对无指纹静态资源走 no-cache+ETag，每页只在首次开 v2 时协商一次；
 // 带错哈希反而会让浏览器把旧 bundle 当 immutable 缓存一年。
 function _nodeFsEnsureMuya() {
-  if (typeof window !== 'undefined' && window.Muya) return Promise.resolve(window.Muya);
+  if (typeof window !== 'undefined' && window.Muya) {
+    _nodeFsEnsureMuyaSkin();
+    return Promise.resolve(window.Muya);
+  }
   if (_nodeFsMuyaLoad) return _nodeFsMuyaLoad;
   _nodeFsMuyaLoad = new Promise((resolve, reject) => {
     let done = false;
@@ -665,10 +685,11 @@ function _nodeFsEnsureMuya() {
         link.rel = 'stylesheet';
         link.href = NODE_FS_MUYA_CSS;
         link.setAttribute('data-node-fs-muya', '1');
-        // 样式失败不挡编辑（P5 会接管皮肤；无样式时至少还能改字）
+        // 样式失败不挡编辑；皮肤另有一支 link，顺序上后加载
         link.onerror = () => {};
         document.head.appendChild(link);
       }
+      _nodeFsEnsureMuyaSkin();
       const script = document.createElement('script');
       script.type = 'module';
       script.async = true;
@@ -679,6 +700,315 @@ function _nodeFsEnsureMuya() {
     } catch (e) { finish(false, e); }
   });
   return _nodeFsMuyaLoad;
+}
+
+// v2 工具条（P5）：复用 v1 的 .nfs-fmt 视觉 kit，动作改走 Muya 公共 API。
+// v1 的 node-fs-fmt.js 是对 contenteditable DOM 直接 execCommand／改 DOM 的，
+// Muya 的正文是块模型＋snabbdom 重渲，那套 DOM 命令会与模型打架；因此这里只
+// 借皮不借行为：format/updateParagraph 都让 Muya 自己改模型，再 focus 回去。
+function _nodeFsMuyaSafeUrl(u) {
+  const s = String(u == null ? '' : u).replace(/^\s+|\s+$/g, '');
+  if (!s) return '';
+  if (/^(javascript|data|vbscript)\s*:/i.test(s)) return null;
+  let out = s;
+  if (!/^[a-z][a-z0-9+.-]*:/i.test(s) && s.charAt(0) !== '#' && s.charAt(0) !== '/') out = 'https://' + s;
+  return out.replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29');
+}
+
+// 光标所在段落的类型（供下拉回显）：列表/引用优先于内层 p——Muya 的 affiliation
+// 从近到远排，列表项里同时有 p、li、ul 三层，取 p 会把「无序列表」误显成正文。
+function _nodeFsMuyaBlockType(sel) {
+  const aff = sel && Array.isArray(sel.affiliation) ? sel.affiliation : [];
+  const blocks = aff.filter((b) => b && b.type);
+  const has = (t) => blocks.some((b) => b.type === t);
+  if (has('ul')) {
+    const ul = blocks.find((b) => b.type === 'ul');
+    return ul.listType === 'task' ? 'ul-task' : 'ul-bullet';
+  }
+  if (has('ol')) return 'ol-order';
+  if (has('blockquote')) return 'blockquote';
+  if (has('pre')) return 'pre';
+  const heading = blocks.find((b) => /^h[1-6]$/.test(b.type));
+  if (heading) return 'heading ' + heading.type.slice(1);
+  return 'paragraph';
+}
+
+// Muya 的占位文案（空段/代码语言/图片）默认英文：vendor 把回退值写死在 I18nCSS
+// 里，并挂到 :root 的 CSS 变量上。构造时传一份最小中文字典；未列出的 key 原样
+// 返回，I18nCSS 会用自己的英文默认值兜底（不会把 key 名画到界面上）。
+const NODE_FS_MUYA_I18N = {
+  'editor.type-at-to-insert': '输入 @ 插入',
+  'editor.input-footnote-definition': '输入脚注定义',
+  'editor.input-yaml-front-matter': '输入 YAML Front Matter',
+  'editor.input-language-identifier': '输入语言标识（如 js）',
+  'editor.input-mathematical-formula': '输入数学公式',
+  'editor.fence': '围栏',
+  'editor.indent': '缩进',
+  'editor.click-to-add-image': '点击添加图片',
+  'editor.load-image-failed': '图片加载失败',
+  'editor.copyContent': '复制',
+  'editor.emptyDiagramBlock': '空图表块',
+  'editor.emptyHtmlBlock': '空 HTML 块',
+  'editor.emptyMathFormula': '空公式块',
+  'editor.emptyMermaidBlock': '空 Mermaid 块',
+  'editor.invalidMathFormula': '公式无效',
+  'editor.loading': '加载中…',
+  'edit.undo': '撤销',
+  'edit.redo': '重做',
+  'edit.cut': '剪切',
+  'edit.copy': '复制',
+  'edit.paste': '粘贴',
+  'edit.selectAll': '全选',
+};
+function _nodeFsMuyaT(key) {
+  return Object.prototype.hasOwnProperty.call(NODE_FS_MUYA_I18N, key) ? NODE_FS_MUYA_I18N[key] : key;
+}
+
+function _nodeFsMuyaFmtMount(session) {
+  if (!session || !session.muya || typeof document === 'undefined' || !document.createElement) return null;
+  const muya = session.muya;
+  const host = muya.container && muya.container.parentNode ? muya.container.parentNode : null;
+  if (!host) return null;
+  const bar = document.createElement('div');
+  bar.className = 'nfs-fmt nfs-fmt--muya aurora-glass aurora-glass--compact';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', '格式');
+  const LINK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+  const btn = (name, title, inner, cls, toggle) => '<button type="button" class="nfs-fmt-b' + (cls ? ' ' + cls : '') + '" data-muya-fmt="' + name
+    + '" title="' + title + '" aria-label="' + title + '"' + (toggle ? ' aria-pressed="false"' : '') + '>' + inner + '</button>';
+  bar.innerHTML = '<div class="nfs-fmt-row">'
+    + btn('strong', '加粗', 'B', 'nfs-fmt-g nfs-fmt-bold', true)
+    + btn('em', '斜体', 'I', 'nfs-fmt-g nfs-fmt-italic', true)
+    + btn('del', '删除线', 'S', 'nfs-fmt-g nfs-fmt-strike', true)
+    + btn('inline_code', '行内代码', '&lt;/&gt;', 'nfs-fmt-mono', true)
+    + btn('link', '链接', LINK_SVG, 'nfs-fmt-icon', true)
+    + '<span class="nfs-fmt-sep"></span>'
+    + '<select class="nfs-fmt-block" title="段落类型" aria-label="段落类型">'
+    + '<option value="">段落类型</option><option value="paragraph">正文</option>'
+    + '<option value="heading 1">标题 1</option><option value="heading 2">标题 2</option><option value="heading 3">标题 3</option>'
+    + '<option value="heading 4">标题 4</option><option value="heading 5">标题 5</option><option value="heading 6">标题 6</option>'
+    + '<option value="ul-bullet">无序列表</option><option value="ul-task">待办列表</option><option value="ol-order">有序列表</option>'
+    + '<option value="pre">代码块</option><option value="blockquote">引用</option>'
+    + '</select>'
+    + '<span class="nfs-fmt-sep"></span>'
+    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-block="hr" title="插入分隔线" aria-label="插入分隔线">＋ 分隔线</button>'
+    + '</div>'
+    + '<div class="nfs-fmt-link" hidden>'
+    + '<input type="text" class="nfs-fmt-url" placeholder="链接地址，如 example.com" aria-label="链接地址" spellcheck="false">'
+    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-link="ok" title="应用链接" aria-label="应用链接">确定</button>'
+    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-link="no" title="取消" aria-label="取消">取消</button>'
+    + '</div>';
+  const blockSel = bar.querySelector('.nfs-fmt-block');
+  const linkRow = bar.querySelector('.nfs-fmt-link');
+  const urlInput = bar.querySelector('.nfs-fmt-url');
+  const fmtBtns = Array.prototype.slice.call(bar.querySelectorAll('[data-muya-fmt]'));
+  let lastFormats = [];
+  let lastSel = null;
+  let linkRange = null;
+  let linkOn = false;
+
+  const toast = (msg) => { try { _nodeFsEditToast(msg); } catch (e) { /* 沙箱兜底 */ } };
+  const syncPressed = () => {
+    const on = new Set();
+    for (let i = 0; i < lastFormats.length; i++) {
+      const f = lastFormats[i];
+      if (!f) continue;
+      on.add(f.type === 'html_tag' ? String(f.tag || '') : String(f.type || ''));
+    }
+    linkOn = on.has('link');
+    for (let i = 0; i < fmtBtns.length; i++) {
+      const b = fmtBtns[i];
+      const t = String(b.getAttribute('data-muya-fmt') || '');
+      b.setAttribute('aria-pressed', on.has(t) ? 'true' : 'false');
+    }
+  };
+  const syncBlock = () => {
+    if (!blockSel || !lastSel) return;
+    const v = _nodeFsMuyaBlockType(lastSel);
+    try { blockSel.value = v; } catch (e) { /* 沙箱兜底 */ }
+  };
+  const refresh = () => {
+    try { lastSel = muya.getSelection(); } catch (e) { return; }
+    syncBlock();
+    // Muya 只在键盘路径派发 selectionFormats，鼠标划选后按钮会停在旧态；这里直接
+    // 读一次 tokenizer 结果（只读不写块）。链接按钮「已链接→再点拆链」也靠这份状态。
+    try {
+      if (muya.contentState && typeof muya.contentState.selectionFormats === 'function') {
+        const r = muya.contentState.selectionFormats();
+        lastFormats = r && Array.isArray(r.formats) ? r.formats : [];
+      }
+    } catch (e) { /* 块外选区：保留上一次 */ }
+    syncPressed();
+  };
+  const focusEditor = () => { try { muya.focus(); } catch (e) { /* 沙箱兜底 */ } };
+
+  const applyBlock = (value) => {
+    const v = String(value || '');
+    if (!v) return;
+    session.dirty = true;
+    try {
+      if (v === 'hr') {
+        // Muya 的 updateParagraph('hr') 只接受空段落（它的菜单语义是「把空行变成线」）。
+        // 工具条按钮在正文里也要能用：先在当前段后开一个空段，再把它变成分隔线。
+        muya.insertParagraph('after', '');
+        muya.updateParagraph('hr');
+      } else {
+        muya.updateParagraph(v);
+      }
+    } catch (e) { toast('这个位置暂时改不了'); }
+    focusEditor();
+    setTimeout(refresh, 0);
+  };
+  const closeLink = (refocus) => {
+    linkRange = null;
+    if (linkRow) linkRow.hidden = true;
+    if (refocus) focusEditor();
+  };
+  const openLink = () => {
+    if (linkOn) {
+      // 已在链接里：再点一次＝拆链接（与 v1 的「清空地址＝去掉链接」同一语义）
+      session.dirty = true;
+      try { muya.format('link'); } catch (e) { toast('这个位置暂时改不了'); }
+      focusEditor();
+      setTimeout(refresh, 0);
+      return;
+    }
+    const sel = typeof window !== 'undefined' && window.getSelection ? window.getSelection() : null;
+    let range = null;
+    try {
+      if (!sel || !sel.rangeCount) throw new Error('no range');
+      range = sel.getRangeAt(0);
+      if (!range || range.collapsed || !muya.container.contains(range.commonAncestorContainer)) throw new Error('bad range');
+    } catch (e) { toast('先选中要加链接的文字'); return; }
+    if (lastSel && lastSel.start && lastSel.end && lastSel.start.key !== lastSel.end.key) {
+      toast('一次只改一段');
+      return;
+    }
+    linkRange = range.cloneRange();
+    if (linkRow) linkRow.hidden = false;
+    if (urlInput) {
+      urlInput.value = '';
+      try { urlInput.focus(); } catch (e) { /* 沙箱兜底 */ }
+    }
+  };
+  const applyLink = () => {
+    const url = _nodeFsMuyaSafeUrl(urlInput ? urlInput.value : '');
+    if (url === null) { toast('这个链接地址不支持'); try { urlInput.focus(); } catch (e) {} return; }
+    if (!url) { closeLink(true); return; }
+    if (!linkRange) { closeLink(true); toast('先选中要加链接的文字'); return; }
+    session.dirty = true;
+    try {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(linkRange);
+      muya.container.focus();
+      muya.format('link');
+      // format('link') 把光标放进 `()`：execCommand 触发 input，让 Muya 按块模型收字
+      if (document.execCommand) document.execCommand('insertText', false, url);
+    } catch (e) { toast('这个位置暂时改不了'); }
+    closeLink(false);
+    focusEditor();
+    setTimeout(refresh, 0);
+  };
+
+  const onFormats = (formats) => {
+    lastFormats = Array.isArray(formats) ? formats : [];
+    syncPressed();
+  };
+  const onSel = (sel) => {
+    lastSel = sel;
+    syncBlock();
+  };
+  try {
+    muya.eventCenter.subscribe('selectionFormats', onFormats);
+    muya.eventCenter.subscribe('selectionChange', onSel);
+  } catch (e) { /* 事件中心缺席：按钮仍能点，只是不回显 */ }
+  // 鼠标划选不派发上面两个事件（只在键盘路径），用文档级 selectionchange 补：
+  // rAF 合并连续拖动；链接地址行开着时跳过（输地址不该改写正文选区回显）。
+  let selRaf = 0;
+  const raf = (fn) => (typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 16));
+  const onDocSel = () => {
+    if (linkRow && !linkRow.hidden) return;
+    if (selRaf) return;
+    selRaf = raf(() => { selRaf = 0; refresh(); });
+  };
+  try { if (typeof document !== 'undefined' && document.addEventListener) document.addEventListener('selectionchange', onDocSel); } catch (e) { /* 沙箱兜底 */ }
+
+  const hands = [];
+  const on = (el, ev, fn) => {
+    if (!el || !el.addEventListener) return;
+    el.addEventListener(ev, fn);
+    hands.push([el, ev, fn]);
+  };
+  on(bar, 'mousedown', (ev) => {
+    const b = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+    if (b && ev.preventDefault) ev.preventDefault();
+  });
+  on(bar, 'click', (ev) => {
+    const t = ev.target && ev.target.closest ? ev.target : null;
+    const fmtBtn = t && t.closest ? t.closest('[data-muya-fmt]') : null;
+    if (fmtBtn) {
+      if (ev.preventDefault) ev.preventDefault();
+      const type = String(fmtBtn.getAttribute('data-muya-fmt') || '');
+      if (type === 'link') { openLink(); return; }
+      session.dirty = true;
+      try { muya.format(type); } catch (e) { toast('这个位置暂时改不了'); }
+      focusEditor();
+      setTimeout(refresh, 0);
+      return;
+    }
+    const blockBtn = t && t.closest ? t.closest('[data-muya-block]') : null;
+    if (blockBtn) {
+      if (ev.preventDefault) ev.preventDefault();
+      applyBlock(blockBtn.getAttribute('data-muya-block'));
+      return;
+    }
+    const linkBtn = t && t.closest ? t.closest('[data-muya-link]') : null;
+    if (linkBtn) {
+      if (ev.preventDefault) ev.preventDefault();
+      if (String(linkBtn.getAttribute('data-muya-link')) === 'ok') applyLink();
+      else closeLink(true);
+    }
+  });
+  on(blockSel, 'change', () => applyBlock(blockSel.value));
+  on(urlInput, 'keydown', (ev) => {
+    if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); applyLink(); }
+    else if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeLink(true); }
+  });
+  // 编辑态点链接只放光标，不跳转（Muya 自己也会拦，但没挂 linkTools 时别赌它）
+  on(muya.container, 'click', (ev) => {
+    const a = ev.target && ev.target.closest ? ev.target.closest('a[href]') : null;
+    if (a && muya.container.contains(a) && ev.preventDefault) ev.preventDefault();
+  });
+
+  const anchor = muya.container;
+  if (anchor && anchor.parentNode) anchor.parentNode.insertBefore(bar, anchor);
+  refresh();
+
+  return {
+    escape() {
+      if (!linkRow || linkRow.hidden) return false;
+      closeLink(true);
+      return true;
+    },
+    refresh,
+    destroy() {
+      for (let i = 0; i < hands.length; i++) {
+        try { hands[i][0].removeEventListener(hands[i][1], hands[i][2]); } catch (e) { /* 沙箱兜底 */ }
+      }
+      try {
+        muya.eventCenter.unsubscribe('selectionFormats', onFormats);
+        muya.eventCenter.unsubscribe('selectionChange', onSel);
+      } catch (e) { /* 沙箱兜底 */ }
+      try { if (typeof document !== 'undefined' && document.removeEventListener) document.removeEventListener('selectionchange', onDocSel); } catch (e) { /* 沙箱兜底 */ }
+      try { if (selRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(selRaf); } catch (e) { /* 沙箱兜底 */ }
+      if (bar.parentNode) bar.parentNode.removeChild(bar);
+      hands.length = 0;
+      lastFormats = [];
+      lastSel = null;
+      linkRange = null;
+    },
+  };
 }
 
 // v2 入场：与 v1 同一套资格闸＋头部/提示，只把正文换成 Muya。哨兵化在进编辑器前
@@ -748,12 +1078,24 @@ async function _nodeFsEditMountV2(session) {
   }
   if (_nodeFsEditSession !== session) return;
   try {
-    const muya = new Muya(session.origContainer, { markdown: session.editorText });
+    // hideQuickInsertHint：QuickInsert/FrontMenu 插件本轮没挂（工具栏自己承担入口），
+    // 不关掉会在空段落一句按 @ 无效的英文提示；hideLinkPopup 同理（没挂 linkTools）。
+    const muya = new Muya(session.origContainer, {
+      markdown: session.editorText,
+      t: _nodeFsMuyaT,
+      hideQuickInsertHint: true,
+      hideLinkPopup: true,
+    });
     session.muya = muya;
     session.container = muya.container;
     session.ready = true;
+    // 皮肤作用域标记：muya-skin.css 的所有正文规则都要求 .graph-node-fs-content.nfs-muya，
+    // 懒加载的样式表常驻页面后也不会回染 v1 与阅读态（Muya 构造时原类名已被复制过来）
+    try { muya.container.classList.add('nfs-muya'); } catch (e) {}
     try { muya.container.setAttribute('data-editing', '1'); } catch (e) {}
     try { muya.container.removeAttribute('data-editing-loading'); } catch (e) {}
+    // v2 工具条：借 v1 的 .nfs-fmt 皮，动作全走 Muya API（见 _nodeFsMuyaFmtMount 头注释）
+    try { session.fmt = _nodeFsMuyaFmtMount(session); } catch (e) { /* 工具条起不来不挡编辑 */ }
     // 只认用户输入，不认 Muya 初始 setMarkdown 的 change（那会把刚打开的会话标脏）。
     // 构造里的 dispatchChange 是 setTimeout 0 注册的，这里的解禁 setTimeout 排在它后面。
     const onInput = () => { session.dirty = true; };

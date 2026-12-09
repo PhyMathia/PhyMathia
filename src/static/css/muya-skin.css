@@ -1,0 +1,280 @@
+/* ============================================================================
+   Muya 节点编辑器皮肤（P5，2026-12-09）
+
+   上游 Muya 只读取主题变量、不定义值（MarkText 由应用主题注入）；本文件把
+   `--editorColor*` / `--themeColor` / `--float*` 等 21 枚变量接到应用令牌上，
+   再把编辑面里与极光磨砂不搭的浏览器默认件（表格工具条、段落前置图标、代码
+   语言标签、任务勾选、mark、hr、浮层）收进同一套玻璃语言。
+
+   作用域铁则：正文皮肤全部挂在 `.graph-node-fs-content.nfs-muya` 下（Muya 挂载
+   时由 node-fs-edit.js 加类）。这份 CSS 是懒加载的，一旦打开过 v2 就会常驻页面；
+   没有 `nfs-muya` 作用域的规则一律不许写，否则会回染 v1 与阅读态。
+   例外只有 Muya 自己 append 到 body 的浮层（tooltip / float / 拖拽幽灵），它们
+   只在编辑器活着时存在，按类名直接收口。
+
+   设计尺子：圆角一律 `--r-*`；正文用 em 跟随全屏字号档；UI 小字用 `--fs-*`。
+   ========================================================================== */
+
+/* ---------- 1. 令牌：Muya 主题变量 → 应用令牌（深/浅两套自动跟随） ---------- */
+.graph-node-fs-content.nfs-muya {
+  --editorColor: var(--text-primary);
+  --editorColor80: color-mix(in srgb, var(--text-primary) 80%, transparent);
+  --editorColor50: color-mix(in srgb, var(--text-primary) 50%, transparent);
+  --editorColor30: color-mix(in srgb, var(--text-primary) 30%, transparent);
+  --editorColor10: color-mix(in srgb, var(--text-primary) 10%, transparent);
+  --editorColor04: color-mix(in srgb, var(--text-primary) 4%, transparent);
+  /* 编辑面是磨砂卡上的一层，不另铺实底；勾选框/渐隐都透出卡片自身的玻璃 */
+  --editorBgColor: transparent;
+  --themeColor: var(--accent);
+  --iconColor: var(--text-secondary);
+  --selectionColor: color-mix(in srgb, var(--accent) 26%, transparent);
+  --highlightColor: color-mix(in srgb, var(--warn) 30%, transparent);
+  --deleteColor: var(--danger);
+  --linkColor: var(--accent);
+  --codeBlockBgColor: color-mix(in srgb, var(--text-primary) 7%, transparent);
+  --floatBgColor: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  --floatBorderColor: var(--border);
+  --floatShadow: 0 10px 30px rgba(0, 0, 0, 0.32);
+  --footnoteBgColor: color-mix(in srgb, var(--accent) 6%, transparent);
+  --hrColor: var(--border);
+  --editorAreaWidth: 760px;
+
+  min-height: 240px;
+  outline: none;
+  caret-color: var(--accent);
+}
+
+/* ---------- 2. 正文骨架：只补 app 规则伸不进 Muya 包裹层的那几处 ---------- */
+/* Muya 把所有块装进一个 root div，app 的 `> p:first-of-type` 够不着；
+   首段导语与首标题去顶距按同一口径补回来 */
+.graph-node-fs-content.nfs-muya > div > p:first-of-type {
+  font-size: 1.04em;
+  line-height: 1.8;
+}
+
+.graph-node-fs-content.nfs-muya > div > h1:first-child,
+.graph-node-fs-content.nfs-muya > div > h2:first-child {
+  margin-top: 0;
+}
+
+/* 列表项/引用里再套段落时，app 的 0.82em 会与 li 自己的间距叠成双倍 */
+.graph-node-fs-content.nfs-muya li > p.ag-paragraph,
+.graph-node-fs-content.nfs-muya blockquote > p.ag-paragraph {
+  margin: 0.16em 0;
+}
+
+/* 链接在 Muya 里有时是 span[data-role=link]（不是 <a>），补一份同款外观 */
+.graph-node-fs-content.nfs-muya [data-role='link'] {
+  color: var(--linkColor);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  cursor: text;
+}
+
+/* 转义反斜杠：vendor 写死 #333，深色下看不见 */
+.graph-node-fs-content.nfs-muya .ag-backlash {
+  color: var(--text-secondary);
+}
+
+/* 抓取/搜索高亮与原生选区同一主色 */
+.graph-node-fs-content.nfs-muya .ag-selection {
+  background: var(--selectionColor);
+  border-radius: var(--r-xs);
+}
+
+.graph-node-fs-content.nfs-muya mark {
+  height: auto;
+  line-height: inherit;
+  padding: 0 2px;
+  border-radius: var(--r-xs);
+  background: var(--highlightColor);
+  color: inherit;
+}
+
+/* ---------- 3. Muya 自带但本应用没挂插件的死件：隐藏，避免假按钮 ---------- */
+/* 段落左侧类型图标 → 依赖 frontMenu 插件；标题右侧「复制链接」同样走 app 级事件 */
+.graph-node-fs-content.nfs-muya .ag-front-icon {
+  display: none !important;
+}
+
+/* 表格对齐/删除条 → 依赖 tableTools 插件；v2 的表格本来就被哨兵保护，不在这里改 */
+.graph-node-fs-content.nfs-muya .ag-tool-bar {
+  display: none !important;
+}
+
+/* 容器块右上角悬浮图标 → 同样依赖插件 */
+.graph-node-fs-content.nfs-muya .ag-container-icon {
+  display: none !important;
+}
+
+/* ---------- 4. 代码块 / 公式块：标签与复制按钮是 Muya 的活件，留并重皮 ---------- */
+.graph-node-fs-content.nfs-muya pre.ag-fence-code,
+.graph-node-fs-content.nfs-muya pre.ag-indent-code,
+.graph-node-fs-content.nfs-muya pre.ag-multiple-math,
+.graph-node-fs-content.nfs-muya pre.ag-front-matter {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  /* 语言输入/``` 标签画在 pre 上方，overflow:auto 会把它们裁掉；
+     横向滚动下放到 code 自身 */
+  overflow: visible;
+}
+
+.graph-node-fs-content.nfs-muya pre.ag-fence-code > code,
+.graph-node-fs-content.nfs-muya pre.ag-indent-code > code {
+  display: block;
+  overflow-x: auto;
+}
+
+.graph-node-fs-content.nfs-muya pre.ag-multiple-math {
+  padding: 10px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--btn-bg);
+}
+
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-fence-code::before,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-fence-code::after,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-indent-code::before,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-indent-code::after,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-multiple-math::before,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-multiple-math::after {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+/* WYSIWYG 面里围栏 ``` 只是装饰：编辑语言有上方药丸、复制有右上角图标，
+   左右两行反引号只会把正文切碎 */
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-fence-code::before,
+.graph-node-fs-content.nfs-muya pre.ag-active.ag-fence-code::after {
+  content: none;
+}
+
+.graph-node-fs-content.nfs-muya .ag-language-input {
+  top: -26px;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--field-bg);
+  color: var(--accent);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--fs-xs);
+}
+
+.graph-node-fs-content.nfs-muya .ag-language-input::placeholder {
+  color: var(--text-secondary);
+}
+
+/* 复制按钮的 PNG 用 vendor 的 drop-shadow 染色，底色只需一圈玻璃 */
+.graph-node-fs-content.nfs-muya .ag-code-copy {
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--bg-panel) 62%, transparent);
+}
+
+/* vendor 默认 0/0.5 透明度：深色下 PNG 染出的图标几乎看不见，抬到能认出 */
+.graph-node-fs-content.nfs-muya .ag-active .ag-code-copy {
+  opacity: 0.75;
+}
+
+.graph-node-fs-content.nfs-muya .ag-code-copy:hover {
+  opacity: 1;
+  background: var(--btn-hover-bg);
+}
+
+/* ---------- 5. 任务列表 / 分隔线 / 行内公式 ---------- */
+.graph-node-fs-content.nfs-muya li.ag-task-list-item > input[type='checkbox']::before {
+  border-color: var(--border);
+  background-color: transparent;
+}
+
+.graph-node-fs-content.nfs-muya li.ag-task-list-item > input.ag-checkbox-checked::before {
+  background: var(--accent);
+  border-color: var(--accent);
+  box-shadow: none;
+}
+
+.graph-node-fs-content.nfs-muya li.ag-task-list-item > input::after {
+  border-color: var(--bg-panel);
+}
+
+.graph-node-fs-content.nfs-muya p:not(.ag-active)[data-role='hr']::before {
+  height: 0;
+  border-top: 1px solid var(--border);
+}
+
+.graph-node-fs-content.nfs-muya p.ag-active[data-role='hr'] {
+  color: var(--text-secondary);
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+.graph-node-fs-content.nfs-muya .ag-math > .ag-math-render {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--floatBgColor);
+  box-shadow: var(--floatShadow);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+.graph-node-fs-content.nfs-muya .ag-inline-footnote-identifier {
+  border-radius: var(--r-xs);
+  background: var(--codeBlockBgColor);
+}
+
+/* 图片容器（Markdown 图片不在哨兵里，可能真出现在编辑面） */
+.graph-node-fs-content.nfs-muya .ag-inline-image.ag-image-success {
+  border-radius: var(--r-md);
+  background: transparent;
+}
+
+/* ---------- 6. Muya append 到 body 的浮层（只在编辑器活着时存在） ---------- */
+.ag-tooltip {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: color-mix(in srgb, var(--bg-panel) 88%, transparent);
+  color: var(--text-primary);
+  font-size: var(--fs-xs);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+}
+
+.ag-tooltip:after {
+  border-color: var(--border);
+  background: inherit;
+}
+
+.ag-float-wrapper {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background-color: color-mix(in srgb, var(--bg-panel) 90%, transparent);
+  font-size: var(--fs-sm);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.34);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+}
+
+.ag-popper-arrow {
+  border-color: var(--border);
+}
+
+#mu-dragover-ghost {
+  height: 2px;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+/* ---------- 7. v2 工具条：复用 nfs-fmt 皮，只补 Muya 特有的收口 ---------- */
+/* 工具条 DOM/观感复用 v1 的 .nfs-fmt（glass 类在挂载时加），这里仅确保它和
+   Muya 编辑面同宽、吸顶时不被代码块语言标签顶开 */
+.nfs-fmt--muya {
+  margin-bottom: 10px;
+}
+
+.nfs-fmt--muya .nfs-fmt-block {
+  max-width: 132px;
+}

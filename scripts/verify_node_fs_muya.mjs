@@ -119,13 +119,23 @@ await step('开关与编辑器壳：v2 已接管，Muya 加载成功，v1 工具
     ready: (typeof _nodeFsEditSession !== 'undefined' && _nodeFsEditSession) ? !!_nodeFsEditSession.ready : false,
     muya: typeof window.Muya,
     ag: document.querySelectorAll('.graph-node-fs-content .ag-paragraph').length,
-    fmt: document.querySelectorAll('.nfs-fmt').length,
+    fmtV1: document.querySelectorAll('.nfs-fmt [data-fmt]').length,
+    fmtV2: document.querySelectorAll('.nfs-fmt--muya [data-muya-fmt]').length,
+    scoped: !!document.querySelector('.graph-node-fs-content.nfs-muya'),
+    skin: !!document.querySelector('link[data-node-fs-muya-skin]'),
+    hint: document.querySelector('.graph-node-fs-content').classList.contains('ag-show-quick-insert-hint'),
+    langHint: getComputedStyle(document.documentElement).getPropertyValue('--i18n-input-language-identifier').trim(),
   }));
   must((await engine()) === 'muya', '开关读侧应为 muya', await engine());
   must(st.engine === 'v2' && st.ready, '会话应走 v2 且 ready', st);
   must(st.muya === 'function', 'window.Muya 应可用', st.muya);
   must(st.ag > 0, 'Muya 应渲染出段落块', st.ag);
-  must(st.fmt === 0, 'v2 不应挂 v1 格式工具条', st.fmt);
+  must(st.fmtV1 === 0, 'v2 不应挂 v1 格式工具条（data-fmt）', st.fmtV1);
+  must(st.fmtV2 >= 5, 'v2 应挂自己的格式工具条', st.fmtV2);
+  must(st.scoped, '编辑面应带 nfs-muya 皮肤作用域', st);
+  must(st.skin, 'Muya 皮肤 CSS 应已懒加载', st);
+  must(!st.hint, '没挂 QuickInsert 插件就不该留「@ 插入」提示', st);
+  must(st.langHint.includes('输入语言标识'), 'Muya 占位文案没走中文词典：' + st.langHint);
 });
 await step('真打字→保存：散文落盘，公式/表格/代码块逐字节保留', async () => {
   await clickParaAndType('补充。');
@@ -145,6 +155,99 @@ await step('重开全屏：公式仍渲染（不是哨兵/纯文本）', async (
   must(k >= 1, '重开全屏应渲染出 KaTeX', k);
   const raw = await page.evaluate(() => document.querySelector('.graph-node-fs-content').innerHTML);
   must(!raw.includes('PHY0') && !raw.includes('<formula>'), '重开后不应残留哨兵或裸 formula 标签', raw.slice(0, 300));
+});
+
+// ============================================================
+// ①b v2 工具条与皮肤（P5）
+// ============================================================
+console.log('①b v2 工具条与皮肤');
+await openMuya();
+await step('皮肤变量接令牌：深浅两套主题下 --themeColor/--editorColor 跟随', async () => {
+  const prev = await page.evaluate(() => document.documentElement.getAttribute('data-theme') || 'dark');
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((t) => { if (typeof applyTheme === 'function') applyTheme(t); }, theme);
+    await page.waitForTimeout(450);
+    const st = await page.evaluate(() => {
+      const c = document.querySelector('.graph-node-fs-content');
+      const cs = getComputedStyle(c);
+      const root = getComputedStyle(document.documentElement);
+      return {
+        theme: document.documentElement.getAttribute('data-theme'),
+        themeColor: cs.getPropertyValue('--themeColor').trim(),
+        editorColor: cs.getPropertyValue('--editorColor').trim(),
+        selection: cs.getPropertyValue('--selectionColor').trim(),
+        link: cs.getPropertyValue('--linkColor').trim(),
+        accent: root.getPropertyValue('--accent').trim(),
+        text: root.getPropertyValue('--text-primary').trim(),
+      };
+    });
+    must(st.theme === theme, '主题没切到 ' + theme, st);
+    must(st.themeColor && st.themeColor === st.accent, theme + ' 下 --themeColor 没跟 --accent', st);
+    must(st.editorColor && st.editorColor === st.text, theme + ' 下 --editorColor 没跟 --text-primary', st);
+    must(st.selection && st.link, theme + ' 下选区/链接色缺', st);
+  }
+  await page.evaluate((t) => { if (typeof applyTheme === 'function') applyTheme(t); }, prev);
+  await page.waitForTimeout(450);
+});
+await step('加粗：选字→按下态回显→再点取消', async () => {
+  const p = page.locator('.graph-node-fs-content .ag-paragraph').filter({ hasText: '第一段散文甲乙丙。' }).first();
+  await p.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.click('.nfs-fmt--muya [data-muya-fmt="strong"]');
+  await page.waitForTimeout(150);
+  const md1 = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(md1.includes('**第一段散文甲乙丙。补充。**'), '加粗没写进模型：' + md1);
+  const pressed = await page.evaluate(() => document.querySelector('.nfs-fmt--muya [data-muya-fmt="strong"]').getAttribute('aria-pressed'));
+  must(pressed === 'true', '加粗按下态没回显：' + pressed);
+  await page.click('.nfs-fmt--muya [data-muya-fmt="strong"]');
+  await page.waitForTimeout(150);
+  const md2 = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(!md2.includes('**第一段散文甲乙丙。补充。**'), '再点没取消加粗：' + md2);
+});
+await step('链接：输地址成链→按下态回显→再点拆链', async () => {
+  const p = page.locator('.graph-node-fs-content .ag-paragraph').filter({ hasText: '第一段散文甲乙丙。' }).first();
+  await p.click();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  await page.click('.nfs-fmt--muya [data-muya-fmt="link"]');
+  must(await page.locator('.nfs-fmt--muya .nfs-fmt-link').isVisible(), '链接地址行没展开');
+  await page.fill('.nfs-fmt--muya .nfs-fmt-url', 'example.com');
+  await page.click('.nfs-fmt--muya [data-muya-link="ok"]');
+  await page.waitForTimeout(200);
+  const md = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(md.includes('[第一段散文甲乙丙。补充。](https://example.com)'), '链接没写进模型：' + md);
+  const pressed = await page.evaluate(() => document.querySelector('.nfs-fmt--muya [data-muya-fmt="link"]').getAttribute('aria-pressed'));
+  must(pressed === 'true', '链接按下态没回显：' + pressed);
+  await page.click('.nfs-fmt--muya [data-muya-fmt="link"]');
+  await page.waitForTimeout(200);
+  const md2 = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(!md2.includes('https://example.com'), '再点没拆链：' + md2);
+});
+await step('段落类型与分隔线：正文↔标题 2 下拉回显，分隔线可插入', async () => {
+  const p = page.locator('.graph-node-fs-content .ag-paragraph').filter({ hasText: '第一段散文甲乙丙。' }).first();
+  await p.click();
+  await page.selectOption('.nfs-fmt--muya .nfs-fmt-block', 'heading 2');
+  await page.waitForTimeout(200);
+  let md = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(md.includes('## 第一段散文甲乙丙。补充。'), '没切成标题 2：' + md);
+  const val = await page.evaluate(() => document.querySelector('.nfs-fmt--muya .nfs-fmt-block').value);
+  must(val === 'heading 2', '标题档没回显：' + val);
+  await page.selectOption('.nfs-fmt--muya .nfs-fmt-block', 'paragraph');
+  await page.waitForTimeout(200);
+  md = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(!/^## /m.test(md) && md.includes('第一段散文甲乙丙。补充。'), '切回正文失败：' + md);
+  await page.locator('.graph-node-fs-content .ag-paragraph').filter({ hasText: '第一段散文甲乙丙。' }).first().click();
+  await page.click('.nfs-fmt--muya [data-muya-block="hr"]');
+  await page.waitForTimeout(200);
+  md = await page.evaluate(() => _nodeFsEditSession.muya.getMarkdown());
+  must(/^---$/m.test(md), '分隔线没插入：' + md);
+});
+await step('工具条改动一律不落盘：取消后正文与进入前逐字节一致', async () => {
+  const before = await content();
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+  must((await content()) === before, '工具条试改后取消，正文应原样不动');
 });
 
 // ============================================================

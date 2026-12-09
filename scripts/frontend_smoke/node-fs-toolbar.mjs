@@ -1575,4 +1575,83 @@ export function run() {
     }
     return true;
   });
+
+  // ===== 渲染态编辑 v2 工具条与皮肤（P5，2026-12-09）=====
+
+  check('node-fs-edit v2 工具条: 挂载点/皮肤懒加载齐全，动作只走 Muya API，段落类型不碰哨兵块', () => {
+    const src = readSrc('src/static/js/node-fs-edit.js');
+    for (const needle of [
+      "NODE_FS_MUYA_SKIN_CSS = '/dist/muya-skin.min.css'",
+      'function _nodeFsEnsureMuyaSkin()',
+      '_nodeFsEnsureMuyaSkin();',
+      "muya.container.classList.add('nfs-muya')",
+      'session.fmt = _nodeFsMuyaFmtMount(session)',
+      't: _nodeFsMuyaT',
+      'hideQuickInsertHint: true',
+    ]) {
+      if (!src.includes(needle)) throw new Error('v2 工具条接线缺：' + needle);
+    }
+    // 行为全走 Muya 公共 API（format/updateParagraph）；不借 v1 的 DOM 命令 kit
+    for (const needle of ['muya.format(type)', 'muya.updateParagraph(v)', 'muya.contentState.selectionFormats()']) {
+      if (!src.includes(needle)) throw new Error('v2 工具条没走 Muya API：' + needle);
+    }
+    // 哨兵保护的块不给入口（表格/公式块只能原样留着）
+    for (const forbidden of ['value="table"', 'value="mathblock"']) {
+      if (src.includes(forbidden)) throw new Error('v2 段落类型出现了哨兵块：' + forbidden);
+    }
+    for (const needle of ["btn('strong'", "btn('em'", "btn('del'", "btn('inline_code'", 'data-muya-block="hr"']) {
+      if (!src.includes(needle)) throw new Error('v2 工具条按钮族缺：' + needle);
+    }
+    return true;
+  });
+
+  check('node-fs-edit v2 工具条: URL 白名单与段落类型回显（纯函数）', () => {
+    const safe = sandbox._nodeFsMuyaSafeUrl;
+    if (typeof safe !== 'function') throw new Error('_nodeFsMuyaSafeUrl 未暴露');
+    if (safe('  ') !== '') throw new Error('空地址应返回空串');
+    if (safe('example.com') !== 'https://example.com') throw new Error('裸域名没补协议');
+    if (safe('mailto:a@b.c') !== 'mailto:a@b.c') throw new Error('已有协议被改写');
+    if (safe('javascript:alert(1)') !== null) throw new Error('javascript: 没拦');
+    if (safe('data:text/html,x') !== null) throw new Error('data: 没拦');
+    if (safe('a b(c)') !== 'https://a%20b%28c%29') throw new Error('空格括号没编码：' + safe('a b(c)'));
+    const bt = sandbox._nodeFsMuyaBlockType;
+    if (typeof bt !== 'function') throw new Error('_nodeFsMuyaBlockType 未暴露');
+    const at = (...types) => ({ affiliation: types.map((t) => (typeof t === 'string' ? { type: t } : t)) });
+    if (bt(at('p')) !== 'paragraph') throw new Error('正文没认出来');
+    if (bt(at('p', 'h3')) !== 'heading 3') throw new Error('标题没认出来');
+    if (bt(at('p', { type: 'ul', listType: 'task' })) !== 'ul-task') throw new Error('待办列表没认出来');
+    if (bt(at('p', { type: 'ul', listType: 'bullet' })) !== 'ul-bullet') throw new Error('无序列表没认出来');
+    if (bt(at('p', 'ol', 'li')) !== 'ol-order') throw new Error('有序列表没认出来');
+    if (bt(at('p', 'blockquote')) !== 'blockquote') throw new Error('引用没认出来');
+    if (bt(at('span', 'pre')) !== 'pre') throw new Error('代码块没认出来');
+    if (bt({}) !== 'paragraph') throw new Error('空选区没兜底');
+    return true;
+  });
+
+  check('muya-skin: 变量全接令牌＋正文规则全带 nfs-muya 作用域＋死件隐藏＋构建链路在位', () => {
+    const css = readSrc('src/static/css/muya-skin.css');
+    // vendor 只读不写：19 枚主题变量缺一枚就会在某个主题下掉色
+    for (const v of ['--editorColor', '--editorColor80', '--editorColor50', '--editorColor30', '--editorColor10', '--editorColor04', '--editorBgColor', '--themeColor', '--iconColor', '--selectionColor', '--highlightColor', '--deleteColor', '--linkColor', '--codeBlockBgColor', '--floatBgColor', '--floatBorderColor', '--floatShadow', '--footnoteBgColor', '--hrColor', '--editorAreaWidth']) {
+      if (!css.includes(v + ':')) throw new Error('皮肤缺变量：' + v);
+    }
+    // 懒加载后常驻页面：凡是改 .graph-node-fs-content 的规则都必须带 nfs-muya
+    const stripped = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const sel = [...stripped.matchAll(/([^{}]+)\{/g)].map((m) => m[1].replace(/\s+/g, ' ').trim())
+      .filter((s) => s.includes('.graph-node-fs-content'));
+    if (!sel.length) throw new Error('皮肤没写正文规则');
+    const leak = sel.filter((s) => !s.includes('.nfs-muya'));
+    if (leak.length) throw new Error('这些规则会回染 v1/阅读态：\n      ' + leak.slice(0, 4).join('\n      '));
+    // 没挂插件的死件要藏（假按钮比没有更糟）
+    for (const dead of ['.ag-front-icon', '.ag-tool-bar', '.ag-container-icon']) {
+      const at = stripped.indexOf(dead);
+      if (at < 0) throw new Error('死件没藏：' + dead);
+      const blk = stripped.slice(at, stripped.indexOf('}', at));
+      if (!/display:\s*none/.test(blk)) throw new Error(dead + ' 还没藏干净');
+    }
+    // 构建链路：懒加载产物同样走 CSS 压缩管道
+    const build = readSrc('scripts/build_frontend.mjs');
+    if (!build.includes("'css/muya-skin.css', 'dist/muya-skin.min.css'")) throw new Error('构建管道缺 muya-skin');
+    if (!fs.existsSync('src/static/dist/muya-skin.min.css')) throw new Error('dist/muya-skin.min.css 不存在，先跑 npm run build:js');
+    return true;
+  });
 }

@@ -264,6 +264,18 @@ try {
     await writeFile(indexFile, updated, 'utf8');
     console.log('[build_frontend] css minified, index.html links -> *.min.css');
   }
+  // 懒加载 CSS：Muya 皮肤只在 v2 第一次开编辑器时由 node-fs-edit.js 注入 <link>，
+  // index.html 里没有静态链接，但产物仍走同一条压缩链路（源注释是设计文档，不原地压）。
+  // 不带 ?v=：与 dist/muya.css 同口径，服务端 no-cache+ETag，避免错哈希被 immutable 缓存。
+  const lazyCssAssets = [
+    ['css/muya-skin.css', 'dist/muya-skin.min.css'],
+  ];
+  for (const [relPath, minRel] of lazyCssAssets) {
+    const source = await readFile(resolve(root, 'src', 'static', relPath), 'utf8');
+    const result = await transform(source, { loader: 'css', minify: true, charset: 'utf8' });
+    await writeFile(resolve(root, 'src', 'static', minRel), result.code, 'utf8');
+    console.log(`[build_frontend] lazy css ${relPath} -> ${minRel} ${Buffer.byteLength(result.code)} bytes`);
+  }
   const viewerFile = resolve(root, 'src', 'static', 'viewer.html');
   const vhtml = await readFile(viewerFile, 'utf8');
   // 六条两两兜底：裸源链接与旧 /css/ 下的 min 链接（T64 迁 dist 前的存量）都归一到 /dist/

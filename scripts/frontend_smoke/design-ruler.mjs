@@ -9,7 +9,8 @@ export async function run() {
 // 这三条是「防漂」闸门：改样式时若把裸值/新色值写回来，或让同类弹窗圆角跑偏，会在这里红。
 
 check('设计尺子：圆角一律走 --r-* 令牌（只允许 50%/0/inherit 这类结构性取值）', () => {
-  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/graph-override.css'];
+  // muya-skin.css 是懒加载的编辑器皮肤（P5）：同样受圆角/状态色/字号三把尺子管
+  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/graph-override.css', 'src/static/css/muya-skin.css'];
   const allowed = new Set(['50%', '0', 'inherit']);
   const bad = [];
   for (const f of files) {
@@ -27,7 +28,7 @@ check('设计尺子：圆角一律走 --r-* 令牌（只允许 50%/0/inherit 这
 });
 
 check('设计尺子：字号走 --fs-* 令牌（≥15px 的图标/标题档暂不强制）', () => {
-  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css'];
+  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/muya-skin.css'];
   const bad = [];
   for (const f of files) {
     const css = fs.readFileSync(f, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -44,7 +45,7 @@ check('设计尺子：字号走 --fs-* 令牌（≥15px 的图标/标题档暂�
 });
 
 check('设计尺子：状态色只认 --danger/--success/--warn（域色不受限）', () => {
-  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/graph-override.css'];
+  const files = ['src/static/css/styles.css', 'src/static/css/styles-panels.css', 'src/static/css/graph-override.css', 'src/static/css/muya-skin.css'];
   const gate = /(danger|delete|remove|clear|error|fail|wrong|bad\b|correct|pass\b|saved|success|warn|waiting|done|accept|ignore|good|\bok\b|is-danger)/;
   const deny = /(graph-module|graph-node-module|kp-card-dot|graph-diff-|graph-history-badge|graph-ai-eval|graph-harness-op-|graph-node-attribute|continent-user-link)/;
   const lit = /(#[0-9a-fA-F]{6}|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+[^)]*\))/g;
