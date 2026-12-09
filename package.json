@@ -4,7 +4,9 @@
   "private": true,
   "scripts": {
     "build:js": "node scripts/build_frontend.mjs",
+    "build:muya": "node scripts/build_muya.mjs",
     "build:viewer": "node scripts/build_viewer.mjs",
+    "verify:muya": "node scripts/verify_muya_bundle.mjs",
     "verify": "tsc --noEmit && node scripts/check_load_order.mjs && node scripts/check_context_budget.mjs && node scripts/frontend_smoke.mjs && python3 -m pytest tests/ -q",
     "check:types": "tsc --noEmit",
     "check:load-order": "node scripts/check_load_order.mjs",
@@ -15,7 +17,18 @@
   },
   "devDependencies": {
     "esbuild": "0.25.6",
+    "execall": "3.0.0",
+    "fuzzaldrin": "2.1.0",
+    "html-tags": "5.1.0",
+    "joplin-turndown-plugin-gfm": "1.0.12",
+    "pako": "2.1.0",
+    "pathe": "2.0.3",
     "playwright": "1.63.0",
-    "typescript": "^5.9.3"
+    "prismjs": "1.30.0",
+    "snabbdom": "3.6.3",
+    "snabbdom-to-html": "7.1.0",
+    "turndown": "7.2.4",
+    "typescript": "^5.9.3",
+    "underscore": "1.13.8"
   }
 }
