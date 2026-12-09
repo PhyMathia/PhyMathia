@@ -652,9 +652,10 @@ function _nodeFsEnsureMuyaSkin() {
   } catch (e) { /* 沙箱/无 head：没有皮肤也能编辑 */ }
 }
 
-// P3 期间的切换口（P6 设置页接 UI 后仍可留作调试）：'muya' 开 v2，其它值回 v1。
+// 真机回归/调试入口：设置页写侧统一走 config.js 的 setNodeEditEngineMode。
 // 只写存储，不改当前会话；切换后下一次开编辑生效。
 function _nodeFsEditEngineSet(mode) {
+  if (typeof setNodeEditEngineMode === 'function') return setNodeEditEngineMode(mode);
   try {
     localStorage.setItem(STORAGE_KEY_NODE_EDIT_ENGINE, mode === 'muya' ? 'muya' : 'v1');
     return true;

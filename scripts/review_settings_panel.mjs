@@ -111,6 +111,10 @@ const ctx = {
   STORAGE_KEY_HARNESS_FALLBACK: 'phymathia_harness_fallback',
   STORAGE_KEY_QUIZ_SOURCE: 'phymathia_quiz_source',
   STORAGE_KEY_FOLLOWUP_AUTO_ROUTE: 'phymathia_followup_auto_route',
+  // 2026-12-09 Muya P6：编辑方式页（真实页面由 config.js 提供读/写函数）
+  STORAGE_KEY_NODE_EDIT_ENGINE: 'phymathia_node_edit_engine',
+  nodeEditEnginePreference: () => (store.get('phymathia_node_edit_engine') === 'muya' ? 'muya' : 'v1'),
+  setNodeEditEngineMode: (m) => { store.set('phymathia_node_edit_engine', m === 'muya' ? 'muya' : 'v1'); return true; },
   STORAGE_KEY_TRASH_RETENTION: 'phymathia_trash_retention',
   STORAGE_KEY_ACCOUNT_NAME: 'phymathia_account_name',
   STORAGE_KEY_THEME: 'phymathia_theme',
@@ -208,12 +212,13 @@ try {
   ctx.openSettingsDrawer();
   overlay.classList.contains('show') ? ok('打开抽屉：show 类就位') : bad('打开抽屉', '缺 show');
   const navItems = (nav.innerHTML.match(/settings-nav-item/g) || []).length;
-  navItems === 16 ? ok('左栏渲染 16 个入口（含显示读数/划词助手/快捷键与技能）') : bad('左栏入口数', String(navItems));
+  navItems === 17 ? ok('左栏渲染 17 个入口（含编辑方式/显示读数/划词助手/快捷键与技能）') : bad('左栏入口数', String(navItems));
   content.innerHTML.includes('外观') ? ok('默认停在「外观」页') : bad('默认页', content.innerHTML.slice(0, 80));
 
   const expect = {
     appearance: '深浅模式', display: '生成速度', level: '讲解方式', model: '模型设置', memory: '记忆与画像',
     phi: '深度思考', quiz: '出题素材源', canvas: '允许 AI 自动判断回答方式',
+    edit: '块级编辑器（测试）',
     selection: '划词助手',
     skills: '技能',
     hotkeys: '只读浏览',
@@ -325,6 +330,16 @@ try {
   ctx.settingsSetFollowupAutoRoute(false);
   store.get('phymathia_followup_auto_route') === '0'
     ? ok('追问自动判断：关闭写 0') : bad('追问自动判断关', String(store.get('phymathia_followup_auto_route')));
+  // 2026-12-09 Muya P6：编辑方式页——默认经典（关），开写 muya、关写 v1。
+  ctx.settingsSelectTab('edit');
+  !content.innerHTML.includes(' checked')
+    ? ok('编辑方式：默认关（走经典编辑器）') : bad('编辑方式默认态', '不该默认勾选');
+  ctx.settingsSetNodeEditEngine(true);
+  store.get('phymathia_node_edit_engine') === 'muya' && content.innerHTML.includes(' checked')
+    ? ok('编辑方式：开启写 muya 并重画为勾选态') : bad('编辑方式开', String(store.get('phymathia_node_edit_engine')));
+  ctx.settingsSetNodeEditEngine(false);
+  store.get('phymathia_node_edit_engine') === 'v1' && !content.innerHTML.includes(' checked')
+    ? ok('编辑方式：关闭写 v1') : bad('编辑方式关', String(store.get('phymathia_node_edit_engine')));
   ctx.settingsSetQuizSource('mixed');
   quizSource === 'mixed' && store.get('phymathia_quiz_source') === 'mixed'
     ? ok('检测出题源：调现有 changeQuizSourcePreference') : bad('检测出题源', quizSource);

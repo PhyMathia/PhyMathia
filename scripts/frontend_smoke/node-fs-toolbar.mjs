@@ -598,6 +598,41 @@ export function run() {
     return true;
   });
 
+  // ---------- 编辑方式开关（2026-12-09 Muya P6；读函数在 config.js）----------
+  check('node-fs-toolbar: 编辑方式——缺键/非法值走 v1，显式 muya 才走 v2；设置页入口与写函数就位', () => {
+    if (typeof sandbox.nodeEditEngineMode !== 'function') throw new Error('nodeEditEngineMode 未暴露');
+    if (typeof sandbox.nodeEditEnginePreference !== 'function') throw new Error('nodeEditEnginePreference 未暴露');
+    if (typeof sandbox.setNodeEditEngineMode !== 'function') throw new Error('setNodeEditEngineMode 未暴露');
+    const KEY = 'phymathia_node_edit_engine';
+    const prevSearch = sandbox.location.search;
+    sandbox.localStorage.removeItem(KEY);
+    try {
+      if (sandbox.nodeEditEngineMode() !== 'v1') throw new Error('缺键应走 v1');
+      sandbox.setNodeEditEngineMode('muya');
+      if (sandbox.nodeEditEnginePreference() !== 'muya' || sandbox.nodeEditEngineMode() !== 'muya') {
+        throw new Error('写 muya 后偏好/分派没切');
+      }
+      sandbox.setNodeEditEngineMode('nonsense');
+      if (sandbox.nodeEditEnginePreference() !== 'v1' || sandbox.nodeEditEngineMode() !== 'v1') {
+        throw new Error('非法值应回落 v1');
+      }
+      // ?fsedit 只是调试覆盖：分派变了，偏好不被改写
+      sandbox.setNodeEditEngineMode('v1');
+      sandbox.location.search = '?fsedit=v2';
+      if (sandbox.nodeEditEngineMode() !== 'muya') throw new Error('调试覆盖 ?fsedit=v2 没生效');
+      if (sandbox.nodeEditEnginePreference() !== 'v1') throw new Error('调试覆盖不该改偏好');
+      const settings = readSrc('src/static/js/settings.js');
+      if (!settings.includes("id: 'edit'") || !settings.includes('settingsSetNodeEditEngine')) {
+        throw new Error('设置页缺「编辑方式」入口或写函数');
+      }
+      if (!settings.includes('_settingsPageEdit')) throw new Error('设置页缺编辑方式页');
+      return true;
+    } finally {
+      sandbox.location.search = prevSearch;
+      sandbox.localStorage.removeItem(KEY);
+    }
+  });
+
   // ---------- 划词助手设置门控（2026-11-24 设置页；键与读函数在 config.js）----------
   // 沙箱里 config.js 已载（followupAutoRouteEnabled 先例），直接写 localStorage 驱动；
   // 各用例 try/finally 清键，别把设置残留漏给后续用例。

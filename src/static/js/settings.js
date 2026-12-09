@@ -34,6 +34,7 @@ const SETTINGS_GROUPS = [
     { id: 'phi', label: 'Φ 助手', icon: 'bot' },
     { id: 'quiz', label: '知识检测', icon: 'clipboardCheck' },
     { id: 'canvas', label: '画布与追问', icon: 'layers' },
+    { id: 'edit', label: '编辑方式', icon: 'pencil' },
     { id: 'selection', label: '划词助手', icon: 'selectAll' },
     { id: 'skills', label: '技能', icon: 'puzzle' },
     { id: 'hotkeys', label: '快捷键', icon: 'keyboard' }
@@ -770,6 +771,39 @@ function settingsSetFollowupAutoRoute(on) {
   if (_settingsGuard()) return;
   _settingsLsSet(STORAGE_KEY_FOLLOWUP_AUTO_ROUTE, on ? '1' : '0');
   _settingsToast('追问自动判断：' + (on ? '开' : '关'));
+  renderSettingsPage();
+}
+
+// ====== 编辑方式（2026-12-09 Muya P6）======
+// 节点全屏渲染态编辑引擎：开＝块级编辑器（Muya v2），关＝经典编辑器（v1）。
+// 默认关（用户拍板「按默认建议」：v2 先跑一周再翻）。开编辑时仍由 config.js 的
+// nodeEditEngineMode() 统一分派；?fsedit 只是调试覆盖，本页只认存储偏好。
+// 离线设置页回归不载 config.js，故用同值字面量兜底（与 STORAGE_KEY_NODE_EDIT_ENGINE 一字对应）。
+const _SETTINGS_NODE_EDIT_ENGINE_KEY = 'phymathia_node_edit_engine';
+function _settingsNodeEditEngineOn() {
+  try {
+    if (typeof nodeEditEnginePreference === 'function') return nodeEditEnginePreference() === 'muya';
+  } catch (e) { /* 沙箱无 config.js：按字面量读 */ }
+  return _settingsLsGet(_SETTINGS_NODE_EDIT_ENGINE_KEY, 'v1') === 'muya';
+}
+function _settingsPageEdit() {
+  return _sHead('编辑方式', '节点全屏里打字用哪种编辑器，改动从下次点「✎ 编辑」开始生效。') +
+    _sSection('节点全屏', _sSwitch(
+      '块级编辑器（测试）',
+      '开启：回车自动分段、输入即转格式；关闭：经典编辑器',
+      _settingsNodeEditEngineOn(), 'settingsSetNodeEditEngine(this.checked)'
+    )) +
+    '<div class="settings-note">默认关闭。公式、表格、图在块级编辑器里显示为占位符，保存时原样带回。</div>';
+}
+function settingsSetNodeEditEngine(on) {
+  if (_settingsGuard()) return;
+  const mode = on ? 'muya' : 'v1';
+  let ok = false;
+  try {
+    if (typeof setNodeEditEngineMode === 'function') ok = !!setNodeEditEngineMode(mode);
+  } catch (e) { ok = false; }
+  if (!ok) _settingsLsSet(_SETTINGS_NODE_EDIT_ENGINE_KEY, mode);
+  _settingsToast('编辑方式：' + (on ? '块级编辑器' : '经典编辑器'));
   renderSettingsPage();
 }
 
@@ -1877,7 +1911,7 @@ function settingsSkillDelete(id, isOverride) {
 const _SETTINGS_PAGES = {
   appearance: _settingsPageAppearance, display: _settingsPageDisplay, level: _settingsPageLevel, model: _settingsPageModel,
   memory: _settingsPageMemory, phi: _settingsPagePhi, quiz: _settingsPageQuiz,
-  canvas: _settingsPageCanvas, selection: _settingsPageSelection, hotkeys: _settingsPageHotkeys, skills: _settingsPageSkills,
+  canvas: _settingsPageCanvas, edit: _settingsPageEdit, selection: _settingsPageSelection, hotkeys: _settingsPageHotkeys, skills: _settingsPageSkills,
   data: _settingsPageData, account: _settingsPageAccount, trash: _settingsPageTrash,
   about: _settingsPageAbout, help: _settingsPageHelp
 };

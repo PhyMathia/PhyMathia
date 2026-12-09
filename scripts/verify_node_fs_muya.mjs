@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// 渲染态编辑 v2（Muya P3/P4，2026-12-09）真机回归：隔离实例 + Playwright——
+// 渲染态编辑 v2（Muya P3/P4/P6，2026-12-09）真机回归：隔离实例 + Playwright——
 // ① 纯散文改动落盘；② 含公式节点保存后重开全屏公式仍在；③ 取消不落盘；
-// ④ v1↔v2 开关切换后各自可用；另加 Ctrl+S 快存留编辑态、P4 指纹闸与快存后续签。
+// ④ v1↔v2 开关切换后各自可用；⑤ 设置页「编辑方式」开关写键并影响分派。
+// 另加 Ctrl+S 快存留编辑态、P4 指纹闸与快存后续签。
 // 跑法：node scripts/verify_node_fs_muya.mjs      （约 1 分钟，全绿 exit 0）
 // 隔离口径：scripts/lib/test_server.mjs（T415，端口先探后占），不碰 data/、不连 5050。
 import { chromium } from 'playwright';
@@ -368,11 +369,42 @@ await step('切回 v2：下一次开编辑重新走 Muya（v1 代码不删）', 
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
 });
 
+// ============================================================
+// ⑤ 设置页「编辑方式」开关（P6）
+// ============================================================
+console.log('⑤ 设置页编辑方式开关');
+await step('设置页「编辑方式」：显示当前偏好，切换写键并影响下一次分派', async () => {
+  // 新装/无模型时首屏会弹模型向导，遮罩会拦住设置页开关的真实点击；先按用户「跳过」。
+  await page.evaluate(() => {
+    const ov = document.getElementById('modelWizardOverlay');
+    if (ov && ov.classList.contains('show') && typeof modelWizardSkip === 'function') modelWizardSkip();
+  });
+  await page.evaluate(() => { closeNodeFullscreen(); openSettingsDrawer(); settingsSelectTab('edit'); });
+  await page.waitForSelector('#settingsContent .settings-switch-row .settings-switch-track', { timeout: 8000 });
+  const checked = () => page.evaluate(() => {
+    const input = document.querySelector('#settingsContent .settings-switch-row input[type="checkbox"]');
+    return !!(input && input.checked);
+  });
+  const stored = () => page.evaluate(() => localStorage.getItem('phymathia_node_edit_engine'));
+  must(await checked(), '设置页应显示 v2 已开（种子键 muya）');
+  await page.click('#settingsContent .settings-switch-row .settings-switch-track');
+  await page.waitForTimeout(250);
+  must((await engine()) === 'v1', '关掉开关后读侧应回 v1');
+  must((await stored()) === 'v1', '关掉后应写 v1', await stored());
+  must(!(await checked()), '关掉后开关应回未勾选');
+  await page.click('#settingsContent .settings-switch-row .settings-switch-track');
+  await page.waitForTimeout(250);
+  must((await engine()) === 'muya', '再开应回 muya');
+  must((await stored()) === 'muya', '再开应写 muya', await stored());
+  must(await checked(), '再开后开关应回勾选');
+  await page.evaluate(() => { closeSettingsDrawer(); });
+});
+
 await step('全程无页面脚本报错', async () => {
   must(pageErrors.length === 0, '页面脚本报错：' + pageErrors.join(' | '));
 });
 
-console.log('\n渲染态编辑 Muya P3/P4 回归：' + passed + ' ✓ / ' + failed + ' ✗');
+console.log('\n渲染态编辑 Muya P3/P4/P6 回归：' + passed + ' ✓ / ' + failed + ' ✗');
 await browser.close();
 srv.stop();
 if (failed) process.exit(1);

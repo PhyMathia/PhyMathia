@@ -289,10 +289,14 @@ function progressReadoutEnabled(storageKey) {
 // 跟账号走；值与画布追问卡的 routeMode 同词（auto / analysis / direct）。预览页读不到
 // 主应用的账号命名空间，所以那份选择在生成内嵌脚本时当初始值带过去（不各存一份）。
 const STORAGE_KEY_NODE_FS_ROUTE = 'phymathia_node_fs_followup_route';
-// 节点全屏渲染态编辑引擎（2026-12-09 Muya P3）：'muya'＝v2（Muya 编辑器壳），
-// 缺键/其他值＝v1（现有 contenteditable）。P6 设置页接 UI；P3 期间用
-// ?fsedit=muya / ?fsedit=v1 或本键切换。读侧统一走 nodeEditEngineMode()。
+// 节点全屏渲染态编辑引擎（2026-12-09 Muya P3/P6）：'muya'＝v2（Muya 编辑器壳），
+// 缺键/其他值＝v1（现有 contenteditable）。P6 起设置→功能→编辑方式接 UI；
+// ?fsedit=muya / ?fsedit=v1 留作调试覆盖，不代表偏好、设置页不读它。
+// 开编辑分派统一走 nodeEditEngineMode()；设置页读偏好走 nodeEditEnginePreference()。
 const STORAGE_KEY_NODE_EDIT_ENGINE = 'phymathia_node_edit_engine';
+function nodeEditEnginePreference() {
+  try { return localStorage.getItem(STORAGE_KEY_NODE_EDIT_ENGINE) === 'muya' ? 'muya' : 'v1'; } catch (e) { return 'v1'; }
+}
 function nodeEditEngineMode() {
   try {
     const search = (typeof location !== 'undefined' && location.search) || '';
@@ -300,9 +304,14 @@ function nodeEditEngineMode() {
     if (q === 'muya' || q === 'v2') return 'muya';
     if (q === 'v1') return 'v1';
   } catch (e) { /* 沙箱无 URL/location：按存储值 */ }
+  return nodeEditEnginePreference();
+}
+// 写入唯一口：设置页与真机回归都走这里，非法值一律回落 v1。
+function setNodeEditEngineMode(mode) {
   try {
-    return localStorage.getItem(STORAGE_KEY_NODE_EDIT_ENGINE) === 'muya' ? 'muya' : 'v1';
-  } catch (e) { return 'v1'; }
+    localStorage.setItem(STORAGE_KEY_NODE_EDIT_ENGINE, mode === 'muya' ? 'muya' : 'v1');
+    return true;
+  } catch (e) { return false; }
 }
 // 划词助手设置（2026-11-24 用户拍板六键，设置→划词助手）：全局键，经账号垫片自然分账号。
 // 全部缺键＝默认行为（总开关/两位置/四按钮＝开、问句＝内置默认、行数＝3），老用户界面零变化。
