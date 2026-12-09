@@ -627,6 +627,30 @@ function _nodeFsEditToast(msg) {
   if (typeof showToast === 'function') showToast(msg);
 }
 
+// 编辑头部保存/取消：方形图标钮（2026-12-09 用户拍板）。图标取 UI_ICON_SVG，缺表回落 ✓/×；
+// data-node-fs-save / data-node-fs-cancel 给真机脚本稳定选择器，不再靠「保存」两个字找按钮。
+function _nodeFsEditHeadButtonsHtml() {
+  const icons = typeof UI_ICON_SVG !== 'undefined' ? UI_ICON_SVG : {};
+  const save = icons.check || '✓';
+  const cancel = icons.close || '×';
+  return '<button type="button" class="graph-node-fs-edit-btn" data-node-fs-save onclick="saveNodeFsEdit()"'
+    + ' title="保存并写回节点" aria-label="保存并写回节点"><span class="graph-node-fs-edit-ico" aria-hidden="true">' + save + '</span></button>'
+    + '<button type="button" class="graph-node-fs-edit-btn" data-node-fs-cancel onclick="cancelNodeFsEdit()"'
+    + ' title="放弃这次改动" aria-label="放弃这次改动"><span class="graph-node-fs-edit-ico" aria-hidden="true">' + cancel + '</span></button>';
+}
+
+// 保存期间的忙态：两枚都禁用，保存钮换成小转圈（CSS 画，不再换「保存中…」文字）。
+function _nodeFsEditHeadBusy(on) {
+  if (typeof document === 'undefined' || !document.querySelector) return;
+  const save = document.querySelector('.graph-node-fs-head-actions [data-node-fs-save]');
+  if (save) {
+    save.disabled = !!on;
+    if (save.classList) save.classList.toggle('is-busy', !!on);
+  }
+  const cancel = document.querySelector('.graph-node-fs-head-actions [data-node-fs-cancel]');
+  if (cancel) cancel.disabled = !!on;
+}
+
 // ---------- 编辑引擎分派与 v2 壳（Muya P3，2026-12-09） ----------
 // 开关读侧在 config.js（nodeEditEngineMode）：缺键/其他值＝v1，显式 'muya' 才走 v2。
 // v1 的入场/序列化/键盘/三选条一行不动；v2 只换“正文编辑面”，保存仍交给下面的
@@ -774,7 +798,9 @@ function _nodeFsMuyaFmtMount(session) {
   bar.className = 'nfs-fmt nfs-fmt--muya aurora-glass aurora-glass--compact';
   bar.setAttribute('role', 'toolbar');
   bar.setAttribute('aria-label', '格式');
-  const LINK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+  const icons = typeof UI_ICON_SVG !== 'undefined' ? UI_ICON_SVG : {};
+  const iconOf = (name) => (typeof icons[name] === 'string' && icons[name] ? icons[name] : '');
+  const LINK_SVG = iconOf('link') || '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
   const btn = (name, title, inner, cls, toggle) => '<button type="button" class="nfs-fmt-b' + (cls ? ' ' + cls : '') + '" data-muya-fmt="' + name
     + '" title="' + title + '" aria-label="' + title + '"' + (toggle ? ' aria-pressed="false"' : '') + '>' + inner + '</button>';
   bar.innerHTML = '<div class="nfs-fmt-row">'
@@ -792,12 +818,15 @@ function _nodeFsMuyaFmtMount(session) {
     + '<option value="pre">代码块</option><option value="blockquote">引用</option>'
     + '</select>'
     + '<span class="nfs-fmt-sep"></span>'
-    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-block="hr" title="插入分隔线" aria-label="插入分隔线">＋ 分隔线</button>'
+    + '<button type="button" class="nfs-fmt-b ' + (iconOf('hr') ? 'nfs-fmt-icon' : 'nfs-fmt-txt') + '" data-muya-block="hr"'
+    + ' title="插入分隔线" aria-label="插入分隔线">' + (iconOf('hr') || '＋ 分隔线') + '</button>'
     + '</div>'
     + '<div class="nfs-fmt-link" hidden>'
     + '<input type="text" class="nfs-fmt-url" placeholder="链接地址，如 example.com" aria-label="链接地址" spellcheck="false">'
-    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-link="ok" title="应用链接" aria-label="应用链接">确定</button>'
-    + '<button type="button" class="nfs-fmt-b nfs-fmt-txt" data-muya-link="no" title="取消" aria-label="取消">取消</button>'
+    + '<button type="button" class="nfs-fmt-b ' + (iconOf('check') ? 'nfs-fmt-icon' : 'nfs-fmt-txt') + '" data-muya-link="ok"'
+    + ' title="应用链接" aria-label="应用链接">' + (iconOf('check') || '确定') + '</button>'
+    + '<button type="button" class="nfs-fmt-b ' + (iconOf('close') ? 'nfs-fmt-icon' : 'nfs-fmt-txt') + '" data-muya-link="no"'
+    + ' title="取消" aria-label="取消">' + (iconOf('close') || '取消') + '</button>'
     + '</div>';
   const blockSel = bar.querySelector('.nfs-fmt-block');
   const linkRow = bar.querySelector('.nfs-fmt-link');
@@ -1055,8 +1084,7 @@ function _nodeFsEditOpenV2(nodeId) {
   // 头部换成保存/取消，与 v1 同款（编辑期间不误触其它动作）
   if (actions) {
     session.headHtml = actions.innerHTML;
-    actions.innerHTML = '<button type="button" class="graph-node-fs-edit-btn" onclick="saveNodeFsEdit()" title="保存并写回节点">✓ 保存</button>'
-      + '<button type="button" class="graph-node-fs-edit-btn" onclick="cancelNodeFsEdit()" title="放弃这次改动">× 取消</button>';
+    actions.innerHTML = _nodeFsEditHeadButtonsHtml();
   }
   try { container.setAttribute('data-editing-loading', '1'); } catch (e) {}
   _nodeFsEditSession = session;
@@ -1169,7 +1197,7 @@ function openNodeFsEdit(nodeId) {
     try {
       const hint = document.createElement('div');
       hint.className = 'graph-node-fs-edit-hint';
-      hint.textContent = '直接改正文；双击公式改 TeX，「＋ 公式」可插新公式；改完点「保存」写回节点';
+      hint.textContent = '直接改正文；双击公式改 TeX，「＋ 公式」可插新公式；改完点右上角对勾写回节点';
       body.insertBefore(hint, container);
     } catch (e) { /* 沙箱无真 DOM：没有 hint 不挡编辑 */ }
   }
@@ -1178,7 +1206,7 @@ function openNodeFsEdit(nodeId) {
   // 这里只负责挂上去、给它 dirty 回调；退出时 destroy 会连工具条一起摘掉
   if (body && typeof document.createElement === 'function' && typeof _nodeFsFmtKit === 'function') {
     try {
-      const fmt = _nodeFsFmtKit();
+      const fmt = _nodeFsFmtKit(typeof UI_ICON_SVG !== 'undefined' ? UI_ICON_SVG : null);
       const fmtBar = fmt.build();
       fmtBar.classList.add('aurora-glass', 'aurora-glass--compact');
       body.insertBefore(fmtBar, container);
@@ -1188,8 +1216,7 @@ function openNodeFsEdit(nodeId) {
   // 头部换成保存/取消（其余动作收起，编辑期间不误触）
   if (actions) {
     session.headHtml = actions.innerHTML;
-    actions.innerHTML = '<button type="button" class="graph-node-fs-edit-btn" onclick="saveNodeFsEdit()" title="保存并写回节点">✓ 保存</button>'
-      + '<button type="button" class="graph-node-fs-edit-btn" onclick="cancelNodeFsEdit()" title="放弃这次改动">× 取消</button>';
+    actions.innerHTML = _nodeFsEditHeadButtonsHtml();
   }
   // 会话监听：dirty 标记 / 粘贴先走 kit 的保格式转换（591③），转不动回纯文本 / 编辑态点链接只放光标不跳转
   const onInput = () => { session.dirty = true; };
@@ -1292,6 +1319,16 @@ function _nodeFsEditExit(reRender) {
 function saveNodeFsEdit(stay) {
   const session = _nodeFsEditSession;
   if (!session) return;
+  // 忙态在同步保存前后各落一次：按钮禁用＋转圈（保存链本身仍是同步的）
+  _nodeFsEditHeadBusy(true);
+  try {
+    _nodeFsEditSaveSession(session, stay);
+  } finally {
+    _nodeFsEditHeadBusy(false);
+  }
+}
+
+function _nodeFsEditSaveSession(session, stay) {
   const node = typeof _findGraphNode === 'function' ? _findGraphNode(session.nodeId) : null;
   if (!node) { _nodeFsEditToast('源节点已不在画布上'); _nodeFsEditExit(false); return; }
   const messages = typeof _getChatHistory === 'function' ? _getChatHistory() : [];

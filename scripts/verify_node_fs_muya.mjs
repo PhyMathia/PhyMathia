@@ -104,7 +104,7 @@ const clickParaAndType = async (text) => {
   await page.waitForTimeout(250);
 };
 const saveAndWaitExit = async () => {
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
   await page.waitForTimeout(200);
 };
@@ -137,6 +137,24 @@ await step('开关与编辑器壳：v2 已接管，Muya 加载成功，v1 工具
   must(st.skin, 'Muya 皮肤 CSS 应已懒加载', st);
   must(!st.hint, '没挂 QuickInsert 插件就不该留「@ 插入」提示', st);
   must(st.langHint.includes('输入语言标识'), 'Muya 占位文案没走中文词典：' + st.langHint);
+});
+
+await step('v2 命令按钮图标化：无中文文字、每枚都有 aria-label/title（字形钮除外）', async () => {
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const glyphs = { strong: 1, em: 1, del: 1, inline_code: 1 };
+    const nodes = Array.from(document.querySelectorAll('.nfs-fmt--muya [data-muya-fmt], .nfs-fmt--muya [data-muya-block], .nfs-fmt--muya [data-muya-link]'));
+    for (const b of nodes) {
+      const name = b.getAttribute('data-muya-fmt') || b.getAttribute('data-muya-block') || ('link-' + b.getAttribute('data-muya-link'));
+      const txt = String(b.textContent || '').replace(/\s+/g, '');
+      if (/[\u4e00-\u9fa5]/.test(txt)) out.push(name + ':中文=' + txt);
+      if (!String(b.getAttribute('aria-label') || '').trim()) out.push(name + ':缺aria-label');
+      if (!String(b.getAttribute('title') || '').trim()) out.push(name + ':缺title');
+      if (!glyphs[name] && !b.querySelector('svg')) out.push(name + ':缺图标');
+    }
+    return out;
+  });
+  must(bad.length === 0, 'v2 工具条里有非图标或缺标签的命令按钮', bad);
 });
 await step('真打字→保存：散文落盘，公式/表格/代码块逐字节保留', async () => {
   await clickParaAndType('补充。');
@@ -246,7 +264,7 @@ await step('段落类型与分隔线：正文↔标题 2 下拉回显，分隔�
 });
 await step('工具条改动一律不落盘：取消后正文与进入前逐字节一致', async () => {
   const before = await content();
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
   must((await content()) === before, '工具条试改后取消，正文应原样不动');
 });
@@ -260,7 +278,7 @@ await step('取消：打字后点取消，节点正文与进入前逐字节一�
   await openMuya();
   await clickParaAndType('不要我');
   must(await page.evaluate(() => !!(_nodeFsEditSession && _nodeFsEditSession.dirty)), '打字后应标脏');
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
   must((await content()) === before, '取消后正文应原样不动');
 });
@@ -308,7 +326,7 @@ await step('编辑期间原文被别处更新：保存拒写，正文停在外�
     if (entry) entry.content = next;
   });
   const before = await content();
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForTimeout(500);
   const st = await page.evaluate(() => ({
     editing: !!document.querySelector('.graph-node-fs-content[contenteditable="true"]'),
@@ -317,7 +335,7 @@ await step('编辑期间原文被别处更新：保存拒写，正文停在外�
   must(st.editing, '指纹不符不该退出编辑');
   must(st.saved === before, '指纹不符却写回了：' + st.saved);
   must((await toastTextOf()).includes('更新'), '提示应说原文有更新：' + await toastTextOf());
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
 });
 await step('Ctrl+S 快存后续签：再改再快存，第二次仍能写回（不误判指纹）', async () => {
@@ -332,7 +350,7 @@ await step('Ctrl+S 快存后续签：再改再快存，第二次仍能写回（�
   must(saved.includes('续签甲') && saved.includes('续签乙'), '两次快存都应写回：' + saved);
   const editing = await page.evaluate(() => !!document.querySelector('.graph-node-fs-content[contenteditable="true"]'));
   must(editing, '第二次快存后应仍在编辑态');
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
 });
 
@@ -353,7 +371,7 @@ await step('切到 v1：工具条挂上、Muya 不接管，保存仍可用', asy
   }));
   must(st.engine !== 'v2', 'v1 会话不应走 v2', st);
   must(st.fmt > 0, 'v1 应挂格式工具条', st.fmt);
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
 });
 await step('切回 v2：下一次开编辑重新走 Muya（v1 代码不删）', async () => {
@@ -365,7 +383,7 @@ await step('切回 v2：下一次开编辑重新走 Muya（v1 代码不删）', 
     ag: document.querySelectorAll('.graph-node-fs-content .ag-paragraph').length,
   }));
   must(st.engine === 'v2' && st.ag > 0, '切回后应重新走 v2', st);
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
 });
 

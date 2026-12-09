@@ -1,7 +1,8 @@
 // ===== 渲染态编辑·格式工具条（2026-11-25，backlog 591①②）=====
 // 全屏层（node-fs-edit.js）与新窗口预览页（node-fs-toolbar.js 内嵌脚本）共用：本文件只有一个
-// 自包含工厂 _nodeFsFmtKit——函数体不引用本文件之外的名字（只用 document/window 这类真全局；
-// window.katex／window.nodeFsTexBridge 也算：主应用有前者，后者由预览页内嵌脚本注入作桥）。
+// 自包含工厂 _nodeFsFmtKit(icons)——函数体不引用本文件之外的名字（只用 document/window 这类真全局；
+// 图标表由调用方注入，主应用传 UI_ICON_SVG、预览页传生成脚本内嵌的同一份；缺图标回落文字）。
+// window.katex／window.nodeFsTexBridge 也算：主应用有前者，后者由预览页内嵌脚本注入作桥。
 // 主应用直接调用；预览页由 _buildNodeFsPreviewScript 把它的源码（toString）原样嵌进内嵌脚本，
 // 改这里＝两处同时生效。也因此函数体里不能出现脚本闭合标签与 HTML 注释起头（嵌进 script
 // 会提前收尾，生成侧有守卫、冒烟有契约）。
@@ -18,7 +19,7 @@
 //   不再放行（键盘拦 keydown、右键菜单拦 beforeinput）；手改之前的打字不可再撤销。
 // 加载期零副作用；工具条按钮走 data-fmt（与画布 data-act／data-mact 不同名，互不相认）。
 
-function _nodeFsFmtKit() {
+function _nodeFsFmtKit(icons) {
   // 原子块清单＝node-fs-edit.js 开编辑时锁的那串（冒烟有契约，改一处必改另一处）
   const ATOMS = '.katex, .katex-display, .mermaid-container, .viz-card, pre, img, input';
   const LEAF = 'p, div, h1, h2, h3, h4, h5, h6, li';
@@ -29,7 +30,11 @@ function _nodeFsFmtKit() {
   const ONE_LEAF = '一次只改一段，请只在一段里选字';
   const BAD = '这个位置暂时改不了';
   const IDLE_MS = 600;
-  const LINK_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
+  // 图标表由调用方注入（主应用＝UI_ICON_SVG；预览页＝生成脚本内嵌的同一份）。
+  // 取不到就回落文字：工具条宁可回到旧观感，也不能因为少一枚 SVG 就坏掉。
+  const ICONS = icons && typeof icons === 'object' ? icons : {};
+  const iconOf = (name) => (typeof ICONS[name] === 'string' && ICONS[name] ? ICONS[name] : '');
+  const LINK_SVG = iconOf('link') || '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
 
   let container = null; // 编辑面（mount 时定）
   let bar = null; // 工具条
@@ -1168,16 +1173,18 @@ function _nodeFsFmtKit() {
     foot.appendChild(note);
     const no = document.createElement('button');
     no.type = 'button';
-    no.className = 'nfs-fmt-b nfs-fmt-txt';
+    const noSvg = iconOf('close');
+    no.className = 'nfs-fmt-b ' + (noSvg ? 'nfs-fmt-icon' : 'nfs-fmt-txt');
     no.setAttribute('data-fmt', 'tex-no');
-    no.textContent = '取消';
+    if (noSvg) no.innerHTML = noSvg; else no.textContent = '取消';
     no.setAttribute('title', '放弃公式改动');
     no.setAttribute('aria-label', '放弃公式改动');
     const ok = document.createElement('button');
     ok.type = 'button';
-    ok.className = 'nfs-fmt-b nfs-fmt-txt nfs-fmt-ok';
+    const okSvg = iconOf('check');
+    ok.className = 'nfs-fmt-b ' + (okSvg ? 'nfs-fmt-icon' : 'nfs-fmt-txt') + ' nfs-fmt-ok';
     ok.setAttribute('data-fmt', 'tex-ok');
-    ok.textContent = '确定';
+    if (okSvg) ok.innerHTML = okSvg; else ok.textContent = '确定';
     ok.setAttribute('title', '应用公式改动');
     ok.setAttribute('aria-label', '应用公式改动');
     foot.appendChild(ok); // 确定在先（与链接行 link-ok/link-no 同约定）
@@ -1621,6 +1628,12 @@ function _nodeFsFmtKit() {
     root.setAttribute('aria-label', '格式');
     const btn = (name, title, inner, cls, toggle) => '<button type="button" class="nfs-fmt-b' + (cls ? ' ' + cls : '') + '" data-fmt="' + name
       + '" title="' + title + '" aria-label="' + title + '"' + (toggle ? ' aria-pressed="false"' : '') + '>' + inner + '</button>';
+    // 图标钮：有 SVG 就出图标（方形），没有就原样回落文字——两条路都不把工具条弄坏。
+    const abtn = (name, title, iconName, fallback, cls, toggle) => {
+      const svg = iconOf(iconName);
+      const base = svg ? 'nfs-fmt-icon' : 'nfs-fmt-txt';
+      return btn(name, title, svg || fallback, base + (cls ? ' ' + cls : ''), toggle);
+    };
     root.innerHTML = '<div class="nfs-fmt-row">'
       + btn('bold', '加粗', 'B', 'nfs-fmt-g nfs-fmt-bold', true)
       + btn('italic', '斜体', 'I', 'nfs-fmt-g nfs-fmt-italic', true)
@@ -1634,29 +1647,29 @@ function _nodeFsFmtKit() {
       + '<option value="h4">标题 4</option><option value="h5">标题 5</option><option value="h6">标题 6</option>'
       + '<option value="ul">无序列表</option><option value="ol">有序列表</option><option value="task">待办列表</option>'
       + '<option value="code">代码块</option></select>'
-      + btn('quote', '引用（再点取消）', '引用', 'nfs-fmt-txt', true)
+      + abtn('quote', '引用（再点取消）', 'quote', '引用', '', true)
       + '<span class="nfs-fmt-sep"></span>'
-      + btn('hr', '插入分隔线', '＋ 分隔线', 'nfs-fmt-txt', false)
-      + btn('table', '插入表格', '＋ 表格', 'nfs-fmt-txt', false)
-      + btn('formula', '插入公式', '＋ 公式', 'nfs-fmt-txt', false)
+      + abtn('hr', '插入分隔线', 'hr', '＋ 分隔线', '', false)
+      + abtn('table', '插入表格', 'table', '＋ 表格', '', false)
+      + abtn('formula', '插入公式', 'sigma', '＋ 公式', '', false)
       + '</div>'
       // 表格上下文行（591③）：光标进格子才亮，加减都围着当前格/当前列做
       + '<div class="nfs-fmt-tbl" hidden>'
-      + btn('tbl-row-add', '在下面加一行', '＋ 行', 'nfs-fmt-txt', false)
-      + btn('tbl-col-add', '在右边加一列', '＋ 列', 'nfs-fmt-txt', false)
-      + btn('tbl-row-del', '删掉当前行', '－ 行', 'nfs-fmt-txt', false)
-      + btn('tbl-col-del', '删掉当前列', '－ 列', 'nfs-fmt-txt', false)
+      + abtn('tbl-row-add', '在下面插入行', 'rowAdd', '＋ 行', '', false)
+      + abtn('tbl-col-add', '在右边插入列', 'colAdd', '＋ 列', '', false)
+      + abtn('tbl-row-del', '删除当前行', 'rowDel', '－ 行', '', false)
+      + abtn('tbl-col-del', '删除当前列', 'colDel', '－ 列', '', false)
       + '</div>'
       // 代码语言行（591③）：代码块选中才亮；序列化器本就认 language-* 类
       + '<div class="nfs-fmt-lang" hidden>'
       + '<span class="nfs-fmt-lang-lab">代码语言</span>'
       + '<input type="text" class="nfs-fmt-lang-in" placeholder="如 js、python；留空＝无" aria-label="代码语言" spellcheck="false">'
-      + btn('lang-ok', '设定语言', '设定', 'nfs-fmt-txt nfs-fmt-ok', false)
+      + abtn('lang-ok', '设定语言', 'check', '设定', 'nfs-fmt-ok', false)
       + '</div>'
       + '<div class="nfs-fmt-link" hidden>'
       + '<input type="text" class="nfs-fmt-url" placeholder="链接地址，如 example.com；留空＝去掉链接" aria-label="链接地址" spellcheck="false">'
-      + btn('link-ok', '确定', '确定', 'nfs-fmt-txt nfs-fmt-ok', false)
-      + btn('link-no', '取消', '取消', 'nfs-fmt-txt', false)
+      + abtn('link-ok', '确定', 'check', '确定', 'nfs-fmt-ok', false)
+      + abtn('link-no', '取消', 'close', '取消', '', false)
       + '</div>';
     buildTexRow(root); // 公式编辑行（591②）：DOM 程序化搭（符号表 60+ 枚，拼串没意义）
     return root;

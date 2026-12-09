@@ -534,6 +534,20 @@ const UI_ICON_SVG = {
   // 快捷键页锁条按钮（2026-11-15 用户拍板：按钮不用文字用图标）——unlock 开着锁舌＝点去解锁，lock 闭着锁舌＝点去重新锁定
   lock: makeLineIcon('<rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>'),
   unlock: makeLineIcon('<rect x="3" y="11" width="18" height="11" rx="2"></rect><path d="M7 11V7a5 5 0 0 1 9.9-1"></path>'),
+  // ====== 渲染态编辑命令按钮（2026-12-09 用户拍板：命令按钮全图标化）======
+  // 引用＝两只引号；分隔线＝三道横线；表格＝井格；公式＝Σ；行列增删＝两条横线/竖线＋±。
+  // 全部走 makeLineIcon 线稿口径，工具条里按 15px 显示、吃 currentColor。
+  quote: makeLineIcon('<path d="M10 7H6.5A2.5 2.5 0 0 0 4 9.5v3A2.5 2.5 0 0 0 6.5 15H8v2a2 2 0 0 1-2 2"></path><path d="M20 7h-3.5A2.5 2.5 0 0 0 14 9.5v3a2.5 2.5 0 0 0 2.5 2.5H18v2a2 2 0 0 1-2 2"></path>'),
+  hr: makeLineIcon('<path d="M3 12h18"></path><path d="M8 7h8"></path><path d="M8 17h8"></path>'),
+  table: makeLineIcon('<rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="M3 10h18"></path><path d="M9 10v10"></path><path d="M15 10v10"></path>'),
+  sigma: makeLineIcon('<path d="M18 5H6l6 7-6 7h12"></path>'),
+  close: makeLineIcon('<path d="M6 6l12 12M18 6 6 18"></path>'),
+  search: makeLineIcon('<circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path>'),
+  send: makeLineIcon('<path d="M21 3 3 10.5l7 3.5 3.5 7z"></path><path d="M21 3 10 14"></path>'),
+  rowAdd: makeLineIcon('<path d="M4 5h16M4 10h16"></path><path d="M12 14v8M8.5 18h7"></path>'),
+  rowDel: makeLineIcon('<path d="M4 5h16M4 10h16"></path><path d="M8.5 18h7"></path>'),
+  colAdd: makeLineIcon('<path d="M6 4v16M11 4v16"></path><path d="M20 9v6M17 12h6"></path>'),
+  colDel: makeLineIcon('<path d="M6 4v16M11 4v16"></path><path d="M17 12h6"></path>'),
   // ====== 设置侧栏图标语义化（2026-11-17 用户：图标不合适）======
   // 起因：侧栏两个图标被复用了两次（✦ 既是「Φ 助手」又是「技能」，钥匙既是「快捷键」又是「账号与查阅」），
   // 另有一批语义错位——对勾读作「已完成」、回转箭头读作「撤销」、学士帽是学历不是难度。

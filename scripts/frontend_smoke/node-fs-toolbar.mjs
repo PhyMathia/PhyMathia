@@ -761,14 +761,16 @@ export function run() {
     } finally { selClean(); }
   });
 
-  check('node-fs-toolbar: 浮条样式进 graph-override.css（胶囊＋引文输入行＋窄屏图标化＋加粗 B 字形）', () => {
+  check('node-fs-toolbar: 浮条样式进 graph-override.css（胶囊＋引文输入行＋图标方形钮＋加粗 B 字形）', () => {
     const css = readSrc('src/static/css/graph-override.css');
     if (css.includes('.node-fs-more') || css.includes('node-fs-menu-item')) return false; // ⋯ 菜单已随工具条收窄退役
+    if (!css.includes('.node-fs-btn--icon') || !css.includes('.node-fs-btn svg')) return false;
+    // 2026-12-09 命令按钮全图标化：旧的「窄屏藏文字显示 data-icon」兜底已删
+    if (/\.node-fs-bar \.node-fs-btn::before/.test(css)) return false;
     return css.includes('.node-fs-bar')
       && css.includes('.node-fs-input')
       && css.includes('.node-fs-quote-chip')
-      && css.includes('.node-fs-btn-b')
-      && css.includes('@media (max-width: 520px)');
+      && css.includes('.node-fs-btn-b');
   });
 
   // ---------- 渲染态直接编辑（node-fs-edit.js，2026-11-18）----------

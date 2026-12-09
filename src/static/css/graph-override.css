@@ -3760,13 +3760,49 @@ html[data-theme="light"] .graph-node-fs,
   display: block;
 }
 
-/* 编辑态保存/取消：带文字的文字钮，不继承图标钮的 20px 大字（对齐 16px 头部标题不压顶） */
+/* 编辑态保存/取消：方形图标钮（2026-12-09 用户拍板），不继承图标钮的 20px 大字 */
 .graph-node-fs-head-actions .graph-node-fs-edit-btn {
-  font-size: var(--fs-md);
-  font-weight: 500;
-  padding: 4px 10px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border: 1px solid var(--border);
   background: var(--btn-bg);
+}
+
+.graph-node-fs-edit-btn .graph-node-fs-edit-ico {
+  display: inline-flex;
+}
+
+.graph-node-fs-edit-btn .graph-node-fs-edit-ico svg {
+  width: 16px;
+  height: 16px;
+  display: block;
+}
+
+.graph-node-fs-edit-btn.is-busy .graph-node-fs-edit-ico {
+  display: none;
+}
+
+.graph-node-fs-edit-btn.is-busy::after {
+  content: '';
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: nfs-edit-spin 0.7s linear infinite;
+}
+
+.graph-node-fs-edit-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+@keyframes nfs-edit-spin {
+  to { transform: rotate(360deg); }
 }
 
 /* 正文列：可滚动。内表面走 --text-primary 混色亮纱规则的同款口径（不做实底面板） */
@@ -4109,6 +4145,19 @@ html[data-theme="light"] .graph-node-fs,
   background: color-mix(in srgb, var(--text-secondary) 14%, transparent);
 }
 
+.node-fs-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+}
+
+/* 图标钮收紧成方形（2026-12-09 用户拍板：命令按钮全图标化） */
+.node-fs-btn--icon {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
 /* 主色只给「追问」 */
 .node-fs-btn--primary {
   color: var(--on-accent);
@@ -4122,7 +4171,7 @@ html[data-theme="light"] .graph-node-fs,
 }
 
 /* 加粗钮的字形（2026-11-17 用户拍板，T507 并回）：按钮不写中文，就是一枚粗衬线 B——所见即
-   「加粗」本身；语义走 aria-label/title。不挂 data-icon，窄屏图标化不会叠出双 B。 */
+   「加粗」本身；语义走 aria-label/title。按钮里只放这枚 B，不再叠图标或文字标签。 */
 .node-fs-btn-b {
   font-family: Georgia, 'Times New Roman', serif;
   font-weight: 700;
@@ -4246,21 +4295,7 @@ html[data-theme="light"] .graph-node-fs,
   outline-offset: 1px;
 }
 
-/* 窄屏文字收成图标（title/aria-label 兜底语义） */
-@media (max-width: 520px) {
-  .node-fs-bar .node-fs-btn-label {
-    display: none;
-  }
-
-  .node-fs-bar .node-fs-btn::before {
-    content: attr(data-icon);
-    font-size: 13px;
-  }
-
-  .node-fs-bar .node-fs-btn {
-    padding: 0 9px;
-  }
-}
+/* 命令按钮已全部图标化，旧的「窄屏藏文字、显示 data-icon」兜底随 2026-12-09 改动删除 */
 
 /* ---------- 渲染态直接编辑（2026-11-18，node-fs-edit.js）---------- */
 /* 全屏正文 contenteditable 会话：虚线框＋微弱底色标出「现在是编辑面」，原子块
@@ -4379,7 +4414,15 @@ html[data-theme="light"] .graph-node-fs,
 }
 
 .nfs-fmt-icon svg {
+  width: 15px;
+  height: 15px;
   display: block;
+}
+
+/* 图标命令钮收成方形（B/I/S/</> 仍是字形钮，不在此列） */
+.nfs-fmt-b.nfs-fmt-icon {
+  width: 28px;
+  padding: 0;
 }
 
 .nfs-fmt-sep {

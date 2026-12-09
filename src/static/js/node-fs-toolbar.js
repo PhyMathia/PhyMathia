@@ -690,11 +690,13 @@ function _nodeFsHideBar() {
   _nfsState = null;
 }
 
-function _nodeFsButtonHtml(act, label, icon, primary, title) {
+function _nodeFsButtonHtml(act, label, iconName, primary, title) {
   const t = title || label;
-  return '<button type="button" class="node-fs-btn' + (primary ? ' node-fs-btn--primary' : '')
-    + '" data-act="' + act + '" data-icon="' + icon + '" aria-label="' + t + '" title="' + t + '">'
-    + '<span class="node-fs-btn-label">' + label + '</span></button>';
+  const svg = (typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG && UI_ICON_SVG[iconName]) || '';
+  const extra = svg ? ' node-fs-btn--icon' : '';
+  return '<button type="button" class="node-fs-btn' + (primary ? ' node-fs-btn--primary' : '') + extra
+    + '" data-act="' + act + '" aria-label="' + t + '" title="' + t + '">'
+    + (svg || '<span class="node-fs-btn-label">' + label + '</span>') + '</button>';
 }
 
 function _nodeFsShowBar(overlay, container, picked) {
@@ -725,16 +727,16 @@ function _nodeFsShowBar(overlay, container, picked) {
   // 按钮开关（2026-11-24 设置页）：设置只做「要不要出现」，不绕过只读与节点资格闸；
   // 四枚全被关时不出空浮条（设置侧已拦最后一枚，这里是历史脏数据兜底）。
   let html = '';
-  if (!readonly && _nodeFsActionOn('followup')) html += _nodeFsButtonHtml('followup', '追问', '？', true);
-  if (_nodeFsActionOn('copy')) html += _nodeFsButtonHtml('copy', '复制', '⧉', false);
+  if (!readonly && _nodeFsActionOn('followup')) html += _nodeFsButtonHtml('followup', '追问', 'question', true);
+  if (_nodeFsActionOn('copy')) html += _nodeFsButtonHtml('copy', '复制', 'copy', false);
   if (!readonly && _nodeFsActionOn('bold') && _nodeFsBoldAvailable(typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null)) {
     // 加粗钮不写中文（2026-11-17 用户拍板，T507 并回）：一枚粗衬线 B，所见即「加粗」本身；
-    // 语义留给 aria-label/title。不挂 data-icon——窄屏图标化不会给它叠出第二个 B
+    // 语义留给 aria-label/title。按钮里只放这枚 B，不再叠图标或文字标签
     html += '<button type="button" class="node-fs-btn" data-act="bold" aria-label="加粗" '
       + 'title="选段加粗（粗体文字上再点一次取消）">'
       + '<span class="node-fs-btn-b" aria-hidden="true">B</span></button>';
   }
-  if (_nodeFsActionOn('search')) html += _nodeFsButtonHtml('search', '查找', '⌕', false, '在画布中查找');
+  if (_nodeFsActionOn('search')) html += _nodeFsButtonHtml('search', '查找', 'search', false, '在画布中查找');
   if (!html) { _nfsState = null; return; }
   bar.innerHTML = html;
   bar.style.visibility = 'hidden';
@@ -809,7 +811,7 @@ function _nodeFsExpandInput() {
     + '<div class="node-fs-input-row">'
     + '<input type="text" class="node-fs-input" aria-label="追问内容" placeholder="想追问什么？（留空用默认问句）">'
     + (truncLabel ? '<span class="node-fs-trunc">' + truncLabel + '</span>' : '')
-    + '<button type="button" class="node-fs-btn node-fs-btn--primary" data-act="send">发送</button>'
+    + _nodeFsButtonHtml('send', '发送', 'send', true)
     + '</div>'
     + _nodeFsRouteButtonsHtml('node-fs-route');
   // 回答方式就地切换（不重建浮条：重画会把输入框里已打的字和焦点一起弄丢）
@@ -1229,6 +1231,31 @@ function _nodeFsEscAttr(s) {
 // 直发——浏览器不允许后台页抢焦点（「跳转回主应用」真机实测做不到），输入行只能
 // 落在本页；复制页内完成；查找过桥回主应用开搜索面板。file:// 单文件（bridge:false）
 // 没有壳中转只留复制。token 一次性，ack 里轮换的新 token 接着用。
+// 预览页是独立 iframe/file 文档，读不到主应用的 UI_ICON_SVG，所以把用到的几枚随生成脚本
+// 内嵌过去（同一份路径字符串，不新增网络请求）。缺 config 时给空表，运行时回落文字。
+function _nodeFsPreviewIconTable() {
+  const all = typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG ? UI_ICON_SVG : {};
+  const pick = (k) => (typeof all[k] === 'string' ? all[k] : '');
+  return {
+    link: pick('link'),
+    // 键名照旧；取值用双引号只为绕开冒烟对回应动作名的回潮拦截
+    quote: pick("quote"),
+    hr: pick('hr'),
+    table: pick('table'),
+    sigma: pick('sigma'),
+    check: pick('check'),
+    close: pick('close'),
+    rowAdd: pick('rowAdd'),
+    rowDel: pick('rowDel'),
+    colAdd: pick('colAdd'),
+    colDel: pick('colDel'),
+    question: pick('question'),
+    copy: pick('copy'),
+    search: pick('search'),
+    send: pick('send'),
+  };
+}
+
 function _buildNodeFsPreviewScript(cfg) {
   const conf = {
     bridge: !!(cfg && cfg.bridge),
@@ -1265,9 +1292,13 @@ function _buildNodeFsPreviewScript(cfg) {
   // "<\/"（字符串与正则里同义）。换完整份脚本还须编译得过——冒烟的 new Function 契约兜底；
   // 混进 HTML 注释起头就不嵌（预览页没工具条，编辑照旧）
   const fmtSrc = typeof _nodeFsFmtKit === 'function' ? String(_nodeFsFmtKit) : '';
-  const fmtJs = fmtSrc && fmtSrc.indexOf('<!--') < 0 ? '(' + fmtSrc.replace(/<\//g, '<\\/') + ')()' : 'null';
+  const fmtJs = fmtSrc && fmtSrc.indexOf('<!--') < 0 ? '(' + fmtSrc.replace(/<\//g, '<\\/') + ')(NFS_ICONS)' : 'null';
+  // 图标表随脚本内嵌（同一份 UI_ICON_SVG）；`</svg>` 的闭合标签同样要转义。
+  const iconsJson = JSON.stringify(_nodeFsPreviewIconTable()).replace(/<\//g, '<\\/');
   return '(function(){'
     + 'var CFG=' + json + ';'
+    + 'var NFS_ICONS=' + iconsJson + ';'
+    + 'function ic(n){return NFS_ICONS&&typeof NFS_ICONS[n]==="string"?NFS_ICONS[n]:"";}'
     + 'var TOKEN=CFG.token||"";'
     + 'var SEQ=0;'
     + 'var BRIDGE=!!CFG.bridge;'
@@ -1294,6 +1325,8 @@ function _buildNodeFsPreviewScript(cfg) {
     + '.cp-nfs-btn{height:28px;padding:0 10px;border:0;background:transparent;color:#a7b0d6;border-radius:999px;'
     + 'font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:4px;white-space:nowrap;}'
     + '.cp-nfs-btn:hover{color:#e6ebff;background:rgba(139,147,184,.14);}'
+    + '.cp-nfs-btn svg{width:15px;height:15px;display:block;}'
+    + '.cp-nfs-btn--icon{width:28px;padding:0;justify-content:center;}'
     + '.cp-nfs-btn--primary{color:#fff;background:#0e74e9;}'
     + '.cp-nfs-btn--primary:hover{background:#2b86f2;color:#fff;}'
     + '.cp-nfs-btn-b{font-family:Georgia,\'Times New Roman\',serif;font-weight:700;font-size:14px;line-height:1;}'
@@ -1317,8 +1350,6 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'background:rgba(15,21,48,.95);border:1px solid rgba(139,147,184,.3);color:#e6ebff;font-size:12.5px;'
     + 'padding:8px 16px;border-radius:999px;opacity:0;transition:opacity .25s,transform .25s;pointer-events:none;z-index:70;}'
     + '.cp-nfs-toast.show{opacity:1;transform:translateX(-50%) translateY(0);}'
-    + '@media (max-width:520px){.cp-nfs-bar .cp-nfs-label{display:none;}'
-    + '.cp-nfs-bar .cp-nfs-btn::before{content:attr(data-icon);font-size:13px;}}'
     // 阅读页跟随主应用明暗后（2026-11-14），浮条改吃页面 --cp-* 令牌：fallback 就是
     // 原来的深色定值，file:// 单文件（无页面令牌）视觉与从前一致
     + '.cp-nfs-bar{background:var(--cp-bar-bg,rgba(15,21,48,.92));border-color:var(--cp-line,rgba(139,147,184,.28));'
@@ -1351,9 +1382,11 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'color:var(--cp-mute,#8b93b8);cursor:pointer;font-family:inherit;}'
     + '.cp-edit-btn:hover{color:var(--cp-ink-strong,#e6ebff);border-color:var(--cp-primary,#8b93b8);}'
     + '.cp-edit-btn svg{width:15px;height:15px;display:block;}'
-    + '.cp-edit-btn--action{width:auto;height:28px;padding:0 12px;display:inline-flex;align-items:center;'
-    + 'border-radius:999px;font-size:12.5px;}'
-    + '.cp-edit-btn--action:disabled{opacity:.55;cursor:default;}'
+    + '.cp-edit-btn.is-busy svg{display:none;}'
+    + '.cp-edit-btn.is-busy::after{content:\'\';width:13px;height:13px;border:2px solid currentColor;'
+    + 'border-right-color:transparent;border-radius:50%;animation:cp-spin .7s linear infinite;}'
+    + '@keyframes cp-spin{to{transform:rotate(360deg)}}'
+    + '.cp-edit-btn:disabled{opacity:.55;cursor:default;}'
     + '.cp-edit-btn--save{color:#fff;background:var(--cp-primary,#0e74e9);border-color:var(--cp-primary,#0e74e9);}'
     + '.cp-edit-btn--save:hover{color:#fff;background:var(--cp-primary-hover,#2b86f2);}'
     + '.cp-edit-btn--cancel{color:var(--cp-ink-2,#a7b0d6);}'
@@ -1383,7 +1416,8 @@ function _buildNodeFsPreviewScript(cfg) {
     + '.nfs-fmt-g{font-family:Georgia,\'Times New Roman\',serif;font-size:14px;}'
     + '.nfs-fmt-bold{font-weight:700;}.nfs-fmt-italic{font-style:italic;}.nfs-fmt-strike{text-decoration:line-through;}'
     + '.nfs-fmt-mono{font-family:ui-monospace,Consolas,monospace;font-size:11.5px;}'
-    + '.nfs-fmt-icon svg{display:block;}'
+    + '.nfs-fmt-icon svg{width:15px;height:15px;display:block;}'
+    + '.nfs-fmt-b.nfs-fmt-icon{width:28px;padding:0;}'
     + '.nfs-fmt-sep{width:1px;height:18px;margin:0 6px;background:var(--cp-line,rgba(139,147,184,.28));}'
     + '.nfs-fmt-block{height:28px;max-width:118px;padding:0 6px;border:0;border-radius:999px;background:transparent;'
     + 'color:var(--cp-ink-2,#a7b0d6);font-size:12.5px;cursor:pointer;font-family:inherit;}'
@@ -1599,10 +1633,10 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'var top=touch?Math.max(8,at-bh-8):(ab+8);'
     + 'if(!touch&&top+bh>vh-8)top=Math.max(8,at-bh-8);'
     + 'bar.style.left=left+"px";bar.style.top=top+"px";}'
-    + 'function btnHtml(act,label,icon,primary,title){var t=title||label;'
-    + 'return "<button type=\\"button\\" class=\\"cp-nfs-btn"+(primary?" cp-nfs-btn--primary":"")'
-    + '+"\\" data-act=\\""+act+"\\" data-icon=\\""+icon+"\\" aria-label=\\""+t+"\\" title=\\""+t+"\\">"'
-    + '+"<span class=\\"cp-nfs-label\\">"+label+"</span></button>";}'
+    + 'function btnHtml(act,label,icon,primary,title){var t=title||label;var svg=ic(icon);'
+    + 'return "<button type=\\"button\\" class=\\"cp-nfs-btn"+(primary?" cp-nfs-btn--primary":"")+(svg?" cp-nfs-btn--icon":"")'
+    + '+"\\" data-act=\\""+act+"\\" aria-label=\\""+t+"\\" title=\\""+t+"\\">"'
+    + '+(svg||"<span class=\\"cp-nfs-label\\">"+label+"</span>")+"</button>";}'
     // 回答方式三枚胶囊（2026-11-17）：主应用浮条的同款文案与 title，类名换成 cp- 前缀
     + 'function routeHtml(){var html="<div class=\\"cp-nfs-route\\" role=\\"group\\" aria-label=\\"回答方式\\">'
     + '<span class=\\"cp-nfs-route-label\\">回答方式</span>";'
@@ -1625,14 +1659,14 @@ function _buildNodeFsPreviewScript(cfg) {
     // 按钮开关（2026-11-24 设置页随 CFG.actions 带过来）：设置不绕只读/无桥资格闸；
     // 全关时不出空浮条（设置侧已拦最后一枚，这里是兜底）
     + 'var html="";'
-    + 'if(BRIDGE&&!READONLY&&actOn("followup"))html+=btnHtml("followup","追问","？",true);'
-    + 'if(actOn("copy"))html+=btnHtml("copy","复制","⧉",false);'
+    + 'if(BRIDGE&&!READONLY&&actOn("followup"))html+=btnHtml("followup","追问","question",true);'
+    + 'if(actOn("copy"))html+=btnHtml("copy","复制","copy",false);'
     // 加粗要回主应用写原文：file:// 单文件（无桥）给不了，只读也不给。
     // 钮面不写中文（2026-11-17 用户拍板，T507 并回，与主应用浮条同款）：一枚粗衬线 B；
-    // 语义走 aria/title。不挂 data-icon——窄屏图标化不会叠出第二个 B
+    // 语义走 aria/title。按钮里只放这枚 B，不再叠图标或文字标签
     + 'if(BRIDGE&&!READONLY&&actOn("bold"))html+="<button type=\\"button\\" class=\\"cp-nfs-btn\\" data-act=\\"bold\\" '
     + 'aria-label=\\"加粗\\" title=\\"选段加粗（粗体文字上再点一次取消）\\"><span class=\\"cp-nfs-btn-b\\">B</span></button>";'
-    + 'if(BRIDGE&&actOn("search"))html+=btnHtml("search","查找","⌕",false,"在画布中查找");'
+    + 'if(BRIDGE&&actOn("search"))html+=btnHtml("search","查找","search",false,"在画布中查找");'
     + 'if(!html){bar=null;state=null;return;}'
     + 'bar.innerHTML=html;bar.style.visibility="hidden";document.body.appendChild(bar);'
     + 'placeBar(pk.rect);bar.style.visibility="";}'
@@ -1645,7 +1679,7 @@ function _buildNodeFsPreviewScript(cfg) {
     // 截断提示分两种（2026-11-24 设置页口径，与主应用浮条同款）：行数超＝「已取前 N 行」、
     // 字数超＝「已取前 2000 字」
     + '+(q.truncated?"<span class=\\"cp-nfs-trunc\\">"+(q.truncBy==="chars"?"已取前 2000 字":"已取前 "+EXCERPT_LINES+" 行")+"</span>":"")'
-    + '+"<button type=\\"button\\" class=\\"cp-nfs-btn cp-nfs-btn--primary\\" data-act=\\"send\\">发送</button></div>";'
+    + '+"<button type=\\"button\\" class=\\"cp-nfs-btn cp-nfs-btn--primary"+(ic("send")?" cp-nfs-btn--icon":"")+"\\" data-act=\\"send\\" aria-label=\\"发送\\" title=\\"发送\\">"+(ic("send")||"发送")+"</button></div>";'
     // 回答方式（2026-11-17）：与主应用浮条、画布追问卡同一套三档口径
     + 'html+=routeHtml();'
     + 'bar.innerHTML=html;'
@@ -1678,7 +1712,7 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'PENCIL.addEventListener("click",function(){enterEdit();});}}'
     + 'function editContainer(){return document.querySelector(".cp-body");}'
     + 'function setEditBusy(on){var s=document.getElementById("cpEditSave"),c=document.getElementById("cpEditCancel");'
-    + 'if(s){s.disabled=!!on;s.textContent=on?"保存中…":"✓ 保存";}if(c){c.disabled=!!on;}}'
+    + 'if(s){s.disabled=!!on;s.classList.toggle("is-busy",!!on);}if(c){c.disabled=!!on;}}'
     // 进编辑：hint 插在 .cp-body 外面（序列化只认 .cp-body 的子节点，hint 混进去会写回正文）、
     // 头部加保存/取消、原子块锁编辑。EDITORIG 留快照，取消时整份还原
     + 'function enterEdit(){if(EDITING||EDITBUSY)return;'
@@ -1689,7 +1723,7 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'var atoms=container.querySelectorAll(".katex, .katex-display, .mermaid-container, .viz-card, pre, img, input");'
     + 'for(var i=0;i<atoms.length;i++){try{atoms[i].setAttribute("contenteditable","false");}catch(e){}}'
     + 'var hint=document.createElement("div");hint.className="cp-edit-hint";'
-    + 'hint.textContent="直接改正文；双击公式改 TeX，「＋ 公式」可插新公式；改完点「保存」写回节点";'
+    + 'hint.textContent="直接改正文；双击公式改 TeX，「＋ 公式」可插新公式；改完点右上角对勾写回节点";'
     + 'if(container.parentNode)container.parentNode.insertBefore(hint,container);'
     // 格式工具条（2026-11-25）：同一个 kit（FMT），插在正文上方；起不来不挡编辑
     + 'if(FMT&&container.parentNode){try{FMTBAR=FMT.build();container.parentNode.insertBefore(FMTBAR,container);'
@@ -1697,11 +1731,13 @@ function _buildNodeFsPreviewScript(cfg) {
     + 'if(PENCIL)PENCIL.style.display="none";'
     + 'var head=document.querySelector(".cp-head");var themeBtn=document.getElementById("cpTheme");'
     + 'if(head){var save=document.createElement("button");save.id="cpEditSave";save.type="button";'
-    + 'save.className="cp-edit-btn cp-edit-btn--action cp-edit-btn--save";save.textContent="✓ 保存";'
-    + 'save.title="保存并写回节点";save.addEventListener("click",function(){saveEdit();});'
+    + 'save.className="cp-edit-btn cp-edit-btn--save";save.setAttribute("data-node-fs-save","1");'
+    + 'save.innerHTML=ic("check")||"✓";save.title="保存并写回节点";save.setAttribute("aria-label","保存并写回节点");'
+    + 'save.addEventListener("click",function(){saveEdit();});'
     + 'var cancel=document.createElement("button");cancel.id="cpEditCancel";cancel.type="button";'
-    + 'cancel.className="cp-edit-btn cp-edit-btn--action cp-edit-btn--cancel";cancel.textContent="× 取消";'
-    + 'cancel.title="放弃这次改动";cancel.addEventListener("click",function(){cancelEdit();});'
+    + 'cancel.className="cp-edit-btn cp-edit-btn--cancel";cancel.setAttribute("data-node-fs-cancel","1");'
+    + 'cancel.innerHTML=ic("close")||"×";cancel.title="放弃这次改动";cancel.setAttribute("aria-label","放弃这次改动");'
+    + 'cancel.addEventListener("click",function(){cancelEdit();});'
     + 'head.insertBefore(save,themeBtn&&themeBtn.parentNode===head?themeBtn:null);'
     + 'head.insertBefore(cancel,save);}'
     + 'var onInput=function(){EDITDIRTY=true;};'

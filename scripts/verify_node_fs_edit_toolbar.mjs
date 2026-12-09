@@ -229,7 +229,7 @@ const scenario = async (name, pos, act, expected, extra) => step(name, async () 
   if (want !== null) must(g.md === want, '拼回的 md 不对', { got: g.md, want });
   must(g.mis === false, '保存自检没过（mis）', { html: g.html.slice(0, 600), md: g.md });
   if (!(extra && extra.noSave)) {
-    await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+    await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
     await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
     const saved = await page.evaluate(() => _findGraphNode('n1').content);
     must(saved === (want !== null ? want : g.md), '写回节点的正文不对', { saved });
@@ -257,6 +257,23 @@ await step('工具条挂上：14 枚按钮＋段落类型下拉＋链接/公式�
   const f = await F();
   must(f.md === BASE_MD, '基准正文拼回应与原文一致', f.md);
   must(f.block === '', '刚进编辑下拉显示「段落类型」', f.block);
+});
+
+await step('命令按钮全部图标化：无中文文字、每枚都有 aria-label/title（字形钮除外）', async () => {
+  const bad = await page.evaluate(() => {
+    const out = [];
+    const glyphs = { bold: 1, italic: 1, strike: 1, code: 1 };
+    for (const b of document.querySelectorAll('.nfs-fmt [data-fmt]')) {
+      const name = String(b.getAttribute('data-fmt') || '');
+      const txt = String(b.textContent || '').replace(/\s+/g, '');
+      if (/[\u4e00-\u9fa5]/.test(txt)) out.push(name + ':中文=' + txt);
+      if (!String(b.getAttribute('aria-label') || '').trim()) out.push(name + ':缺aria-label');
+      if (!String(b.getAttribute('title') || '').trim()) out.push(name + ':缺title');
+      if (!glyphs[name] && !b.querySelector('svg')) out.push(name + ':缺图标');
+    }
+    return out;
+  });
+  must(bad.length === 0, '工具条里有非图标或缺标签的命令按钮', bad);
 });
 
 await scenario('加粗→斜体→删除线叠三层，再点一次加粗拆掉', () => caret('p', 0, 5, 8), null, (b) => withWord(b, '甲乙丙丁', '*~~甲乙丙~~*丁'), {
@@ -462,7 +479,7 @@ await step('手改之后接管撤销：打字→Ctrl+Z 撤打字→再 Ctrl+Z �
   must(f.mis === false, '自检应过');
 });
 await step('取消：放弃工具条的全部改动', async () => {
-  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-cancel]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   const st = await page.evaluate(() => ({
     content: _findGraphNode('n1').content,
@@ -587,7 +604,7 @@ await step('591④ 手打 # 按字面存：新段落行首打 #，保存自动�
   await page.keyboard.type('# 手打的标题');
   await page.waitForTimeout(400);
   // 保存：对账先不符（拼回会变标题），转义修补后放行
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   const saved = await page.evaluate(() => _findGraphNode('n1').content);
   must(saved.includes('\\# 手打的标题'), '手打的 # 应转义成普通文字', saved);
@@ -605,7 +622,7 @@ await step('591④ 手打 - 与 1. 同口径：转义存普通文字', async () 
   await page.keyboard.press('Enter');
   await page.keyboard.type('1. 手打的序号');
   await page.waitForTimeout(400);
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   const saved = await page.evaluate(() => _findGraphNode('n1').content);
   must(saved.includes('\\- 手打的列表') && saved.includes('1\\. 手打的序号'), '手打 - 与 1. 应按字面转义', saved);
@@ -620,7 +637,7 @@ await step('591④ 拒存指明哪段：转不动的坏写法指段落＋闪框�
   await caret('p', 2, 0);
   await page.keyboard.type('![图](https://example.com/i.png)');
   await page.waitForTimeout(300);
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForTimeout(400);
   const toast = await toastTextOf(page);
   must(toast.includes('对不上') && toast.includes('![图]('), '拒存话应带段落开头文字', toast);
@@ -685,7 +702,7 @@ await step('591③ 表格加减行列：光标进格子亮行，加行/加列/�
   must(f.md === BASE_MD, '删掉当前列（刚加的）应回基准', f.md);
   await caret('td', 0, 0);
   await click('tbl-row-add');
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   await openEdit();
   const again = await page.evaluate(() => _nodeFsSerializeContent(document.querySelector('.graph-node-fs-content')));
@@ -705,7 +722,7 @@ await step('591③ 代码块选语言：点代码块亮语言行（预填 python
   await click('lang-ok');
   const f = await F();
   must(f.md === withWord(BASE_MD, '```python', '```js'), '语言应写进围栏', f.md);
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   await openEdit();
   const again = await page.evaluate(() => _nodeFsSerializeContent(document.querySelector('.graph-node-fs-content')));
@@ -735,7 +752,7 @@ await step('591③ 粘贴保格式：标题/粗体/列表/表格转进来，外�
   must(f.md === want, '粘贴应按白名单转成结构', { got: f.md, want });
   must(!f.md.includes('data:image'), '截图内嵌图不收（拍板口径）', f.md);
   must(f.mis === false, '粘贴产物应过自检');
-  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.click('.graph-node-fs-head-actions [data-node-fs-save]');
   await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 5000 });
   const saved = await page.evaluate(() => _findGraphNode('n1').content);
   must(saved === want, '粘贴后写回一致', saved.slice(-160));
@@ -812,6 +829,23 @@ await step('预览页：铅笔进编辑后工具条挂上（同一份 kit）', a
   must(info.pos === 'sticky' && info.bg !== 'rgba(0, 0, 0, 0)', '工具条应吸顶且有底色', info);
   const m = await pMd();
   must(m.md === BASE_MD && m.mis === false, '基准正文应能原样拼回', m.md.slice(0, 80));
+});
+
+await step('预览页：命令按钮同样图标化，无中文文字、每枚都有 aria-label/title', async () => {
+  const bad = await frame.evaluate(() => {
+    const out = [];
+    const glyphs = { bold: 1, italic: 1, strike: 1, code: 1 };
+    for (const b of document.querySelectorAll('.nfs-fmt [data-fmt]')) {
+      const name = String(b.getAttribute('data-fmt') || '');
+      const txt = String(b.textContent || '').replace(/\s+/g, '');
+      if (/[\u4e00-\u9fa5]/.test(txt)) out.push(name + ':中文=' + txt);
+      if (!String(b.getAttribute('aria-label') || '').trim()) out.push(name + ':缺aria-label');
+      if (!String(b.getAttribute('title') || '').trim()) out.push(name + ':缺title');
+      if (!glyphs[name] && !b.querySelector('svg')) out.push(name + ':缺图标');
+    }
+    return out;
+  });
+  must(bad.length === 0, '预览页工具条里有非图标或缺标签的命令按钮', bad);
 });
 const pScenario = async (name, pos, act, expected, extra) => step(name, async () => {
   await pReset();
