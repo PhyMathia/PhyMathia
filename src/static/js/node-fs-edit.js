@@ -627,7 +627,164 @@ function _nodeFsEditToast(msg) {
   if (typeof showToast === 'function') showToast(msg);
 }
 
+// ---------- 编辑引擎分派与 v2 壳（Muya P3，2026-12-09） ----------
+// 开关读侧在 config.js（nodeEditEngineMode）：缺键/其他值＝v1，显式 'muya' 才走 v2。
+// v1 的入场/序列化/键盘/三选条一行不动；v2 只换“正文编辑面”，保存仍交给下面的
+// saveNodeFsEdit → _nodeFsBoldWrite 同一条写回链路。
+const NODE_FS_MUYA_JS = '/dist/muya.js';
+const NODE_FS_MUYA_CSS = '/dist/muya.css';
+let _nodeFsMuyaLoad = null;
+
+// P3 期间的切换口（P6 设置页接 UI 后仍可留作调试）：'muya' 开 v2，其它值回 v1。
+// 只写存储，不改当前会话；切换后下一次开编辑生效。
+function _nodeFsEditEngineSet(mode) {
+  try {
+    localStorage.setItem(STORAGE_KEY_NODE_EDIT_ENGINE, mode === 'muya' ? 'muya' : 'v1');
+    return true;
+  } catch (e) { return false; }
+}
+
+// 懒加载 Muya ESM bundle + 样式（P1 产物）。dist 没有把内容哈希注进 app.js，这里
+// 不带 ?v=：服务端对无指纹静态资源走 no-cache+ETag，每页只在首次开 v2 时协商一次；
+// 带错哈希反而会让浏览器把旧 bundle 当 immutable 缓存一年。
+function _nodeFsEnsureMuya() {
+  if (typeof window !== 'undefined' && window.Muya) return Promise.resolve(window.Muya);
+  if (_nodeFsMuyaLoad) return _nodeFsMuyaLoad;
+  _nodeFsMuyaLoad = new Promise((resolve, reject) => {
+    let done = false;
+    const finish = (ok, err) => {
+      if (done) return;
+      done = true;
+      if (ok && typeof window !== 'undefined' && window.Muya) { resolve(window.Muya); return; }
+      _nodeFsMuyaLoad = null;
+      reject(err || new Error('Muya 编辑器加载失败'));
+    };
+    try {
+      if (!document.querySelector('link[data-node-fs-muya]')) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = NODE_FS_MUYA_CSS;
+        link.setAttribute('data-node-fs-muya', '1');
+        // 样式失败不挡编辑（P5 会接管皮肤；无样式时至少还能改字）
+        link.onerror = () => {};
+        document.head.appendChild(link);
+      }
+      const script = document.createElement('script');
+      script.type = 'module';
+      script.async = true;
+      script.src = NODE_FS_MUYA_JS;
+      script.onload = () => finish(true);
+      script.onerror = () => finish(false, new Error('Muya 脚本加载失败：' + NODE_FS_MUYA_JS));
+      document.head.appendChild(script);
+    } catch (e) { finish(false, e); }
+  });
+  return _nodeFsMuyaLoad;
+}
+
+// v2 入场：与 v1 同一套资格闸＋头部/提示，只把正文换成 Muya。哨兵化在进编辑器前
+// 完成；公式/viz/mermaid/表格全部留在 map 里，Muya 只看散文。
+function _nodeFsEditOpenV2(nodeId) {
+  if (_nodeFsEditSession) return; // 已在编辑（含 v2 加载中）：不叠会话
+  const overlay = document.querySelector('.graph-node-fs-overlay');
+  const container = overlay && overlay.querySelector ? overlay.querySelector('.graph-node-fs-content') : null;
+  if (!overlay || !container) { _nodeFsEditToast('请先打开节点全屏再编辑'); return; }
+  const node = typeof _findGraphNode === 'function' ? _findGraphNode(nodeId) : null;
+  if (!node) { _nodeFsEditToast('源节点已不在画布上'); return; }
+  if (!_nodeFsEditAvailable(node)) { _nodeFsEditToast('这个节点不支持渲染态编辑'); return; }
+  if (typeof nodeFsSentinelize !== 'function' || typeof nodeFsRestore !== 'function') {
+    _nodeFsEditToast('编辑器组件还没加载好，刷新页面再试');
+    return;
+  }
+  const messages = typeof _getChatHistory === 'function' ? _getChatHistory() : [];
+  const message = node.messageIndex >= 0 ? messages[node.messageIndex] : null;
+  const src = typeof _nodeFsSourceText === 'function' ? String(_nodeFsSourceText(node, message) || '') : '';
+  if (!src.trim()) return;
+  const sent = nodeFsSentinelize(src);
+  if (!sent || !sent.ok) { _nodeFsEditToast('这种内容暂时不支持渲染态编辑'); return; }
+  const scroller = overlay.querySelector ? overlay.querySelector('.graph-node-fs-body') : null;
+  const body = overlay.querySelector ? overlay.querySelector('.graph-node-fs-body') : null;
+  const actions = overlay.querySelector ? overlay.querySelector('.graph-node-fs-head-actions') : null;
+  const session = {
+    nodeId: node.id, overlay, container, origContainer: container, scroller,
+    origSrc: src, dirty: false, handlers: [], headHtml: null, fmt: null,
+    engine: 'v2', sentinelMap: sent.map, editorText: sent.text, muya: null, ready: false,
+  };
+  // 一行 hint（硬规则 9：这是什么＋一句怎么用）；加载完再换成正文档
+  if (body && typeof document.createElement === 'function') {
+    try {
+      const hint = document.createElement('div');
+      hint.className = 'graph-node-fs-edit-hint';
+      hint.textContent = '正在起编辑器…';
+      body.insertBefore(hint, container);
+    } catch (e) { /* 沙箱无真 DOM：没有 hint 不挡编辑 */ }
+  }
+  // 头部换成保存/取消，与 v1 同款（编辑期间不误触其它动作）
+  if (actions) {
+    session.headHtml = actions.innerHTML;
+    actions.innerHTML = '<button type="button" class="graph-node-fs-edit-btn" onclick="saveNodeFsEdit()" title="保存并写回节点">✓ 保存</button>'
+      + '<button type="button" class="graph-node-fs-edit-btn" onclick="cancelNodeFsEdit()" title="放弃这次改动">× 取消</button>';
+  }
+  try { container.setAttribute('data-editing-loading', '1'); } catch (e) {}
+  _nodeFsEditSession = session;
+  _nodeFsEditMountV2(session).catch(() => { /* 内部已 toast/退出 */ });
+}
+
+// 等 bundle → new Muya → 挂 dirty 监听。加载期间用户关层/取消：会话身份对不上就
+// 不往已摘除的容器上挂。Muya 构造会把传入容器 replaceWith 成自己的 div（P1 实测坑），
+// 所以这里保留 origContainer，退出时换回来。
+async function _nodeFsEditMountV2(session) {
+  let Muya = null;
+  try {
+    Muya = await _nodeFsEnsureMuya();
+  } catch (e) {
+    if (_nodeFsEditSession === session) {
+      _nodeFsEditToast('编辑器加载失败，稍后再试');
+      _nodeFsEditExit(false);
+    }
+    return;
+  }
+  if (_nodeFsEditSession !== session) return;
+  try {
+    const muya = new Muya(session.origContainer, { markdown: session.editorText });
+    session.muya = muya;
+    session.container = muya.container;
+    session.ready = true;
+    try { muya.container.setAttribute('data-editing', '1'); } catch (e) {}
+    try { muya.container.removeAttribute('data-editing-loading'); } catch (e) {}
+    // 只认用户输入，不认 Muya 初始 setMarkdown 的 change（那会把刚打开的会话标脏）。
+    // 构造里的 dispatchChange 是 setTimeout 0 注册的，这里的解禁 setTimeout 排在它后面。
+    const onInput = () => { session.dirty = true; };
+    try {
+      muya.container.addEventListener('input', onInput);
+      session.handlers.push([muya.container, 'input', onInput]);
+    } catch (e) { /* 无 DOM 监听：还有 change 订阅兜底 */ }
+    session.dirtyMuted = true;
+    try {
+      if (muya.eventCenter && typeof muya.eventCenter.subscribe === 'function') {
+        muya.eventCenter.subscribe('change', () => {
+          if (!session.dirtyMuted && _nodeFsEditSession === session) session.dirty = true;
+        });
+      }
+    } catch (e) { /* 订阅失败：input 监听仍能标脏 */ }
+    try { setTimeout(() => { session.dirtyMuted = false; }, 0); } catch (e) { session.dirtyMuted = false; }
+    try {
+      const hint = session.overlay && session.overlay.querySelector ? session.overlay.querySelector('.graph-node-fs-edit-hint') : null;
+      if (hint) hint.textContent = '直接改正文；公式、表格、图以占位符留在原处，保存时原样带回';
+    } catch (e) {}
+    try { muya.container.focus(); } catch (e) {}
+  } catch (e) {
+    if (_nodeFsEditSession === session) {
+      _nodeFsEditToast('编辑器启动失败，已退回阅读');
+      _nodeFsEditExit(true);
+    }
+  }
+}
+
 function openNodeFsEdit(nodeId) {
+  if (typeof nodeEditEngineMode === 'function' && nodeEditEngineMode() === 'muya') {
+    _nodeFsEditOpenV2(nodeId);
+    return;
+  }
   if (_nodeFsEditSession) return; // 已在编辑：不叠会话
   const overlay = document.querySelector('.graph-node-fs-overlay');
   const container = overlay && overlay.querySelector ? overlay.querySelector('.graph-node-fs-content') : null;
@@ -740,8 +897,23 @@ function _nodeFsEditExit(reRender) {
     try { hs[i][0].removeEventListener(hs[i][1], hs[i][2]); } catch (e) { /* 沙箱兜底 */ }
   }
   if (session.fmt) { try { session.fmt.destroy(); } catch (e) { /* 沙箱兜底 */ } session.fmt = null; }
+  // v2：先销毁 Muya（摘 MutationObserver/事件/浮层），再把构造时被 replaceWith 掉的
+  // 原容器换回来——后续重渲仍写回 v1 的 .graph-node-fs-content 节点，选择器口径不变
+  if (session.engine === 'v2') {
+    try { if (session.muya && typeof session.muya.destroy === 'function') session.muya.destroy(); } catch (e) { /* 沙箱兜底 */ }
+    try {
+      const live = session.container;
+      const orig = session.origContainer;
+      if (orig && live && live !== orig && live.parentNode) live.parentNode.replaceChild(orig, live);
+      if (orig) session.container = orig;
+    } catch (e) { /* 换不回来就继续用 Muya 容器，至少正文能重渲 */ }
+  }
   const container = session.container;
-  try { container.removeAttribute('contenteditable'); container.removeAttribute('data-editing'); } catch (e) {}
+  try {
+    container.removeAttribute('contenteditable');
+    container.removeAttribute('data-editing');
+    container.removeAttribute('data-editing-loading');
+  } catch (e) {}
   try {
     const hint = session.overlay && session.overlay.querySelector ? session.overlay.querySelector('.graph-node-fs-edit-hint') : null;
     if (hint) hint.remove();
@@ -778,14 +950,37 @@ function saveNodeFsEdit(stay) {
   if (!node) { _nodeFsEditToast('源节点已不在画布上'); _nodeFsEditExit(false); return; }
   const messages = typeof _getChatHistory === 'function' ? _getChatHistory() : [];
   const message = node.messageIndex >= 0 ? messages[node.messageIndex] : null;
-  // 序列化＋按字面修补一条龙：手打 `#`/`-` 等记号自动转义成普通文字（591④ 拍板）；
-  // 三档转义都对不上才拒存，且指明是哪一段
-  const ser = _nodeFsSerializeVerified(session.container);
-  const next = ser.md;
+  let next = '';
+  let bad = null;
+  if (session.engine === 'v2') {
+    if (!session.ready || !session.muya) { _nodeFsEditToast('编辑器还在加载，稍等再保存'); return; }
+    // 没动过就不写：Muya 的 getMarkdown 会补空行/归一列表缩进，空保存会把原文重排一遍
+    if (!session.dirty) {
+      if (stay) { _nodeFsEditToast('没有改动'); return; }
+      _nodeFsEditExit(true);
+      return;
+    }
+    let md = '';
+    try { md = String(session.muya.getMarkdown() || ''); }
+    catch (e) { _nodeFsEditToast('编辑器还没准备好，稍后再试'); return; }
+    if (!md.trim()) { _nodeFsEditToast('正文全空就不保存了——要删节点请在画布上操作'); return; }
+    const restored = nodeFsRestore(md, session.sentinelMap);
+    if (!restored || !restored.ok) {
+      _nodeFsEditToast('这次改动保存不了：公式/表格/图占位对不上，按 Esc 退出后重开再试');
+      return;
+    }
+    next = restored.src;
+  } else {
+    // 序列化＋按字面修补一条龙：手打 `#`/`-` 等记号自动转义成普通文字（591④ 拍板）；
+    // 三档转义都对不上才拒存，且指明是哪一段
+    const ser = _nodeFsSerializeVerified(session.container);
+    next = ser.md;
+    bad = ser.bad;
+  }
   if (!String(next || '').trim()) { _nodeFsEditToast('正文全空就不保存了——要删节点请在画布上操作'); return; }
-  if (ser.bad) {
-    _nodeFsEditToast(_nodeFsEditBadMessage(ser.bad));
-    _nodeFsEditFlashBad(session.container, ser.bad);
+  if (bad) {
+    _nodeFsEditToast(_nodeFsEditBadMessage(bad));
+    _nodeFsEditFlashBad(session.container, bad);
     return;
   }
   const result = (typeof _nodeFsBoldWrite === 'function')
@@ -868,6 +1063,17 @@ function _nodeFsEditConfirmShow() {
 // 与 _nodeFsEditExit 的重渲段同一套取材口径，只是不收会话
 function _nodeFsEditStay(session, node, message, src) {
   _nodeFsEditConfirmHide();
+  // v2：Muya 自己就是编辑面，保存后不重渲（重渲会把编辑器连同光标一起换掉）。
+  // 哨兵 map 的块原文与刚写回的 src 一致，下一次保存继续可用。
+  if (session.engine === 'v2') {
+    session.origSrc = src;
+    session.dirty = false;
+    try {
+      const meta = session.overlay && session.overlay.querySelector ? session.overlay.querySelector('.graph-node-fs-meta') : null;
+      if (meta && typeof _nodeFsReadingMeta === 'function') meta.textContent = _nodeFsReadingMeta(src);
+    } catch (e) {}
+    return;
+  }
   const container = session.container;
   const keep = session.scroller ? session.scroller.scrollTop : 0;
   try {

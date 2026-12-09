@@ -1,0 +1,231 @@
+#!/usr/bin/env node
+// 渲染态编辑 v2（Muya P3，2026-12-09）真机回归：隔离实例 + Playwright 四连——
+// ① 纯散文改动落盘；② 含公式节点保存后重开全屏公式仍在；③ 取消不落盘；
+// ④ v1↔v2 开关切换后各自可用。另加 Ctrl+S 快存留编辑态。
+// 跑法：node scripts/verify_node_fs_muya.mjs      （约 1 分钟，全绿 exit 0）
+// 隔离口径：scripts/lib/test_server.mjs（T415，端口先探后占），不碰 data/、不连 5050。
+import { chromium } from 'playwright';
+import { startIsolatedServer } from './lib/test_server.mjs';
+import { resolveChromiumExecutable } from './lib/chromium.mjs';
+
+const SID = 'sess_nfs_muya';
+const BASE_MD = [
+  '# Muya P3 回归',
+  '',
+  '第一段散文甲乙丙。',
+  '',
+  '<formula>E=mc^2</formula>',
+  '',
+  '| 列A | 列B |',
+  '| --- | --- |',
+  '| 1 | 2 |',
+  '',
+  '```js',
+  'console.log(1)',
+  '```',
+  '',
+  '末尾段落。',
+].join('\n');
+
+let passed = 0;
+let failed = 0;
+const step = async (name, fn) => {
+  try {
+    await fn();
+    passed++;
+    console.log('  ✓ ' + name);
+  } catch (e) {
+    failed++;
+    console.log('  ✗ ' + name + '\n      ' + String(e && e.message || e).split('\n').join('\n      '));
+    if (process.env.NFS_DEBUG) {
+      try { console.log('      html: ' + (await page.evaluate(() => (document.querySelector('.graph-node-fs-content') || {}).innerHTML || '')).slice(0, 900)); } catch (e2) { /* 没有全屏层 */ }
+    }
+  }
+};
+const must = (cond, msg, extra) => {
+  if (cond) return;
+  throw new Error(msg + (extra !== undefined ? '\n      ' + (typeof extra === 'string' ? extra : JSON.stringify(extra)) : ''));
+};
+
+const srv = await startIsolatedServer({ port: 5096, label: 'phymathia-nfs-muya' });
+process.on('exit', () => srv.stop());
+const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+await ctx.addInitScript(({ sid, content }) => {
+  try {
+    if (sessionStorage.getItem('__nfs_muya_seeded')) return;
+    sessionStorage.setItem('__nfs_muya_seeded', '1');
+    const now = Date.now();
+    localStorage.setItem('phymathia_sessions', JSON.stringify({ [sid]: { id: sid, sessionId: sid, title: 'Muya P3 回归', createdAt: now, updatedAt: now } }));
+    localStorage.setItem('phymathia_current_session', sid);
+    localStorage.setItem('phymathia_graph_' + sid, JSON.stringify({
+      customNodes: [{ id: 'n1', kind: 'module', label: 'P3 节点', timestamp: now, content }],
+      connections: [], positions: { n1: { x: 200, y: 200 } },
+    }));
+    localStorage.setItem('phymathia_msgs_' + sid, JSON.stringify([]));
+    localStorage.setItem('phymathia_onboarding_done', '1');
+    localStorage.setItem('phymathia_node_edit_engine', 'muya');
+  } catch (e) { /* ignore */ }
+}, { sid: SID, content: BASE_MD });
+const page = await ctx.newPage();
+const pageErrors = [];
+page.on('pageerror', (e) => pageErrors.push(String(e && e.message || e)));
+await page.goto(srv.base, { waitUntil: 'domcontentloaded' });
+await page.waitForFunction((sid) => typeof window.openNodeFullscreen === 'function' && typeof _graphState === 'function'
+  && window.getCurrentSessionId() === sid, SID, { timeout: 30000 });
+await page.waitForFunction(() => typeof _findGraphNode === 'function' && !!_findGraphNode('n1'), null, { timeout: 30000 });
+await page.waitForTimeout(600);
+
+const content = () => page.evaluate(() => String(_findGraphNode('n1').content || ''));
+const engine = () => page.evaluate(() => (typeof nodeEditEngineMode === 'function' ? nodeEditEngineMode() : 'missing'));
+const toastTextOf = () => page.evaluate(() => {
+  const t = document.getElementById('phymathia_toast');
+  if (!t) return '';
+  const span = t.querySelector('.toast-msg-text');
+  return String((span || t).textContent || '');
+});
+const openFullscreen = async () => {
+  await page.evaluate(() => { closeNodeFullscreen(); openNodeFullscreen('n1'); });
+  await page.waitForSelector('.graph-node-fs-content', { timeout: 15000 });
+};
+const openMuya = async () => {
+  await openFullscreen();
+  await page.evaluate(() => { openNodeFsEdit('n1'); });
+  await page.waitForSelector('.graph-node-fs-content[contenteditable="true"]', { timeout: 15000 });
+  await page.waitForFunction(() => !!window.Muya && !!(_nodeFsEditSession && _nodeFsEditSession.ready), null, { timeout: 15000 });
+  await page.waitForTimeout(200);
+};
+const clickParaAndType = async (text) => {
+  const p = page.locator('.graph-node-fs-content .ag-paragraph').filter({ hasText: '第一段散文甲乙丙。' }).first();
+  await p.click();
+  await page.keyboard.press('End');
+  await page.keyboard.type(text);
+  await page.waitForTimeout(250);
+};
+const saveAndWaitExit = async () => {
+  await page.click('.graph-node-fs-head-actions button:has-text("保存")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+  await page.waitForTimeout(200);
+};
+
+// ============================================================
+// ① 纯散文改动落盘（公式/表格原样带回）
+// ============================================================
+console.log('① v2 纯散文改动落盘');
+await openMuya();
+await step('开关与编辑器壳：v2 已接管，Muya 加载成功，v1 工具条不挂', async () => {
+  const st = await page.evaluate(() => ({
+    engine: (typeof _nodeFsEditSession !== 'undefined' && _nodeFsEditSession) ? _nodeFsEditSession.engine : null,
+    ready: (typeof _nodeFsEditSession !== 'undefined' && _nodeFsEditSession) ? !!_nodeFsEditSession.ready : false,
+    muya: typeof window.Muya,
+    ag: document.querySelectorAll('.graph-node-fs-content .ag-paragraph').length,
+    fmt: document.querySelectorAll('.nfs-fmt').length,
+  }));
+  must((await engine()) === 'muya', '开关读侧应为 muya', await engine());
+  must(st.engine === 'v2' && st.ready, '会话应走 v2 且 ready', st);
+  must(st.muya === 'function', 'window.Muya 应可用', st.muya);
+  must(st.ag > 0, 'Muya 应渲染出段落块', st.ag);
+  must(st.fmt === 0, 'v2 不应挂 v1 格式工具条', st.fmt);
+});
+await step('真打字→保存：散文落盘，公式/表格/代码块逐字节保留', async () => {
+  await clickParaAndType('补充。');
+  must(await page.evaluate(() => !!(_nodeFsEditSession && _nodeFsEditSession.dirty)), '打字后应标脏');
+  await saveAndWaitExit();
+  const saved = await content();
+  must(saved.includes('第一段散文甲乙丙。补充。'), '新文字应写回节点', saved);
+  must(saved.includes('<formula>E=mc^2</formula>'), '公式应逐字节还原', saved);
+  must(saved.includes('| 列A | 列B |\n| --- | --- |\n| 1 | 2 |'), '表格应逐字节还原', saved);
+  must(saved.includes('```js\nconsole.log(1)\n```'), '代码块应保留', saved);
+  const st = await page.evaluate(() => ({ ce: document.querySelector('.graph-node-fs-content').getAttribute('contenteditable'), loading: document.querySelector('.graph-node-fs-content').getAttribute('data-editing-loading') }));
+  must(st.ce == null && st.loading == null, '退出后应摘掉编辑标记', st);
+});
+await step('重开全屏：公式仍渲染（不是哨兵/纯文本）', async () => {
+  await openFullscreen();
+  const k = await page.evaluate(() => document.querySelectorAll('.graph-node-fs-content .katex').length);
+  must(k >= 1, '重开全屏应渲染出 KaTeX', k);
+  const raw = await page.evaluate(() => document.querySelector('.graph-node-fs-content').innerHTML);
+  must(!raw.includes('PHY0') && !raw.includes('<formula>'), '重开后不应残留哨兵或裸 formula 标签', raw.slice(0, 300));
+});
+
+// ============================================================
+// ② 取消不落盘
+// ============================================================
+console.log('② v2 取消不落盘');
+await step('取消：打字后点取消，节点正文与进入前逐字节一致', async () => {
+  const before = await content();
+  await openMuya();
+  await clickParaAndType('不要我');
+  must(await page.evaluate(() => !!(_nodeFsEditSession && _nodeFsEditSession.dirty)), '打字后应标脏');
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+  must((await content()) === before, '取消后正文应原样不动');
+});
+
+// ============================================================
+// ③ Ctrl+S 快存留编辑态 + Esc 三选条
+// ============================================================
+console.log('③ v2 Ctrl+S 快存');
+await step('Ctrl+S：写回节点但留在编辑态，提示「仍在编辑」', async () => {
+  await openMuya();
+  await clickParaAndType('快存甲');
+  await page.keyboard.press('Control+s');
+  await page.waitForTimeout(600);
+  const st = await page.evaluate(() => ({
+    editing: !!document.querySelector('.graph-node-fs-content[contenteditable="true"]'),
+    saved: String(_findGraphNode('n1').content || ''),
+  }));
+  must(st.editing, '快存后应留在编辑态');
+  must(st.saved.includes('第一段散文甲乙丙。补充。快存甲'), '快存应写回节点', st.saved);
+  must((await toastTextOf()).includes('仍在编辑'), '提示应说清还在编辑：' + await toastTextOf());
+});
+await step('Esc 有改动弹三选条：放弃修改→退出且正文回快存前', async () => {
+  const before = await content();
+  await clickParaAndType('乙');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.graph-node-fs-edit-confirm', { timeout: 3000 });
+  await page.click('.graph-node-fs-edit-confirm [data-c="discard"]');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+  must((await content()) === before, '放弃修改应回到快存后的正文');
+});
+
+// ============================================================
+// ④ v1↔v2 开关切换
+// ============================================================
+console.log('④ v1↔v2 开关');
+await step('切到 v1：工具条挂上、Muya 不接管，保存仍可用', async () => {
+  await page.evaluate(() => { _nodeFsEditEngineSet('v1'); });
+  must((await engine()) === 'v1', '开关应读回 v1');
+  await openFullscreen();
+  await page.evaluate(() => { openNodeFsEdit('n1'); });
+  await page.waitForSelector('.graph-node-fs-content[contenteditable="true"]', { timeout: 8000 });
+  await page.waitForSelector('.nfs-fmt [data-fmt]', { timeout: 8000 });
+  const st = await page.evaluate(() => ({
+    engine: (typeof _nodeFsEditSession !== 'undefined' && _nodeFsEditSession) ? _nodeFsEditSession.engine : null,
+    fmt: document.querySelectorAll('.nfs-fmt [data-fmt]').length,
+  }));
+  must(st.engine !== 'v2', 'v1 会话不应走 v2', st);
+  must(st.fmt > 0, 'v1 应挂格式工具条', st.fmt);
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+});
+await step('切回 v2：下一次开编辑重新走 Muya（v1 代码不删）', async () => {
+  await page.evaluate(() => { _nodeFsEditEngineSet('muya'); });
+  must((await engine()) === 'muya', '开关应读回 muya');
+  await openMuya();
+  const st = await page.evaluate(() => ({
+    engine: (typeof _nodeFsEditSession !== 'undefined' && _nodeFsEditSession) ? _nodeFsEditSession.engine : null,
+    ag: document.querySelectorAll('.graph-node-fs-content .ag-paragraph').length,
+  }));
+  must(st.engine === 'v2' && st.ag > 0, '切回后应重新走 v2', st);
+  await page.click('.graph-node-fs-head-actions button:has-text("取消")');
+  await page.waitForFunction(() => !document.querySelector('.graph-node-fs-content[contenteditable="true"]'), null, { timeout: 8000 });
+});
+
+await step('全程无页面脚本报错', async () => {
+  must(pageErrors.length === 0, '页面脚本报错：' + pageErrors.join(' | '));
+});
+
+console.log('\n渲染态编辑 Muya P3 回归：' + passed + ' ✓ / ' + failed + ' ✗');
+await browser.close();
+srv.stop();
+if (failed) process.exit(1);
