@@ -19,25 +19,65 @@ function toastMsg(msg, ms) {
   else showToast(msg, ms);
 }
 
-// ---------- 全局 JS 异常兜底（T378，2026-10-23）----------
+// ---------- 全局 JS 异常兜底（T378，2026-10-23；582，2026-12-10）----------
 // 用户是编程外行：未捕获异常在用户侧只表现为「点了没反应」，而且收不到任何
-// 堆栈。这里统一接住：①toast 告知（文案含「异常」二字，吃 T300 报错 toast 的
-// 复制钮与悬停暂停口径）；②POST /api/log 把位置与堆栈落进服务端日志
+// 堆栈。这里统一接住：①始终写本页控制台（带完整堆栈）；②存进内存环形缓冲
+// window.__PM_CLIENT_ERRORS__（最近 20 条，页面关闭即失），事后开控制台仍能取；
+// ③能上报时才 POST /api/log 把位置与堆栈落进服务端日志
 // （logs/server-<端口>.log，随轮转，不落任何持久存储；坐标可用
 // scripts/decode_client_error.mjs 解回源文件行号）。
+//
+// 582（2026-12-10）：单文件网页双击打开是 file://，没有服务端，上报必然失败；
+// 旧文案却无条件说「详情已记录」——提示撒谎、事后也无从查堆栈。现在按能否
+// 上报说真话：file:// 直接「详情见控制台」；http(s) 等 fetch 结果，res.ok 才算
+// 已记录，网络失败/404/超时也回落「详情见控制台」。控制台与环形缓冲始终先写，
+// 所以任何分支都有现场。
+//
 // 限流：同（消息+位置）30 秒只报一次、单页生命周期最多 10 条——rAF 里的一处
-// 错不该每帧刷屏。上报自身全程 try/catch＋fetch 失败静默：file:// 直开、离线、
-// 无服务端的外发查看器页都不许因为兜底再抛新错。
+// 错不该每帧刷屏。上报自身全程 try/catch：兜底绝不许再抛新错。
 const _ERR_GUARD_DEDUPE_MS = 30000;
 const _ERR_GUARD_MAX_REPORTS = 10;
+const _ERR_RING_MAX = 20;
+const _ERR_REPORT_TIMEOUT_MS = 1500;
 const _errGuardSeen = Object.create(null);
+const _errRing = [];
 let _errGuardReports = 0;
+try {
+  if (typeof window !== 'undefined') window.__PM_CLIENT_ERRORS__ = _errRing;
+} catch (e) { /* 兜底自身绝不抛 */ }
 function _clientAssetVersion() {
   try {
     const el = document.querySelector('script[src*=".js?v="]');
     const m = el && el.src.match(/[?&]v=([0-9A-Za-z]+)/);
     return m ? m[1] : '';
   } catch (e) { return ''; }
+}
+function _recordClientError(payload) {
+  try {
+    _errRing.push({
+      time: new Date().toISOString(),
+      kind: payload.kind,
+      msg: payload.msg,
+      src: payload.src,
+      line: payload.line,
+      col: payload.col,
+      stack: payload.stack,
+      v: payload.v,
+      href: payload.href,
+    });
+    if (_errRing.length > _ERR_RING_MAX) _errRing.shift();
+    if (typeof console !== 'undefined' && typeof console.error === 'function') {
+      const where = payload.src ? (payload.src + ':' + payload.line + ':' + payload.col) : '(未知位置)';
+      console.error('[PhyMathia] ' + payload.kind + ' @ ' + where + '\n' + payload.msg
+        + (payload.stack ? '\n' + payload.stack : ''));
+    }
+  } catch (e) { /* 兜底自身绝不抛 */ }
+}
+function _toastClientError(payload, reported) {
+  try {
+    const brief = String(payload.msg || '').split('\n')[0].slice(0, 80);
+    toastMsg('页面脚本异常：' + brief + (reported ? '（详情已记录）' : '（详情见控制台）'), TOAST_MS_LONG);
+  } catch (e) { /* 兜底自身绝不抛 */ }
 }
 function _reportClientError(kind, msg, src, line, col, stack) {
   try {
@@ -58,16 +98,39 @@ function _reportClientError(kind, msg, src, line, col, stack) {
       href: String((typeof location !== 'undefined' && location.href) || '').slice(0, 200),
       ua: String((typeof navigator !== 'undefined' && navigator.userAgent) || '').slice(0, 200),
     };
-    if (typeof fetch === 'function') {
+    _recordClientError(payload);
+    // file:///blob: 等没有可上报服务端的场景直接说真话；fetch 失败或非 2xx
+    // 也在回调里回落「详情见控制台」。超时兜底防网络黑洞让 toast 永远不出现。
+    let canReport = false;
+    try {
+      canReport = typeof fetch === 'function' && typeof location !== 'undefined'
+        && /^https?:$/.test(String(location.protocol || ''));
+    } catch (e) { canReport = false; }
+    if (!canReport) {
+      _toastClientError(payload, false);
+      return;
+    }
+    let settled = false;
+    let timer = null;
+    const done = function (reported) {
+      if (settled) return;
+      settled = true;
+      if (timer != null && typeof clearTimeout === 'function') clearTimeout(timer);
+      _toastClientError(payload, reported);
+    };
+    if (typeof setTimeout === 'function') {
+      timer = setTimeout(function () { done(false); }, _ERR_REPORT_TIMEOUT_MS);
+    }
+    try {
       fetch('/api/log', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         keepalive: true,
-      }).catch(function () {});
-    }
-    const brief = payload.msg.split('\n')[0].slice(0, 80);
-    toastMsg('页面脚本异常：' + brief + '（详情已记录）', TOAST_MS_LONG);
+      }).then(function (res) {
+        done(!!(res && res.ok));
+      }, function () { done(false); });
+    } catch (e) { done(false); }
   } catch (e) { /* 兜底自身绝不抛 */ }
 }
 (function _installGlobalErrorGuard() {

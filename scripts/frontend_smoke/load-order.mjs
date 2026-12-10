@@ -76,6 +76,58 @@ export function run() {
     return true;
   });
 
+  // 582（2026-12-10）：外发单文件网页双击是 file://，没有 /api/log。旧兜底
+  // 无条件说「详情已记录」——既没上报也没留堆栈。这里直接调 utils.js 的兜底：
+  // file:// 必须同步改口「详情见控制台」，上报同步抛错也要回落同一句；两条都
+  // 得先落控制台与环形缓冲。纯同步（fetch 桩用同步抛错模拟离线），不碰共享键。
+  check('582 外发页错误兜底：上报不可用时不谎报「详情已记录」，堆栈进控制台与环形缓冲', () => {
+    const prevProtocol = sandbox.location.protocol;
+    const prevFetch = sandbox.fetch;
+    const prevToast = sandbox.showToast;
+    const prevConsoleError = console.error;
+    const seen = [];
+    let fetchCalls = 0;
+    try {
+      sandbox.showToast = (msg) => seen.push(String(msg));
+      console.error = (msg) => seen.push(String(msg));
+
+      // ① file://：压根不该尝试上报
+      sandbox.location.protocol = 'file:';
+      sandbox.fetch = () => { fetchCalls++; return Promise.reject(new Error('file:// 不该 fetch')); };
+      sandbox._reportClientError('error', 'smoke582-file', 'app.js', 1, 2, 'Error: smoke582-file\n    at <anonymous>:1:1');
+      if (fetchCalls !== 0) throw new Error('file:// 下仍尝试了 fetch(/api/log)');
+
+      // ② http(s) 但上报同步失败（离线/静态服务器拒收）：同样回落「详情见控制台」
+      sandbox.location.protocol = 'http:';
+      sandbox.fetch = () => { fetchCalls++; throw new Error('offline'); };
+      sandbox._reportClientError('error', 'smoke582-offline', 'app.js', 3, 4, 'Error: smoke582-offline\n    at <anonymous>:2:2');
+
+      const toasts = seen.filter((x) => x.startsWith('页面脚本异常'));
+      if (toasts.length !== 2) throw new Error('应弹两条错误 toast，实得 ' + toasts.length);
+      for (const t of toasts) {
+        if (t.includes('详情已记录')) throw new Error('上报不可用时仍谎报「详情已记录」：' + t);
+        if (!t.includes('详情见控制台')) throw new Error('上报不可用时应提示「详情见控制台」：' + t);
+      }
+      const ring = sandbox.window.__PM_CLIENT_ERRORS__;
+      if (!Array.isArray(ring)) throw new Error('window.__PM_CLIENT_ERRORS__ 不是数组');
+      for (const msg of ['smoke582-file', 'smoke582-offline']) {
+        const hit = ring.find((e) => e && e.msg === msg);
+        if (!hit) throw new Error('环形缓冲缺 ' + msg);
+        if (!String(hit.stack).includes('at <anonymous>')) throw new Error('环形缓冲缺完整堆栈：' + msg);
+      }
+      const consoleText = seen.filter((x) => x.startsWith('[PhyMathia]')).join('\n');
+      if (!consoleText.includes('smoke582-file') || !consoleText.includes('smoke582-offline')) {
+        throw new Error('控制台没有拿到完整错误详情');
+      }
+    } finally {
+      sandbox.location.protocol = prevProtocol;
+      sandbox.fetch = prevFetch;
+      sandbox.showToast = prevToast;
+      console.error = prevConsoleError;
+    }
+    return true;
+  });
+
   // 516 侧栏动作总线（2026-11-21）：重命名/图标定位必须走 event.target 向上
   // closest，不能用 event.currentTarget——容器委托后 currentTarget 指向 #sessionList
   // 容器，closest('.session-item') 必空，实测点重命名毫无反应、图标面板定位到整列表。

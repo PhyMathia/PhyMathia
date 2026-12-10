@@ -424,6 +424,56 @@ async function run() {
       if (polluted) throw new Error('真实 localStorage 被写入 ' + polluted + ' 键');
     });
 
+    // 582（2026-12-10）：外发页在 file:// 下没有 /api/log，旧提示却无条件说
+    // 「详情已记录」。人为抛一个未捕获异常，验证提示改说「详情见控制台」，
+    // 且控制台与内存环形缓冲都留下完整堆栈。
+    await step('582 外发页报错：file:// 下不谎报已记录，控制台/环形缓冲留完整堆栈', async () => {
+      await view.evaluate(() => {
+        window.__smoke582Logs = [];
+        const orig = console.error;
+        console.error = function () {
+          window.__smoke582Logs.push(Array.prototype.join.call(arguments, ' '));
+          return orig.apply(console, arguments);
+        };
+        setTimeout(function () { throw new Error('smoke582-file-error'); }, 0);
+      });
+      try {
+        await view.waitForFunction(() => {
+          const ring = window.__PM_CLIENT_ERRORS__ || [];
+          return ring.some((e) => e && String(e.msg || '').includes('smoke582-file-error'));
+        }, null, { timeout: 10000 });
+      } catch (e) {
+        const diag = await view.evaluate(() => ({
+          protocol: location.protocol,
+          ring: (window.__PM_CLIENT_ERRORS__ || []).map((x) => x && x.msg),
+          toast: (document.getElementById('utopiaToast') || {}).textContent,
+          reportType: typeof window._reportClientError,
+          logs: window.__smoke582Logs || [],
+        }));
+        console.log('582 诊断：' + JSON.stringify(diag));
+        throw e;
+      }
+      const got = await view.evaluate(() => {
+        const ring = (window.__PM_CLIENT_ERRORS__ || []).filter((e) => e && String(e.msg || '').includes('smoke582-file-error'));
+        const toast = document.getElementById('utopiaToast');
+        return {
+          protocol: location.protocol,
+          toast: toast ? String(toast.textContent || '') : '',
+          ring: ring,
+          logs: window.__smoke582Logs || [],
+        };
+      });
+      if (got.protocol !== 'file:') throw new Error('这段不是 file://：' + got.protocol);
+      if (got.toast.includes('详情已记录')) throw new Error('仍在谎报「详情已记录」：' + got.toast);
+      if (!got.toast.includes('详情见控制台')) throw new Error('没提示「详情见控制台」：' + got.toast);
+      if (!got.ring.length || !String(got.ring[0].stack).includes('smoke582-file-error')) {
+        throw new Error('环形缓冲没有完整堆栈：' + JSON.stringify(got.ring[0] || null));
+      }
+      if (!got.logs.some((l) => l.includes('[PhyMathia]') && l.includes('smoke582-file-error') && l.includes('at '))) {
+        throw new Error('控制台没有完整堆栈：' + JSON.stringify(got.logs));
+      }
+    });
+
     // 576（2026-11-25）：外发页触屏手势。手机上真正的入口是捏合与单指拖卡片——
     // 前者原先被当成「第二根手指重开拖拽」完全不缩放，后者落在标签放行区直接 no-op。
     await step('file:// 打开：手机触屏捏合缩放 / 单指拖卡片平移', async () => {
