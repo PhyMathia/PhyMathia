@@ -289,6 +289,9 @@ function _continentBindViewport(viewport) {
   // T304 分速：rAF 里只做合成缩放（fast），档位/词流/标签由 settle 收口
   let _contWheelRaf = 0, _contWheelFactor = 1, _contWheelX = 0, _contWheelY = 0;
   viewport.addEventListener('wheel', e => {
+    // 482：图例是视口里的可滚动控件，不是地图——图例上的滚轮交给它自己滚列表，
+    // 既不 preventDefault 也不缩放（同时靠 CSS overscroll-behavior 断掉滚动链）。
+    if (e.target && e.target.closest && e.target.closest('.continent-legend')) return;
     e.preventDefault();
     _contWheelFactor *= e.deltaY < 0 ? 1.12 : 0.9;
     _contWheelX = e.clientX;

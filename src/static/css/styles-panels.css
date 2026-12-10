@@ -4829,6 +4829,12 @@
   bottom: 14px;
   z-index: 24;
   max-width: 300px;
+  /* 482：海域多时图例不许顶出视口——上下各留 14px，超出在框内滚动。
+     overscroll-behavior 挡住滚到尽头后的滚动链，免得带动整页/画布。 */
+  max-height: calc(100% - 28px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: var(--r-lg);
   padding: 8px 10px;
   font-size: var(--fs-xs);

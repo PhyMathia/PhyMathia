@@ -2489,6 +2489,27 @@ check('graph-continent: T304 缩放分速（快速路径只写 transform，档�
   return true;
 });
 
+check('graph-continent: 482 图例限高内滚＋图例上的滚轮不被地图吃掉', () => {
+  const css = fs.readFileSync('src/static/css/styles-panels.css', 'utf8');
+  const rule = css.match(/\.continent-legend\s*\{[^}]*\}/);
+  if (!rule) throw new Error('图例主规则缺失');
+  if (!/max-height:\s*calc\(100% - 28px\)/.test(rule[0])) {
+    throw new Error('图例缺视口内最大高度（海域一多会顶出屏幕）');
+  }
+  if (!/overflow-y:\s*auto/.test(rule[0])) throw new Error('图例缺内部滚动');
+  if (!/overscroll-behavior:\s*contain/.test(rule[0])) throw new Error('图例滚动链未断开');
+  const src = fs.readFileSync('src/static/js/graph-continent-view.js', 'utf8');
+  const at = src.indexOf("viewport.addEventListener('wheel'");
+  if (at < 0) throw new Error('大陆滚轮监听缺失');
+  const body = src.slice(at, src.indexOf('}, { passive: false })', at));
+  const guard = body.indexOf("closest('.continent-legend')");
+  const prevent = body.indexOf('e.preventDefault()');
+  if (guard < 0 || prevent < 0 || guard > prevent) {
+    throw new Error('图例上的滚轮必须先放行再谈缩放（否则列表滚不动、地图反被缩放）');
+  }
+  return true;
+});
+
 check('graph-continent: L1 岛级弃权前端面（未归类徽标＋候选 tooltip＋图例未归类列＋指派入口）', () => {
   const src = readContinentSrc();
   // 灰岛渲染分支：neutral 岛（无归属/弃权）不再空白——岛牌给「未归类」徽标，
