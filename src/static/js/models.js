@@ -1999,6 +1999,11 @@ async function proxyChat(prompt, level, sessionId, stream = true, signal, branch
   return proxyChatWithModel(agentModel, {
     prompt,
     level,
+    // 讲解方式两轴（T613）：服务端 build_pedagogy_suffix 只认 payload 里的
+    // style/custom_style，缺了就按默认档补。2026-12-09 用户实测：设置页已选中
+    // 风格、主聊天回答却毫无变化，根因正是这条链路只传了 level。
+    style: getCurrentStyleValue(),
+    custom_style: getCurrentCustomStyleValue(),
     session_id: sessionId,
     stream,
     thinking: getSlotThinkingForRole(isSocraticOrLearn ? 'branch' : 'agent'),

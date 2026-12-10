@@ -100,4 +100,40 @@ check('讲解方式：查看器固定默认档（只读产物不读 localStorage
   }
   return true;
 });
+
+check('讲解方式：顶栏风格芯片的选中态走 .style-chip 选择器', () => {
+  const ui = fs.readFileSync('src/static/js/ui.js', 'utf8');
+  const start = ui.indexOf('function updateStyleUI()');
+  const end = ui.indexOf('function setLevel(', start);
+  if (start < 0 || end < 0) throw new Error('ui.js 找不到 updateStyleUI/setLevel');
+  const fn = ui.slice(start, end);
+  // 风格钮是 .style-chip（门槛三档才是 .level-option）：选择器写错时芯片
+  // 永远停在 index.html 硬编码的「默认」高亮，设置页却按 localStorage 显示已切换。
+  if (!fn.includes('.style-chip[data-style]')) {
+    throw new Error('updateStyleUI 未选 .style-chip[data-style]：顶栏风格高亮不跟随选择');
+  }
+  return true;
+});
+
+check('讲解方式：prompt 格式发送点都带 style + custom_style', () => {
+  // 服务端 build_pedagogy_suffix 只认 payload 的 level/style/custom_style，
+  // 少传任何一段都会静默回落默认档（2026-12-09 实测：风格切了但回答不变）。
+  const models = fs.readFileSync('src/static/js/models.js', 'utf8');
+  const start = models.indexOf('async function proxyChat(');
+  const end = models.indexOf('\nloadUserModels();', start);
+  if (start < 0 || end < 0) throw new Error('models.js 找不到 proxyChat');
+  const proxy = models.slice(start, end);
+  for (const field of ['style:', 'custom_style:']) {
+    if (!proxy.includes(field)) throw new Error('proxyChat 未带 ' + field + '——风格/自定义偏好到不了服务端');
+  }
+  // 模块生成（graph-workflow-generate）与配方工坊试跑（graph-workshop）
+  // 是 proxyChatWithModel 的 prompt 直发点，不经过 proxyChat，各查一次。
+  for (const f of ['src/static/js/graph-workflow-generate.js', 'src/static/js/graph-workshop.js']) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const field of ['style:', 'custom_style:']) {
+      if (!src.includes(field)) throw new Error(f + ' 的 prompt 直发缺 ' + field);
+    }
+  }
+  return true;
+});
 }

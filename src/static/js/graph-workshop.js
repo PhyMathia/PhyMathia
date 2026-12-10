@@ -1708,6 +1708,10 @@ async function _rwRunTrialOnce(internal) {
     const resp = await proxyChatWithModel(model, {
       prompt: state.lastPrompt,
       level: _rwLevel(),
+      // 讲解方式两轴（T613）：配方工坊试跑也走 prompt 格式，只带 level 会让
+      // 试跑回答忽略用户选定的风格与自定义偏好。
+      style: (typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : ''),
+      custom_style: (typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : ''),
       session_id: _rwSessionId(),
       stream: true,
       session_bucket: 'phymathia-workshop',

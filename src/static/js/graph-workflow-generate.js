@@ -348,6 +348,15 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       const payload = {
         prompt,
         level: _bg && _bg.snapshot ? _bg.snapshot.level : (typeof currentLevel !== 'undefined' ? currentLevel : 'university'),
+        // 讲解方式两轴（T613）：prompt 格式直发时服务端只认 payload 字段，缺了
+        // 就按默认风格补。风格/自定义偏好同样吃开跑快照（后台 viz 任务不因
+        // 中途中途换档而改口径）。
+        style: _bg && _bg.snapshot && typeof _bg.snapshot.style === 'string'
+          ? _bg.snapshot.style
+          : (typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : ''),
+        custom_style: _bg && _bg.snapshot && typeof _bg.snapshot.custom_style === 'string'
+          ? _bg.snapshot.custom_style
+          : (typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : ''),
         session_id: _bg && _bg.snapshot ? _bg.snapshot.sid : _workflowSessionId(),
         stream: true,
         thinking: (_bg && _bg.snapshot && _bg.snapshot.slotThinking !== undefined)

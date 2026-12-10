@@ -20,7 +20,10 @@ function updateLevelUI() {
 }
 
 function updateStyleUI() {
-  document.querySelectorAll('.level-option[data-style]').forEach(el => {
+  // 芯片载体是 .style-chip（.level-option 是门槛三档），选择器写错会让顶栏
+  // 风格永远停在 HTML 里硬编码的「默认」高亮——2026-12-09 用户实测：设置页
+  // 显示已切换，顶栏看着没变。
+  document.querySelectorAll('.style-chip[data-style], .level-option[data-style]').forEach(el => {
     el.classList.toggle('active', el.dataset.style === currentStyle);
   });
   const input = document.getElementById('customStyleInput');
