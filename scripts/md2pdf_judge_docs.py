@@ -5,7 +5,7 @@
 用法：
     python3 scripts/md2pdf_judge_docs.py [--outdir DIR] [md 文件 ...]
 
-不带参数时转换 docs/参赛材料/评委文档/*.md。
+不带参数时转换 docs/archive/竞赛材料-2026/参赛材料/评委文档/*.md。
 图片一律内联为 data URI（含 repo 根的 baseline/shots/*.jpg），
 远端徽章（img.shields.io）降级为文字，保证离线可渲染。
 """
@@ -26,7 +26,7 @@ from pathlib import Path
 import markdown
 
 REPO = Path(__file__).resolve().parents[1]
-DEFAULT_DIR = REPO / "docs" / "参赛材料" / "评委文档"
+DEFAULT_DIR = REPO / "docs" / "archive" / "竞赛材料-2026" / "参赛材料" / "评委文档"
 
 # ---------------------------------------------------------------- 打印样式
 CSS = r"""
