@@ -203,10 +203,11 @@ function _releaseGraphTextFocus(target) {
   if (typeof active.blur === 'function') active.blur();
 }
 
-// 滚轮每格缩放系数（2026-11-28 用户要求：灵敏度＝原来的 150%）：原步长 ±8% 按 1.5× 放大成
-// ±12%，即放大 1.12、缩小 0.88。只作用于滚轮；缩放按钮/双击/适应视口仍走各自既有系数。
-const GRAPH_WHEEL_ZOOM_IN_FACTOR = 1.12;
-const GRAPH_WHEEL_ZOOM_OUT_FACTOR = 0.88;
+// 滚轮每格缩放系数（2026-11-28 用户要求：灵敏度＝原来的 200%；同日先调 150% 后再拍板）：
+// 原步长 ±8% 按 2× 放大成 ±16%，即放大 1.16、缩小 0.84。只作用于滚轮；缩放按钮/双击/
+// 适应视口仍走各自既有系数。
+const GRAPH_WHEEL_ZOOM_IN_FACTOR = 1.16;
+const GRAPH_WHEEL_ZOOM_OUT_FACTOR = 0.84;
 
 function _initGraphCanvasEvents() {
   if (!graphCanvas) return;
