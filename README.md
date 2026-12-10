@@ -180,7 +180,7 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 | `src/server/` | 后端模块（知识提取、知识大陆、用户画像、模型路由等） |
 | `harness/` | Φ 助手后端（改图评审、撤销、澄清、流式），挂载在 `/api/harness` |
 | `src/static/js/` | 前端源码模块；`app.js` / `viewer.js` 是打包产物 |
-| `src/static/vendor/` | KaTeX、Marked、Mermaid、DOMPurify 本地副本（零 CDN） |
+| `src/static/vendor/` | KaTeX、Marked、Mermaid、DOMPurify、three.js、Muya 本地副本（零 CDN） |
 | `data/` | 运行时 JSON 数据，服务首次启动自动创建 |
 | `scripts/` | 前端构建与测试脚本 |
 | `tests/` | 后端单测 |
@@ -191,6 +191,10 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 - **前端**：原生 JavaScript，esbuild 打包为单文件 `app.js`；可视化画布为 Canvas 渲染，交互页跑在沙箱 iframe 里
 - **上下文按图构建**：当前分支只继承所在路径——上游给摘要、当前给全文、兄弟分支不串线；长会话后台异步摘要滚动记忆
 - **AI 接入**：可在应用内的模型设置中配置自己的模型槽位；可选择内置本地向量模型做语义检索，离线自动降级为字面匹配
+
+### 第三方组件与许可
+
+前端库全部随仓库本地分发（零 CDN）：KaTeX、Marked、Mermaid、DOMPurify、three.js，以及节点编辑器使用的 MarkText 引擎 Muya（MIT，按 commit 固定，上游 `lib/` 未改）。完整清单、版本、版权归属与许可原文见 [`src/static/vendor/THIRD-PARTY-NOTICES.md`](src/static/vendor/THIRD-PARTY-NOTICES.md)。
 
 ## 开发者须知
 

@@ -53,7 +53,7 @@ node scripts/verify_muya_bundle.mjs  # 或 npm run verify:muya（真 Chromium �
    `package.json` 的 `devDependencies` 与 `deps-licenses/`。
 4. `node scripts/build_muya.mjs`，记体积；跑 `node scripts/spike_muya_roundtrip.mjs` 确认
    round-trip 闸门仍过（探针用的是 `vendor/muya` 临时目录，先把新 lib 放过去）。
-5. 真机四连回归（计划 §4-P3 验收），再更新 `src/static/vendor/THIRD-PARTY-NOTICES.md` 的
+5. 真机四连回归（`docs/archive/节点编辑接入Muya-总体计划-2026-12-08.md` §4-P3 验收），再更新 `src/static/vendor/THIRD-PARTY-NOTICES.md` 的
    commit 与升级记录。
 
 ## 商标

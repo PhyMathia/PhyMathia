@@ -2,7 +2,7 @@
 //
 // 目的只有一个：在**不碰主链路**的前提下，回答「把私有块换成哨兵之后，Muya 的
 // markdown round-trip 会不会改坏我们的正文」。结果是 P0 闸门的唯一输入，闸门口径见
-// docs/节点编辑接入Muya-总体计划-2026-12-08.md §4-P0。
+// docs/archive/节点编辑接入Muya-总体计划-2026-12-08.md §4-P0。
 //
 // 链路（与将来 P2/P3 的正式实现同形，但这里是 spike 版，注释里标了哪些会在 P2 搬走）：
 //   真实节点 markdown → 哨兵化 → new Muya(container,{markdown}) → getMarkdown()
