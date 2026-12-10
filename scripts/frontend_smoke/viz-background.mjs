@@ -149,10 +149,13 @@ export async function run() {
     }
     if (ctx._vizBgIsVizNode({ kind: 'module', moduleKey: 'physics' })) throw new Error('非 viz 节点误认');
 
-    if (!ctx.vizBgEnabled()) throw new Error('开关缺省应为开');
+    // 2026-11-27 用户拍板回退：缺省关（viz 走前台同步，与普通节点一致）；
+    // 仅显式写 '1' 才开后台通道。
+    if (ctx.vizBgEnabled()) throw new Error('开关缺省应为关（2026-11-27 回退后台通道）');
+    ctx.vizBgSetEnabled(true);
+    if (!ctx.vizBgEnabled()) throw new Error('开关显式打开没生效');
     ctx.vizBgSetEnabled(false);
     if (ctx.vizBgEnabled()) throw new Error('开关关掉没生效');
-    ctx.vizBgSetEnabled(true);
 
     // 取消未知节点：无害返回 false（幂等，不抛）
     if (ctx.vizBgCancel('nope') !== false) throw new Error('取消未知节点不该返回 true');

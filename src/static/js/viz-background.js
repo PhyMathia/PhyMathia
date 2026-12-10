@@ -1,5 +1,11 @@
 // ===== viz 后台通道（2026-11-22，backlog 504 的可回退子集）=====
 //
+// ⚠️ 2026-11-27 用户拍板回退：本通道默认关闭（vizBgEnabled 缺省 false），viz 回到
+// 前台同步生成——排队、进度胶囊、节点流式、失败 toast，与普通节点完全一致。
+// 回退起因：后台把「失败反馈」也一起隔离了（不写胶囊、失败不弹 toast），用户侧表现
+// 为「点了完全没反应 / 生成不了」，且日志里连主生成请求都没发出，无从定位。
+// 代码暂留（开关显式设 '1' 仍可开），确认稳定后再整体删除本文件与各接入点。
+//
 // 为什么有这个文件：
 // 队列放行只看 workflowRunActive（send-queue.js 的 _isActuallyBusy），而那把锁要等
 // 整轮工作流收尾才落——viz 是整轮最长的一根（10-30 分钟），于是「提问/生成」后面
@@ -25,7 +31,8 @@
 
 const VIZ_BG_MAX = 2;
 const VIZ_BG_TASK_LIMIT = 20;
-// 开关：'0' 关（退回旧同步 viz，逐字节等于本通道上线前）；缺省/其它值＝开。
+// 开关：'1' 开（显式选择才进后台通道）；缺省/其它值一律关——2026-11-27 用户拍板
+// 回退，viz 默认走前台同步路径，与普通节点同一条生成链。
 const VIZ_BG_ENABLED_KEY = 'phymathia_viz_background_enabled';
 
 // nodeId -> { nodeId, taskId, genTaskId, controller, startedAt, snapshot, settled }
@@ -44,7 +51,9 @@ if (typeof window !== 'undefined' && window.addEventListener) {
 }
 
 function vizBgEnabled() {
-  try { return localStorage.getItem(VIZ_BG_ENABLED_KEY) !== '0'; } catch (e) { return true; }
+  // 2026-11-27：默认关（旧口径是「缺省即开」）。用户浏览器里通常没有这个键，
+  // 所以改缺省值即可全局生效；显式写过 '1' 的才继续走后台。
+  try { return localStorage.getItem(VIZ_BG_ENABLED_KEY) === '1'; } catch (e) { return false; }
 }
 function vizBgSetEnabled(on) {
   try { localStorage.setItem(VIZ_BG_ENABLED_KEY, on ? '1' : '0'); } catch (e) {}
@@ -97,6 +106,10 @@ function _vizBgSnapshot(node) {
     htmlModel: typeof getActiveModelForRole === 'function' ? cloneModel(getActiveModelForRole('html')) : null,
     agentModel: typeof getActiveModelForRole === 'function' ? cloneModel(getActiveModelForRole('agent')) : null,
     level: typeof currentLevel !== 'undefined' ? currentLevel : 'university',
+    // 讲解方式两轴（T613）：风格与自定义偏好也在开跑瞬间冻结，后台 viz 不因
+    // 中途换档而改口径（与 level 同一条拍板）。
+    style: typeof getCurrentStyleValue === 'function' ? getCurrentStyleValue() : '',
+    custom_style: typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : '',
   };
 }
 
