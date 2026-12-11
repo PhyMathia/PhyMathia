@@ -350,6 +350,11 @@ var _harnessRunSeq = 0;
     // 改图类指令拦下并给出去向——绝不能把 A 画布的结果画到 B 画布上。
     const boundSid = _harnessBoundSid();
     const canvasReady = !!(boundSid && boundSid === _sessionId());
+    // 步骤 2（2026-12-11 计划）：发送时的画布选中集只算一次。零操作且本次没解析
+    // 出焦点时，它决定「带选中节点重试」按钮是否出现——不自动重试，点一次发一次。
+    const canvasSelectedIds = canvasReady && typeof window.getSelectedGraphNodeIds === 'function'
+      ? Array.from(window.getSelectedGraphNodeIds()).map(String).filter(Boolean)
+      : [];
     const state = canvasReady ? (_harnessGraphState() || {}) : {};
     const deleted = new Set(Object.keys(state.harnessDeleted || {}));
     const evalNodes = canvasReady
@@ -510,9 +515,6 @@ var _harnessRunSeq = 0;
       // T94 前端半边（2026-09-30）：超预算不再硬拦，先把同一份图按 opts.degrade 重算
       // （邻域半径收到 1 跳）。① 有焦点可缩且降级后回到预算内 → 采用降级快照并继续；
       // ② 降级后仍超预算 → 原报错文案＋「聚焦后仍过大」；③ 无焦点可缩 → 原报错文案不动。
-      const canvasSelectedIds = typeof window.getSelectedGraphNodeIds === 'function'
-        ? Array.from(window.getSelectedGraphNodeIds())
-        : [];
       const hasFocus = canvasReady && (focusIds.length > 0 || canvasSelectedIds.length > 0);
       const degraded = hasFocus
         ? buildHarnessSnapshot(harnessPhase === 'evaluate', focusIds, harnessSingleEvalId,
@@ -705,7 +707,7 @@ var _harnessRunSeq = 0;
       _appendHarnessHistory({
         id: _historyId(),
         role: 'assistant',
-        content: degradeNoteBlock + _harnessAssistantContent(data),
+        content: degradeNoteBlock + _harnessAssistantContent(data, { pureQuestion }),
         instruction,
         summary: data.summary || '',
         // T242：配方操作的差异文本/回查名随操作存盘（应用后旧配方被顶掉就补不回来了）
@@ -715,6 +717,14 @@ var _harnessRunSeq = 0;
         // 不被整块重渲染吃掉、T96 事件日志也能归因。
         errors: (data.errors || []).map(item => item.reason || '').filter(Boolean),
         warnings: (data.warnings || []).map(item => item.reason || '').filter(Boolean),
+        // 步骤 2：零操作透明化——把「本次看到几个节点/几个焦点」与发送时的选中集
+        // 随条目存盘（气泡正文的范围行由 data.view_scope 渲染）。只有改图类相位
+        // 且本次没解析出焦点时才带 retryFocusIds：有选中→按钮可在原卡上再发一次。
+        noOpsScope: (data.status === 'no_ops' && !pureQuestion && _harnessNoOpsScopePhase(harnessPhase))
+          ? Object.assign(_harnessNoOpsViewInfo(data) || { nodes: 0, focus: 0 }, {
+            retryFocusIds: focusIds.length ? [] : canvasSelectedIds.slice(0, 40),
+          })
+          : null,
         selfCheckOk: (data.self_check && data.self_check.critic)
           ? (data.self_check.critic.ok === true ? true : (data.self_check.critic.ok === false ? false : null))
           : null,
@@ -938,6 +948,23 @@ var _harnessRunSeq = 0;
       if (instructionEl) instructionEl.value = instruction;
     }
     runGraphHarness(phase || 'normal', { focusIds: Array.isArray(focusIds) ? focusIds : [] });
+  }
+
+  // 步骤 2：零操作卡上的「带选中节点重试」。只用条目里存的发送时选中集与原指令，
+  // 点一次就清空按钮（手动入口，绝不自动循环烧模型）。相位固定 normal——这条
+  // 按钮的语义就是「把选中的节点作为焦点，再试一次改图」。
+  function retryHarnessNoOpsWithSelection(entryId) {
+    const entry = (Array.isArray(harnessHistory) ? harnessHistory : [])
+      .find(item => item && item.id === entryId);
+    const scope = entry && entry.noOpsScope;
+    const ids = (scope && Array.isArray(scope.retryFocusIds) ? scope.retryFocusIds : [])
+      .map(String).filter(Boolean);
+    if (!entry || !ids.length) return;
+    scope.retryFocusIds = [];
+    const saved = typeof _saveHarnessHistory === 'function' ? _saveHarnessHistory() : null;
+    if (saved && typeof saved.then === 'function') saved.then(_renderHarnessChat);
+    else if (typeof _renderHarnessChat === 'function') _renderHarnessChat();
+    runGraphHarnessWithFocus('normal', ids, String(entry.instruction || ''));
   }
 
   function _nodeLabelById(id, allOps) {
@@ -1239,13 +1266,40 @@ var _harnessRunSeq = 0;
     return (clarify && Array.isArray(clarify.options)) ? clarify.options.map(opt => String(opt || '').trim()).filter(Boolean) : [];
   }
 
-  function _harnessAssistantContent(data) {
+  // 步骤 2（2026-12-11 计划）：零操作透明化。
+  // 只有「改图类相位」需要查看范围与重试入口；答疑/创造/技能工坊的零操作是正常
+  // 形态（纯回答/配方产物/技能产物），套「已检查全图 N 个节点」只会误导。
+  function _harnessNoOpsScopePhase(phase) {
+    return !['chat', 'preset', 'forge'].includes(String(phase || ''));
+  }
+
+  // 后端 review.py 给的 view_scope＝模型实际看到的范围；旧后端/早期出口没有时
+  // 回落到 api 层挂的 snapshot_node_count / focus_node_count。两者都没有就不显示
+  // 范围行（宁可少一行，不报假数）。
+  function _harnessNoOpsViewInfo(data) {
+    const view = data && data.view_scope && typeof data.view_scope === 'object' ? data.view_scope : {};
+    const nodes = Number(view.nodes != null ? view.nodes : (data ? data.snapshot_node_count : NaN));
+    const focus = Number(view.focus_count != null ? view.focus_count : (data ? data.focus_node_count : NaN));
+    if (!Number.isFinite(nodes) || !Number.isFinite(focus)) return null;
+    return { nodes: Math.max(0, Math.round(nodes)), focus: Math.max(0, Math.round(focus)) };
+  }
+
+  function _harnessAssistantContent(data, options) {
+    const pureQuestion = !!(options && options.pureQuestion);
     const ops = Array.isArray(data.operations) ? data.operations : [];
     // 前端兜底：剥离推理模型可能残留的 <think> 思考块
     const rawSummary = typeof _stripThinkText === 'function' ? _stripThinkText(String(data.summary || '')) : String(data.summary || '').trim();
     const summary = rawSummary
       || (ops.length ? '已生成 ' + ops.length + ' 条图修改建议' : '模型没有提出可执行修改');
     const parts = [summary];
+    // 步骤 2：零操作时紧接着原因给一行「本次查看」。数字来自后端 view_scope
+    // （模型实际看到的节点/焦点），不是前端请求体积；不自动重试，只让人看懂范围。
+    const noOpsView = (data.status === 'no_ops' && !pureQuestion && _harnessNoOpsScopePhase(data.phase))
+      ? _harnessNoOpsViewInfo(data)
+      : null;
+    if (noOpsView) {
+      parts.push('本次查看：' + noOpsView.nodes + ' 个节点 / ' + noOpsView.focus + ' 个焦点');
+    }
     // T263：追问问题文本进气泡正文（编号列出，选项按钮仍渲染在其下方）
     const questions = _harnessClarifyQuestions(data.clarify);
     if (questions.length) {

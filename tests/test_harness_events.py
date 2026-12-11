@@ -617,6 +617,26 @@ def test_usage_entry_carries_session_and_event_id(client, monkeypatch):
     assert entry["event_id"] == result["event_id"]
 
 
+def test_no_ops_result_carries_view_scope_and_usage_reason(client, monkeypatch):
+    """步骤 2（2026-12-11 计划）：零操作结果要有可读原因与查看范围，usage 落原因。"""
+    install_stub(monkeypatch, _review_content("", []))
+    captured: list = []
+    monkeypatch.setattr(api_mod, "_log_usage", lambda entry: captured.append(entry))
+
+    response = client.post("/api/harness/graph/review",
+                           json=review_payload(instruction="整理一下这张图"))
+    assert response.status_code == 200, response.text
+    result = response.json()
+
+    assert result["status"] == "no_ops"
+    assert "已检查全图 1 个节点" in result["summary"]
+    assert "选中后重发" in result["summary"]
+    assert result["view_scope"] == {"nodes": 1, "focus_count": 0}
+    assert result["no_ops_reason"] == result["summary"][:200]
+    assert len(captured) == 1
+    assert captured[0]["no_ops_reason"] == result["summary"][:200]
+
+
 # ---- 12. resolve 端点：endpoint='resolve' 的 review 型事件 ----
 
 

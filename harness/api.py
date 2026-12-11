@@ -71,6 +71,27 @@ def _log_usage(entry: dict) -> None:
         pass
 
 
+def _attach_view_scope(result: dict, payload: dict) -> None:
+    """给 review 结果补「模型看到什么」的计数（流式/非流式同一口）。
+
+    snapshot_node_count 一直是发给后端的快照节点数；view_scope 优先保留
+    review.py 在零操作时写的「模型实际看到的节点数」（后端可能已按焦点收缩快照），
+    没有时才回落到请求快照。focus_count 供前端气泡的「本次查看」与统计使用
+    （步骤 2 零操作透明化）。
+    """
+    try:
+        snap = payload.get("snapshot") or {}
+        result["snapshot_node_count"] = len(normalize_snapshot(snap)["nodes"])
+    except Exception:
+        result.setdefault("snapshot_node_count", 0)
+    focus_count = len(payload.get("focus_node_ids") or [])
+    result.setdefault("focus_node_count", focus_count)
+    result.setdefault("view_scope", {
+        "nodes": int(result.get("snapshot_node_count") or 0),
+        "focus_count": int(focus_count),
+    })
+
+
 def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
     try:
         snap = payload.get("snapshot") or {}
@@ -80,11 +101,23 @@ def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
         nodes = edges = 0
     errors = result.get("errors") or []
     first_error = str(errors[0].get("reason") or "")[:200] if errors else ""
+    status = str(result.get("status") or "")
+    summary = str(result.get("summary") or "").strip()
+    phase = str(result.get("phase") or payload.get("phase") or "")
+    # 步骤 2：零操作原因单独入列（≤200 字，只记原因不记全文）——统计「为什么没改」
+    # 不靠从 summary 里猜；模型给了真实拒绝原因就用它，后端已补的确定性原因也在
+    # result["no_ops_reason"] 里（两者同一句）。只记改图相位：chat/preset/forge 的
+    # 零操作是正常形态，把答案正文当原因会污染分布。
+    no_ops_reason = str(
+        result.get("no_ops_reason")
+        or (summary if status == "no_ops" and phase in ("normal", "evaluate", "apply", "expand", "coach") else "")
+    )[:200]
     return {
         "ts": round(time.time(), 3),
         "endpoint": endpoint,
-        "phase": str(result.get("phase") or payload.get("phase") or ""),
-        "status": str(result.get("status") or ""),
+        "phase": phase,
+        "status": status,
+        "no_ops_reason": no_ops_reason,
         "instruction": str(payload.get("instruction") or "")[:200],
         "model": str((payload.get("model") or {}).get("model") or ""),
         "nodes": nodes,
@@ -277,7 +310,7 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
             # 返回后才迭代，handler 里置位赶不上）；_call_model 读取后消毒
             with harness_session_bucket(_payload_session(payload)):
                 result = await review_graph(progress=progress, **kwargs)
-            result["snapshot_node_count"] = len(normalize_snapshot(payload.get("snapshot"))["nodes"])
+            _attach_view_scope(result, payload)
             _log_review_event(payload, result, t0, "review", journal)
             _log_usage(_usage_entry(payload, result, t0, "review"))
             _put_drop_oldest({"type": "result", "data": result})
@@ -339,6 +372,11 @@ async def graph_review(request: Request):
                 "warnings": [{"index": "snapshot", "op": "empty", "reason": "empty snapshot"}],
                 "raw_has_ops": False,
                 "model_calls": 0,
+                # 步骤 2：空快照也是零操作的一种，给出「看到的范围」供气泡展示
+                "view_scope": {
+                    "nodes": 0,
+                    "focus_count": len(payload.get("focus_node_ids") or []),
+                },
             }
             _log_review_event(payload, empty_hint, t0, "review", [])
             _log_usage(_usage_entry(payload, empty_hint, t0, "review"))
@@ -356,7 +394,7 @@ async def graph_review(request: Request):
         # Φ 分桶按会话（2026-10-01）：非流式路径在调用前置桶，_call_model 读取
         with harness_session_bucket(_payload_session(payload)):
             result = await review_graph(**kwargs)
-        result["snapshot_node_count"] = len(normalize_snapshot(payload.get("snapshot"))["nodes"])
+        _attach_view_scope(result, payload)
         _log_review_event(payload, result, t0, "review", journal)
         _log_usage(_usage_entry(payload, result, t0, "review"))
         return result

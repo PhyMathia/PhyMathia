@@ -2167,6 +2167,75 @@ async def _assemble_result_with_selfchecks(
     return result, []
 
 
+# ---- 零操作透明化（步骤 2，2026-12-11 计划 P2）----
+# 模型空操作时，模型自己的 summary 常常是空的；_assemble_result_with_selfchecks
+# 会先回落成「本次未提出图修改建议」这种没有信息量的通用句。这里只在通用句
+# （或仍为空）时补一句确定性原因，带「看到了什么」——有焦点报焦点名，无焦点报
+# 全图节点数。不改模型给出的真实拒绝原因（例如「目标不存在」），也不调模型。
+_NO_OPS_GENERIC_SUMMARIES = ("本次未提出图修改建议", "本次未提出技能修改")
+_NO_OPS_SCOPE_PHASES = ("normal", "evaluate", "apply", "expand", "coach")
+
+
+def _focus_label_list(current: Dict[str, Any], focus_node_ids) -> list:
+    """焦点 id → 可读标签（保留传入顺序、去重、截断防长标题撑爆原因句）。"""
+    focus = [str(item) for item in (focus_node_ids or []) if str(item)]
+    by_id = {
+        str(node.get("id") or ""): str(node.get("label") or node.get("title") or "")
+        for node in (current.get("nodes") or [])
+        if isinstance(node, dict)
+    }
+    labels = []
+    for fid in focus:
+        label = by_id.get(fid, "").strip()
+        if label and label not in labels:
+            labels.append(label[:24])
+    return labels
+
+
+def _no_ops_reason_text(current: Dict[str, Any], focus_node_ids) -> str:
+    """零操作的确定性原因句：报了焦点就点名，没报焦点就说全图规模并给出续做提示。"""
+    focus = [str(item) for item in (focus_node_ids or []) if str(item)]
+    if focus:
+        labels = _focus_label_list(current, focus)
+        if labels:
+            shown = "、".join("「" + label + "」" for label in labels[:3])
+            suffix = f"等 {len(focus)} 个焦点" if len(focus) > 3 else ""
+            return f"已检查焦点节点{shown}{suffix}，未找到需要修改的结构。"
+        return f"已检查焦点节点（{len(focus)} 个），未找到需要修改的结构。"
+    node_count = len(current.get("nodes") or [])
+    omitted = int(current.get("omitted_node_count") or 0)
+    scope = (f"已检查 {node_count} 个节点（大图已按焦点省略 {omitted} 个）"
+             if omitted > 0 else f"已检查全图 {node_count} 个节点")
+    return (f"{scope}，未找到与指令匹配的修改；"
+            "如果目标在选中范围内，请选中后重发。")
+
+
+def _fill_no_ops_transparency(
+    result: Dict[str, Any], current: Dict[str, Any], phase: str, focus_node_ids,
+) -> None:
+    """零操作结果补确定性原因与查看范围（usage 与前端气泡共用）。
+
+    - 只改「通用兜底句」或空 summary；模型给出的真实原因原样保留。
+    - chat/preset/forge 不是改图语境，不套「已检查全图 N 个节点」。
+    - view_scope 记模型实际看到的节点数与焦点数（后台可能已按焦点收缩快照）。
+    """
+    if str(result.get("status") or "") != "no_ops":
+        return
+    if phase not in ("chat", "preset", "forge"):
+        result["view_scope"] = {
+            "nodes": len(current.get("nodes") or []),
+            "focus_count": len([item for item in (focus_node_ids or []) if str(item)]),
+        }
+    summary = str(result.get("summary") or "").strip()
+    if phase in _NO_OPS_SCOPE_PHASES and (not summary or summary in _NO_OPS_GENERIC_SUMMARIES):
+        summary = _no_ops_reason_text(current, focus_node_ids)
+        result["summary"] = summary
+    # 只有改图相位的原因才进统计列；chat/preset/forge 的零操作是正常形态，
+    # 把「答案正文」塞进 no_ops_reason 会污染「为什么没改」的分布。
+    if summary and phase in _NO_OPS_SCOPE_PHASES:
+        result["no_ops_reason"] = summary[:200]
+
+
 async def _finalize_review_result(
     result: Dict[str, Any], current: Dict[str, Any], phase: str, focus_node_ids,
     instruction: str, scope_dropped: list, last_raw: str,
@@ -2261,6 +2330,8 @@ async def _finalize_review_result(
                     "reason": result["confirm"]["reason"],
                     "text": confirm_text[:400],
                 })
+    # 步骤 2：零操作补原因与查看范围（放在落形/自检/补链之后，看到的就是最终图）
+    _fill_no_ops_transparency(result, current, phase, focus_node_ids)
     result["phase"] = phase
     result["model_calls"] = call_counter["n"]
     result["out_chars"] = len(last_raw)

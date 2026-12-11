@@ -2169,6 +2169,96 @@ class HarnessNestedArgsTest(unittest.TestCase):
         self.assertTrue(any("不能评价 AI 评价节点" in str(e.get("reason")) for e in result["errors"]))
 
 
+class HarnessNoOpsTransparencyTest(unittest.TestCase):
+    """步骤 2（2026-12-11 计划）：零操作要能解释「看到了什么、为什么没改」。
+
+    - 模型空 summary 的通用兜底句 → 后端补确定性原因（焦点点名 / 全图规模）
+    - 模型给出真实拒绝原因 → 原样保留，不覆盖
+    - view_scope 记录模型实际看到的节点/焦点；usage 行落 no_ops_reason
+    """
+
+    SNAPSHOT = {
+        "nodes": [
+            {"id": "A", "kind": "human_note", "label": "导数"},
+            {"id": "B", "kind": "human_note", "label": "函数"},
+        ],
+        "edges": [],
+    }
+    MODEL = {"provider": "opencode", "model": "mimo-v2.5-free",
+             "base_url": "https://opencode.ai/zen/v1", "api_key": ""}
+
+    def _run(self, instruction, focus=None, content=""):
+        import asyncio
+        import unittest.mock
+        from harness import review as review_mod
+
+        async def fake_call(messages, model, max_tokens, tools=None, tool_choice=None, json_mode=False):
+            return {"content": content, "tool_calls": []}
+
+        with unittest.mock.patch.object(review_mod, "_call_model", new=fake_call):
+            return asyncio.run(review_mod.review_graph(
+                self.SNAPSHOT,
+                instruction,
+                model=dict(self.MODEL),
+                mode="tools",
+                self_check="off",
+                retries=0,
+                focus_node_ids=focus,
+            ))
+
+    def test_no_ops_with_focus_names_focus_and_scope(self):
+        result = self._run("把导数改严谨点", ["A"])
+        self.assertEqual(result["status"], "no_ops")
+        self.assertIn("已检查焦点节点「导数」", result["summary"])
+        self.assertEqual(result["view_scope"], {"nodes": 2, "focus_count": 1})
+        self.assertEqual(result["no_ops_reason"], result["summary"][:200])
+
+    def test_no_ops_without_focus_reports_graph_size_and_selection_hint(self):
+        result = self._run("整理一下这张图")
+        self.assertEqual(result["status"], "no_ops")
+        self.assertIn("已检查全图 2 个节点", result["summary"])
+        self.assertIn("选中后重发", result["summary"])
+        self.assertEqual(result["view_scope"], {"nodes": 2, "focus_count": 0})
+
+    def test_model_refusal_reason_is_kept(self):
+        result = self._run("把导数改严谨点", ["A"], content="目标节点不存在，未做修改。")
+        self.assertEqual(result["status"], "no_ops")
+        self.assertEqual(result["summary"], "目标节点不存在，未做修改。")
+        self.assertEqual(result["no_ops_reason"], "目标节点不存在，未做修改。")
+
+    def test_usage_entry_records_no_ops_reason(self):
+        from harness.api import _usage_entry
+        payload = {"snapshot": {"nodes": [], "edges": []}, "instruction": "x",
+                   "model": {"model": "m"}, "focus_node_ids": [], "phase": "normal"}
+        row = _usage_entry(
+            payload,
+            {"status": "no_ops", "summary": "已检查全图 3 个节点，未找到与指令匹配的修改。",
+             "operations": [], "warnings": [], "errors": [], "model_calls": 1},
+            0.0, "review",
+        )
+        self.assertEqual(row["no_ops_reason"], "已检查全图 3 个节点，未找到与指令匹配的修改。")
+        ok_row = _usage_entry(
+            payload,
+            {"status": "ok", "summary": "已修改", "operations": [{"op": "add_edge"}]},
+            0.0, "review",
+        )
+        self.assertEqual(ok_row["no_ops_reason"], "")
+        # chat 的零操作是正常形态：答案正文不得被当成「为什么没改」的原因
+        chat_row = _usage_entry(
+            dict(payload, phase="chat"),
+            {"status": "no_ops", "summary": "导数描述的是瞬时变化率。", "operations": []},
+            0.0, "review",
+        )
+        self.assertEqual(chat_row["no_ops_reason"], "")
+        long_reason = "长" * 500
+        truncated = _usage_entry(
+            payload,
+            {"status": "no_ops", "summary": long_reason, "operations": []},
+            0.0, "review",
+        )
+        self.assertEqual(len(truncated["no_ops_reason"]), 200)
+
+
 class HarnessNoOpsSummaryTest(unittest.TestCase):
     def test_empty_instruction_gets_fallback_summary(self):
         import asyncio

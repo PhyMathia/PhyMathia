@@ -986,6 +986,8 @@ window.undoLastHarnessEdit = undoLastHarnessEdit;
   // T99：中断条目上的「▶ 从中断处继续」内联 onclick 走这里
   window.continueHarnessInterrupted = continueHarnessInterrupted;
   window.runGraphHarnessWithFocus = runGraphHarnessWithFocus;
+  // 步骤 2（2026-12-11 计划）：零操作卡的「带选中节点重试」（气泡内 inline onclick）
+  window.retryHarnessNoOpsWithSelection = retryHarnessNoOpsWithSelection;
   window.chooseHarnessClarifyNode = chooseHarnessClarifyNode;
   window.confirmHarnessClarifyInput = confirmHarnessClarifyInput;
   window.harnessClarifyInputKey = harnessClarifyInputKey;

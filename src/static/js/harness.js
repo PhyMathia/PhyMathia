@@ -683,6 +683,13 @@ let harnessLastAppliedReport = null;
     if (entry.role === 'assistant' && (entry.decision === 'keep' || entry.decision === 'discard')) {
       actions += '<span class="graph-harness-decision">' + (entry.decision === 'keep' ? '已保留' : '已忽略') + '</span>';
     }
+    // 步骤 2（2026-12-11 计划）：零操作卡给「带选中节点重试」——只在本次没解析出
+    // 焦点且发送时确有选中时出现；点一次后 retryFocusIds 清空，按钮随之消失。
+    if (entry.role === 'assistant' && entry.noOpsScope
+        && Array.isArray(entry.noOpsScope.retryFocusIds) && entry.noOpsScope.retryFocusIds.length) {
+      actions += '<button type="button" class="graph-harness-noops-retry" title="用发送时的选中重试"'
+        + ' onclick="retryHarnessNoOpsWithSelection(\'' + _escapeHtml(entry.id || '') + '\')">带选中节点重试</button>';
+    }
     if (entry.role === 'assistant' && entry.decision === 'discard') {
       actions += '<button type="button" onclick="reapplyHarnessSuggestion(\'' + entry.id + '\')">重新应用</button>'
         + '<button type="button" onclick="restoreHarnessSuggestion(\'' + entry.id + '\')">恢复为待处理</button>';
