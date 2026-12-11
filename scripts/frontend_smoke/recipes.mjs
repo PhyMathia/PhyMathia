@@ -2930,7 +2930,9 @@ check('Φ 建点内容回填（T74）：AI 底座批量送工作流、relation �
   }
   // 静态半：应用成功后的回填接线不许被删——删了它 Φ 建的 AI 底座节点将永远空着
   const asrc = fs.readFileSync('src/static/js/harness-apply.js', 'utf8');
-  if (!asrc.includes('Promise.resolve(_generateHarnessCreatedContent(ops))')) {
+  // 步骤 1（2026-12-11）：回填只喂「生效后的操作」——被跳过的 create_node 画布里
+  // 没有它，再送去工作流只会空转；接线本身（Promise.resolve + 批量通道）不变。
+  if (!asrc.includes('Promise.resolve(_generateHarnessCreatedContent(appliedOps))')) {
     throw new Error('应用成功后的回填接线（_generateHarnessCreatedContent）被删');
   }
   if (!asrc.includes('runWorkflowNodes(workflowIds)')) {

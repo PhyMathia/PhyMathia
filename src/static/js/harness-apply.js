@@ -1,24 +1,41 @@
 // ===== PhyMathia 图编辑 harness：应用操作与建议（含 window 导出）=====
 
+  // ===== 应用结果三态（步骤 1，2026-12-11）=====
+  // applied：真的改了图，op 是「生效后的操作」（输入口顺延/edge_key 已回写）；
+  // skipped：目标已存在或不存在，画布一字未动——绝不能进撤销记录，否则撤销会按
+  //          「模型请求的操作」回滚，删掉/改掉本来就在的节点与连线；
+  // failed：前置条件缺失（缺 id/边 key、配方库不可用），同样没动图。
+  // 调用方（_applyOps）只把 applied 的 op 写进 harnessLastAppliedOps / checkpoint /
+  // 批次上报——这三处正是「撤销上一条」「撤销本次」「时间线回滚」的数据源。
+  // 铁则：skipped/failed 分支必须零副作用（不落墓碑、不动端口计数），否则「全批都
+  // 没生效」时画布会带着半截改动返回。
+  function _harnessOpApplied(op) { return { status: 'applied', op: op }; }
+  function _harnessOpSkipped(op) { return { status: 'skipped', op: op }; }
+  function _harnessOpFailed(op) { return { status: 'failed', op: op }; }
+
   function _applyOneHarnessOp(op, state, nodeById) {
     const opName = op.op || op.type || '';
     // ---- 配方库操作（P3 创造模式）：落前端配方库（localStorage＋服务端镜像），不动图 ----
     if (opName === 'create_recipe' || opName === 'update_recipe' || opName === 'delete_recipe') {
-      if (typeof getUserRecipes !== 'function' || typeof setUserRecipes !== 'function') return;
+      if (typeof getUserRecipes !== 'function' || typeof setUserRecipes !== 'function') return _harnessOpFailed(op);
       const list = getUserRecipes();
       if (opName === 'create_recipe' && op.recipe) {
         const created = { ...op.recipe, createdAt: Date.now(), updatedAt: Date.now() };
         setUserRecipes([...list.filter(item => item.id !== created.id), created]);
       } else if (opName === 'update_recipe' && op.recipe && op.recipe_id) {
         const prev = list.find(item => item.id === op.recipe_id);
+        if (!prev) return _harnessOpSkipped(op);
         const updated = { ...op.recipe, id: op.recipe_id,
           createdAt: (prev && prev.createdAt) || Date.now(), updatedAt: Date.now() };
         setUserRecipes(list.map(item => item.id === op.recipe_id ? updated : item));
       } else if (opName === 'delete_recipe' && op.recipe_id) {
+        if (!list.some(item => item.id === op.recipe_id)) return _harnessOpSkipped(op);
         setUserRecipes(list.filter(item => item.id !== op.recipe_id));
+      } else {
+        return _harnessOpSkipped(op);
       }
       if (typeof _recipeRefreshAddPanel === 'function') _recipeRefreshAddPanel();
-      return;
+      return _harnessOpApplied(op);
     }
     const name = op.op || op.type || '';
     if (name === 'restore_node') {
@@ -27,6 +44,7 @@
       const local = node._undoLocal;
       delete node._undoLocal;
       node.id = id;
+      if (!id) return _harnessOpFailed(op);
       state.customNodes = (state.customNodes || []).filter(item => item.id !== id);
       if (!local || local.custom) state.customNodes.push(node);
       if (local) {
@@ -39,11 +57,11 @@
       } else {
         delete state.harnessDeleted[id];
       }
-      return;
+      return _harnessOpApplied(op);
     }
     if (name === 'create_eval_node') {
       const id = op.assigned_id || op.id || op.temp_id;
-      if (!_prepareHarnessNodeReuse(id, state)) return;
+      if (!_prepareHarnessNodeReuse(id, state)) return _harnessOpSkipped(op);
       const pos = _previewNodePosition(id) || _nextNodePosition(state.customNodes.length);
       state.customNodes.push(_newAiEvalNode(id, op, pos));
       const parts = _edgeParts(op.edge_key || op.key);
@@ -67,14 +85,14 @@
           state.removedEdges = (state.removedEdges || []).filter(item => item !== key);
         }
       }
-      return;
+      return _harnessOpApplied(op);
     }
     if (name === 'create_node') {
       const id = op.assigned_id || op.id || op.temp_id;
-      if (!_prepareHarnessNodeReuse(id, state)) return;
+      if (!_prepareHarnessNodeReuse(id, state)) return _harnessOpSkipped(op);
       const pos = _previewNodePosition(id) || _nextNodePosition(state.customNodes.length);
       state.customNodes.push(_newHarnessNode(id, op, pos));
-      return;
+      return _harnessOpApplied(op);
     }
     if (name === 'update_node') {
       const patch = op.patch || {};
@@ -93,7 +111,7 @@
           customNode.formulas = customNode.formula ? [customNode.formula] : [];
         }
         if (patch.status != null) customNode.status = String(patch.status || '');
-        return;
+        return _harnessOpApplied(op);
       }
       const allNodes = typeof window.getGraphViewNodes === 'function' ? window.getGraphViewNodes() : [];
       const target = allNodes.find(item => item.id === op.id);
@@ -107,11 +125,19 @@
         if (patch.formula != null) ov.formula = String(patch.formula || '');
         if (patch.status != null) ov.status = String(patch.status || '');
         state.harnessNodeOverrides[op.id] = ov;
+        return _harnessOpApplied(op);
       }
-      return;
+      // 目标不存在：没有可改的东西（原实现静默空转，却把这条 op 记进撤销记录，
+      // 撤销时后端找不到节点前态会报「缺少节点的撤销前态」）。
+      return _harnessOpSkipped(op);
     }
     if (name === 'delete_node') {
       const id = op.id;
+      if (!id) return _harnessOpFailed(op);
+      const known = nodeById.has(id) || (state.customNodes || []).some(node => node.id === id);
+      // 不存在的节点不该落删除墓碑：墓碑是「本机删了、远端别再合并回来」的凭据，
+      // 给一个从未存在的 id 落墓碑只会让撤销无从恢复。
+      if (!known) return _harnessOpSkipped(op);
       state.customNodes = state.customNodes.filter(node => node.id !== id);
       state.connections = state.connections.filter(edge => edge.from !== id && edge.to !== id);
       state.harnessDeleted[id] = true;
@@ -121,20 +147,29 @@
       delete state.pinned[id];
       delete state.inputPortCounts[id];
       if (state.inputPortNames) delete state.inputPortNames[id];
-      return;
+      return _harnessOpApplied(op);
     }
     if (name === 'add_edge') {
       const parts = _edgeParts(op.edge_key || op.key);
       const from = parts ? parts.from : op.from;
       const to = parts ? parts.to : op.to;
-      if (!from || !to) return;
+      if (!from || !to) return _harnessOpSkipped(op);
       const fromPort = (parts ? parts.fromPort : op.fromPort) || 'out-0';
       let toPort = (parts ? parts.toPort : op.toPort) || 'in-0';
       const targetNode = nodeById.get(to) || (state.customNodes || []).find(item => item.id === to);
       const targetKind = targetNode ? targetNode.kind : '';
+      let free = null;
       if (targetKind === 'module' && typeof window.freeModuleInputPort === 'function') {
-        const free = window.freeModuleInputPort(state, to, toPort);
+        free = window.freeModuleInputPort(state, to, toPort);
         toPort = free.port;
+      }
+      const key = _edgeKey({ from, fromPort, to, toPort });
+      // 生效态：端口可能被顺延，edge_key/key 必须一起回写成真实落点。撤销（后端
+      // build_inverse_ops 的 _operation_edge_key、这里的 _edgeParts）都是 key 优先，
+      // 只改 toPort/from/to 仍会按旧口删边——10-03「连线不存在」就是这么来的。
+      const eff = Object.assign({}, op, { from, to, fromPort, toPort, edge_key: key, key });
+      if (state.connections.some(edge => _edgeKey(edge) === key)) return _harnessOpSkipped(eff);
+      if (free) {
         state.inputPortCounts = state.inputPortCounts || {};
         // T263：具名输入声明时附加口数以声明数为基（同批新建的节点走 customNodes 兜底查找）
         const baseInputs = (targetNode && typeof _nodeBaseInputPortCount === 'function')
@@ -142,8 +177,6 @@
           : 1;
         state.inputPortCounts[to] = Math.max(state.inputPortCounts[to] || 0, Math.max(0, free.index - baseInputs + 1));
       }
-      const key = _edgeKey({ from, fromPort, to, toPort });
-      if (state.connections.some(edge => _edgeKey(edge) === key)) return;
       state.connections.push({
         from,
         fromPort,
@@ -155,23 +188,27 @@
         label: String(op.label || ''),
       });
       state.removedEdges = (state.removedEdges || []).filter(item => item !== key);
-      return;
+      return _harnessOpApplied(eff);
     }
     if (name === 'remove_edge') {
       const key = op.edge_key || op.key;
-      if (!key) return;
+      if (!key) return _harnessOpSkipped(op);
       state.connections = state.connections.filter(edge => _edgeKey(edge) !== key);
+      // 墓碑照落：默认边（graphView.defaultEdges）不在 connections 里，删它靠的就是
+      // 这条墓碑；逆操作那边「before 快照里没这条边」时自然不生成 add_edge。
       state.removedEdges = Array.from(new Set([...(state.removedEdges || []), key]));
-      return;
+      return _harnessOpApplied(op);
     }
     if (name === 'update_edge') {
       const key = op.edge_key || op.key;
       const edge = state.connections.find(item => _edgeKey(item) === key);
-      if (!edge) return;
+      if (!edge) return _harnessOpSkipped(op);
       const patch = op.patch || {};
       if (patch.relation != null) edge.relation = String(patch.relation || '');
       if (patch.label != null) edge.label = String(patch.label || '');
+      return _harnessOpApplied(op);
     }
+    return _harnessOpSkipped(op);
   }
 
   async function _generateHarnessCreatedContent(ops) {
@@ -322,10 +359,36 @@
     }
     const before = JSON.parse(JSON.stringify(state));
     const preIssues = (typeof window.scanGraphConsistency === 'function') ? window.scanGraphConsistency() : [];
-    harnessLastAppliedOps = Array.isArray(ops) ? ops.slice() : [];
+    const nodeById = new Map(_graphNodes().map(node => [node.id, node]));
+    // 步骤 1（2026-12-11）：先在副本上跑一遍，拿到「实际生效的操作」再决定提交。
+    // 为什么要副本：add_edge 的输入口会被顺延、重复连线/不存在的目标会被跳过，而撤销
+    // 必须回滚真正发生的事；同时「全批都没生效」时不能覆盖上一批的撤销点，也不能
+    // 推一条空的历史。pushGraphUndo 又必须在改动前拍快照，所以只能先算后提交。
+    const work = JSON.parse(JSON.stringify(state));
+    work.customNodes = Array.isArray(work.customNodes) ? work.customNodes : [];
+    work.connections = Array.isArray(work.connections) ? work.connections : [];
+    work.harnessDeleted = work.harnessDeleted || {};
+    work.harnessNodeOverrides = work.harnessNodeOverrides || {};
+    work.removedEdges = Array.isArray(work.removedEdges) ? work.removedEdges : [];
+    work.positions = work.positions || {};
+    work.sizes = work.sizes || {};
+    work.pinned = work.pinned || {};
+    work.inputPortCounts = work.inputPortCounts || {};
+    const hasRecipeOps = ops.some(op => ['create_recipe', 'update_recipe', 'delete_recipe'].includes(op.op || op.type || ''));
+    const recipesBefore = hasRecipeOps && typeof getUserRecipes === 'function' ? getUserRecipes().slice() : null;
+    const results = ops.map(op => _applyOneHarnessOp(op, work, nodeById));
+    const appliedOps = results.filter(item => item && item.status === 'applied').map(item => item.op);
+    const skippedCount = results.length - appliedOps.length;
+    if (!appliedOps.length) {
+      // 一条都没生效：画布一字未动（skipped/failed 分支保证零副作用），不动撤销点、
+      // 不落盘、不上报——上一条真实批次的「撤销上一条/撤销本次」必须照旧可用。
+      _setHarnessStatus('这 ' + ops.length + ' 条都没有生效：目标已存在或节点/连线不存在，画布未改动', 'warning');
+      return;
+    }
+    harnessLastAppliedOps = appliedOps.slice();
     harnessLastAppliedBeforeSnapshot = _harnessUndoSnapshot(state);
     if (typeof window.pushGraphUndo === 'function') window.pushGraphUndo(false, { source: 'harness', summary: (harnessResult && harnessResult.summary) || 'AI 修改' });
-    const nodeById = new Map(_graphNodes().map(node => [node.id, node]));
+    Object.assign(state, work);
     state.customNodes = Array.isArray(state.customNodes) ? state.customNodes : [];
     state.connections = Array.isArray(state.connections) ? state.connections : [];
     state.harnessDeleted = state.harnessDeleted || {};
@@ -335,9 +398,6 @@
     state.sizes = state.sizes || {};
     state.pinned = state.pinned || {};
     state.inputPortCounts = state.inputPortCounts || {};
-    const hasRecipeOps = ops.some(op => ['create_recipe', 'update_recipe', 'delete_recipe'].includes(op.op || op.type || ''));
-    const recipesBefore = hasRecipeOps && typeof getUserRecipes === 'function' ? getUserRecipes().slice() : null;
-    ops.forEach(op => _applyOneHarnessOp(op, state, nodeById));
     if (harnessPhase === 'apply' && cleanupEval) {
       const evalIds = state.customNodes.filter(node => node.kind === 'ai_eval').map(node => node.id);
       evalIds.forEach(id => {
@@ -353,7 +413,8 @@
     }
     state.harnessCheckpoint = {
       before,
-      operations: ops,
+      // 存「生效后的操作」：撤销走的是它们，顺延后的 edge_key 在这里才算数
+      operations: appliedOps,
       summary: harnessResult?.summary || '',
       appliedAt: Date.now(),
       // 配方库操作的前态副本（P3）：图状态 checkpoint 不含配方库，单独存这里，
@@ -368,7 +429,7 @@
     if (reportMode) {
       _reportHarnessApplied({
         reportMode,
-        ops,
+        ops: appliedOps,
         before,
         // T101：配方库前态随批次上报（该批动过配方才非 null）——跨批次时间线
         // 回滚据此还原配方库，与单槽 checkpoint 的 recipesBefore 兜底同口径
@@ -385,9 +446,12 @@
     if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
     if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
     _setHarnessStatus(
-      harnessPhase === 'apply'
+      (harnessPhase === 'apply'
         ? '已应用建议并清理 AI 评价节点'
-        : '已应用 ' + ops.length + ' 条修改',
+        : '已应用 ' + appliedOps.length + ' 条修改')
+        // 跳过的是「本来就在/目标不在」的操作，必须如实告知一句，否则用户以为
+        // 这批都改了（跳过条数不进撤销记录，见 _applyOneHarnessOp 的三态注释）。
+        + (skippedCount > 0 ? '（跳过 ' + skippedCount + ' 条：目标已存在或不存在）' : ''),
       'ok'
     );
     harnessPhiCelebrate = true;
@@ -412,7 +476,8 @@
         if (harnessResult && harnessResult._binding) harnessResult._binding.graphVersion = freshVersion;
         if (harnessResult && harnessResult._binding) entry._binding = harnessResult._binding;
         const remaining = (entry.operations || []).length - entry.appliedOps.length;
-        _setHarnessStatus('已应用本段 ' + ops.length + ' 条'
+        // 段内也可能有被跳过的条目（重复边/目标不存在）：以真生效的条数报数
+        _setHarnessStatus('已应用本段 ' + appliedOps.length + ' 条'
           + (remaining > 0 ? '，剩余 ' + remaining + ' 条可继续应用其它段' : '，全部段已应用'), 'ok');
         if (typeof _saveHarnessHistory === 'function') _saveHarnessHistory().then(_renderHarnessChat);
       }
@@ -425,8 +490,9 @@
     }
     setTimeout(() => {
       if (sessionId !== _sessionId()) return;
-      Promise.resolve(_generateHarnessCreatedContent(ops)).catch(() => {}).then(() => {
-        if (sessionId === _sessionId()) _syncHarnessFormulas(ops);
+      // 只给「真建出来」的节点跑内容生成/公式同步：被跳过的 create_node 画布里没有它
+      Promise.resolve(_generateHarnessCreatedContent(appliedOps)).catch(() => {}).then(() => {
+        if (sessionId === _sessionId()) _syncHarnessFormulas(appliedOps);
       });
     }, 100);
     if (typeof window.scanGraphConsistency === 'function') {
@@ -948,6 +1014,22 @@ window.undoLastHarnessEdit = undoLastHarnessEdit;
   window.syncHarnessFormulas = _syncHarnessFormulas;
   // smoke 专用出口（P3）：配方三件套 op 的应用路径——配方分支不碰图状态，传空即可
   window._applyHarnessOpsForTest = ops => (ops || []).forEach(op => _applyOneHarnessOp(op, null, new Map()));
+  // smoke 专用出口（步骤 1，2026-12-11）：单条 op 的应用三态与生效 op 回写（端口顺延/
+  // edge_key）。state 缺省给空图；nodes 缺省取 customNodes 建节点表。
+  window._applyOneHarnessOpForTest = (op, state, nodes) => {
+    const target = state || {};
+    target.customNodes = Array.isArray(target.customNodes) ? target.customNodes : [];
+    target.connections = Array.isArray(target.connections) ? target.connections : [];
+    target.harnessDeleted = target.harnessDeleted || {};
+    target.harnessNodeOverrides = target.harnessNodeOverrides || {};
+    target.removedEdges = Array.isArray(target.removedEdges) ? target.removedEdges : [];
+    target.positions = target.positions || {};
+    target.sizes = target.sizes || {};
+    target.pinned = target.pinned || {};
+    target.inputPortCounts = target.inputPortCounts || {};
+    const byId = new Map((Array.isArray(nodes) ? nodes : target.customNodes).map(node => [node.id, node]));
+    return _applyOneHarnessOp(op, target, byId);
+  };
   // smoke 专用出口（T74 2026-10-25）：Φ 建点内容回填链——battery 只测后端 op 层，
   // 前端这半的 kind 路由（哪些节点送回工作流）靠冒烟在沙箱里真跑守护
   window._generateHarnessCreatedContentForTest = ops => _generateHarnessCreatedContent(ops);

@@ -49,6 +49,7 @@
 //   graph-history-caps      A 方案双上限硬顶（backlog 502 治根：体积保底 1 条＋采纳钳 30 步，2026-11-18）
 //   graph-branch-workflow   分支拓展单链路化（T361/T362/T363：三入口落工作流＋删除范围真值，2026-10-17）
 //   graph-scope-confirm     Φ 阶段1 先对齐再动手（2026-10-19：复述确认卡＋选中即范围警告行＋大批拆段渲染）
+//   harness-undo           Φ 改图步骤 1 撤销一致性（2026-12-11：端口顺延回写 edge_key／重复边与无目标 op 标 skipped／只记录生效 op）
 //   graph-column-layout     画布列几何（2026-11-20：列宽随最宽节点、列框/列缝判定、两端建列、空列消失、变窄回移）
 //   graph-focus-release     画布按下补输入框失焦（2026-11-24：pointerdown 的 preventDefault 吞掉失焦→Delete 删字符不删节点、输入栏内容不落盘）
 //   backup-quota            导入写满浏览器本地存储（2026-11-24：服务端已收下却报「导入失败：quota exceeded」；行为链独占 fetch/setItem/getElementById 桩，域尾收口）
@@ -110,6 +111,7 @@ import { run as _graph_draft_recover } from './frontend_smoke/graph-draft-recove
 import { run as _graph_sync_merge } from './frontend_smoke/graph-sync-merge.mjs';
 import { run as _graph_branch_workflow } from './frontend_smoke/graph-branch-workflow.mjs';
 import { run as _graph_scope_confirm } from './frontend_smoke/graph-scope-confirm.mjs';
+import { run as _harness_undo } from './frontend_smoke/harness-undo.mjs';
 import { run as _graph_cv_lazy } from './frontend_smoke/graph-cv-lazy.mjs';
 import { run as _graph_reflow_guards } from './frontend_smoke/graph-reflow-guards.mjs';
 import { run as _graph_heavy_degrade } from './frontend_smoke/graph-heavy-degrade.mjs';
@@ -178,6 +180,7 @@ await _graph_draft_recover();
 await _graph_sync_merge();
 await _graph_branch_workflow();
 _graph_scope_confirm();
+_harness_undo(); // Φ 改图步骤 1 撤销一致性（2026-12-11）：纯同步三态与回写断言，接 graph 系桩位哨兵之后
 await _graph_cv_lazy();
 await _graph_reflow_guards();
 await _graph_heavy_degrade(); // 509 节点数自动降级（2026-11-19）：纯同步钉桩用例，接 reflow-guards（同为 _applyGraphTransform 域）

@@ -2334,6 +2334,69 @@ class HarnessUndoTest(unittest.TestCase):
 
         self.assertEqual(semantic(restored["next_snapshot"]), semantic(normalize_snapshot(before)))
 
+    # 步骤 1（2026-12-11 计划）：撤销只回滚「实际生效的操作」。前端
+    # _applyOneHarnessOp 会把输入口顺延后的 edge_key 回写、把重复/无目标的条目标
+    # skipped 且不进列表；后端这一侧负责「吃这份生效 op 列表」时删对有。
+    def test_undo_uses_rebased_edge_key_from_applied_op(self):
+        from harness.core import build_inverse_ops, build_next_snapshot
+
+        before = {
+            "nodes": [
+                {"id": "A", "kind": "human_note", "label": "导数"},
+                {"id": "M", "kind": "module", "module_key": "physics", "label": "物理视角"},
+            ],
+            "edges": [{"key": "A:out-0->M:in-0", "from": "A", "to": "M",
+                       "fromPort": "out-0", "toPort": "in-0"}],
+        }
+        # 前端应用结果：in-0 已占用 → 顺延到 in-1，edge_key 同步回写
+        applied_op = {"op": "add_edge", "from": "A", "to": "M", "fromPort": "out-0",
+                      "toPort": "in-1", "edge_key": "A:out-0->M:in-1",
+                      "relation": "物理意义", "reason": "连线"}
+        applied = build_next_snapshot(before, [applied_op])
+        self.assertEqual(applied.get("errors", []), [])
+        current = applied["next_snapshot"]
+        inverse = build_inverse_ops(before, [applied_op], current)
+        self.assertEqual([op["op"] for op in inverse], ["remove_edge"])
+        self.assertEqual(inverse[0]["edge_key"], "A:out-0->M:in-1")
+        restored = build_next_snapshot(current, inverse)
+        self.assertEqual(restored.get("errors", []), [])
+        keys = [edge["key"] for edge in restored["next_snapshot"]["edges"]]
+        # 顺延那条消失，原有 in-0 那条不动（旧实现会报「连线不存在」/删错口）
+        self.assertEqual(keys, ["A:out-0->M:in-0"])
+
+    def test_undo_of_skipped_duplicate_keeps_original_edge(self):
+        from harness.core import build_inverse_ops, build_next_snapshot
+
+        before = {
+            "nodes": [
+                {"id": "A", "kind": "human_note", "label": "导数"},
+                {"id": "B", "kind": "human_note", "label": "极限"},
+            ],
+            "edges": [{"key": "A:out-0->B:in-0", "from": "A", "to": "B",
+                       "fromPort": "out-0", "toPort": "in-0"}],
+        }
+        # 重复边在前端被标 skipped → 生效 op 列表为空 → 逆操作为空，图原样
+        inverse = build_inverse_ops(before, [], before)
+        self.assertEqual(inverse, [])
+        untouched = build_next_snapshot(before, inverse)
+        keys = [edge["key"] for edge in untouched["next_snapshot"]["edges"]]
+        self.assertEqual(keys, ["A:out-0->B:in-0"])
+        # 反面取证：若仍按「模型请求的操作」回滚，这条原有边会被删掉（P1 的误删）
+        naive = build_inverse_ops(before, [{"op": "add_edge", "from": "A", "to": "B",
+                                           "fromPort": "out-0", "toPort": "in-0"}], before)
+        self.assertEqual([op["edge_key"] for op in naive], ["A:out-0->B:in-0"])
+
+    def test_undo_of_skipped_missing_target_is_noop(self):
+        from harness.core import UndoRestoreError, build_inverse_ops
+
+        before = {"nodes": [{"id": "A", "kind": "human_note", "label": "导数"}], "edges": []}
+        # 目标不存在 → 前端 skipped，不追求逆；空列表不抛错也不再生成恢复操作
+        self.assertEqual(build_inverse_ops(before, [], before), [])
+        # 反面取证：把「没生效的 op」当生效上报会抛 UndoRestoreError（用户看到「撤销失败」）
+        with self.assertRaises(UndoRestoreError):
+            build_inverse_ops(before, [{"op": "update_node", "id": "ghost",
+                                        "patch": {"content": "x"}}], before)
+
     def test_undo_detected_in_review_graph_without_model_call(self):
         import asyncio
         import unittest.mock
