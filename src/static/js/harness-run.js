@@ -115,20 +115,42 @@ var _harnessRunSeq = 0;
     return ['chat', 'preset', 'forge', 'apply', 'expand'].includes(phase) ? phase : 'normal';
   }
 
-  // 把上游/后端报错翻译成用户可读的提示
+  // 把上游/后端报错翻译成用户可读的提示（步骤 5：每类都说清「下一步做什么」）
   function _harnessErrorToHuman(text) {
-    const raw = String(text || '');
-    if (/FreeUsageLimit|Rate limit|429|限流/i.test(raw)) {
-      return '免费模型被限流（429）。请稍后再试，或在“模型设置”里切换到 hy3 模型';
+    const raw = String(text || '').trim();
+    if (!raw) return '模型没有返回结果，请重试或换一个模型';
+    if (/FreeUsageLimit|Rate limit|429|too many requests|quota|限流|额度/i.test(raw)) {
+      return '模型被限流或额度用尽（429）。请稍后重试，或到「模型设置」换一个模型';
     }
     if (/Model hy3 is not supported/i.test(raw)) {
-      return 'hy3 被发往了错误的端点（现已自动改用 OpenCode Go 端点），请重试；若仍失败，请在“模型设置”里选用 OpenCode Go · hy3';
+      return 'hy3 被发往了错误的端点（现已自动改用 OpenCode Go 端点），请重试；若仍失败，请在「模型设置」里选用 OpenCode Go · hy3';
     }
-    if (/Invalid API key|AuthError|Unauthorized|401/i.test(raw)) {
-      return '模型密钥无效或已失效（401）。请到「模型配置」检查该模型的 API Key；hy3 系模型的密钥由服务端 .env 提供';
+    if (/Invalid API key|AuthError|Unauthorized|Invalid credential|credential|token expired|invalid token|access token|bearer|\b40[13]\b|令牌|身份验证|鉴权|认证|密钥|无权限/i.test(raw)) {
+      return '模型密钥无效或已失效（401/403）。请到「模型配置」检查或更换该模型的 API Key；hy3 系模型的密钥由服务端 .env 提供';
     }
-    if (/timeout|Timed out|timed out|timedout/i.test(raw)) {
-      return '请求超时：hy3 是推理模型、响应较慢，请重试或稍等片刻';
+    if (/timeout|Timed out|timed out|timedout|超时|已停止/i.test(raw)) {
+      return '本次修改已停止：模型响应超时（上限 180 秒）。可重试；若反复超时，请换更快的模型或降低思考档';
+    }
+    if (/Unknown provider|base_url|not configured|请先配置|未配置|模型配置|Invalid model/i.test(raw)) {
+      return '模型配置不完整或不可用。请到「模型设置」检查 provider、模型名和 API 地址';
+    }
+    if (/\b400\b|Bad Request|invalid_request|请求参数|request invalid/i.test(raw)) {
+      return '模型拒绝了这次请求（400），通常是模型名或参数不匹配。请到「模型设置」核对后重试';
+    }
+    if (/\b50[0-4]\b|server_error|service unavailable|Upstream request failed|overloaded|上游模型不可用|模型不可用/i.test(raw)) {
+      return '模型服务暂时不可用（5xx）。请稍后重试，或到「模型设置」换一个模型';
+    }
+    if (/connection|network|Transport|connect|ECONN|fetch failed|网络|连接/i.test(raw)) {
+      return '连不上模型服务。请检查网络和「模型设置」里的 API 地址后重试';
+    }
+    if (/解析|parse|JSON|缺少有效内容|截断/i.test(raw)) {
+      return '模型输出无法解析，本次修改未生效。可直接重试，或换一个模型';
+    }
+    if (/快照过大|图太大|token|预算|上下文/i.test(raw)) {
+      return '画布内容太多，超出本次处理上限。请先选中局部节点或缩小范围后重试';
+    }
+    if (/内部错误|internal error|harness 内部/i.test(raw)) {
+      return 'Φ 内部出错，本次修改未生效。可重试；若反复出现，请点「复制错误详情」反馈';
     }
     return raw;
   }
@@ -830,7 +852,7 @@ var _harnessRunSeq = 0;
         _showHarnessRetry('审阅失败：' + human);
         // T95 前端半边：401/密钥这类配置问题在结果区额外留一张醒目卡片——重试气泡
         // 会随对话流滚走，而「去模型配置检查 Key」的路径不该丢失。
-        if (/401|密钥/.test(human)) _showHarnessErrorCard(human);
+        if (/401|403|密钥|鉴权|认证|Invalid API key|credential|模型配置|Unknown provider/i.test(human)) _showHarnessErrorCard(human);
         if (typeof window.clearGraphDiffHighlights === 'function') window.clearGraphDiffHighlights();
         if (typeof window.clearGraphHarnessPreview === 'function') window.clearGraphHarnessPreview();
         _harnessRemoveLiveBubble();

@@ -17,6 +17,7 @@ monkeypatch 到 tmp，绝不写真实日志。
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -615,6 +616,88 @@ def test_usage_entry_carries_session_and_event_id(client, monkeypatch):
     assert entry["session_id"] == SID
     assert entry["event_id"]
     assert entry["event_id"] == result["event_id"]
+    # 步骤 5：成功请求不带错误小类
+    assert entry["error_kind"] == ""
+
+
+def test_usage_entry_carries_error_kind():
+    """步骤 5：错误小类进 usage（auth/model_unavailable/timeout/parse...）。"""
+    def row(status, reason=""):
+        result = {"status": status, "phase": "normal"}
+        if reason:
+            result["errors"] = [{"reason": reason}]
+        return api_mod._usage_entry({"snapshot": {}}, result, 0.0, "review")
+
+    assert row("error", "上游返回 401: invalid api key")["error_kind"] == "auth"
+    assert row("error", "上游返回 503: service unavailable")["error_kind"] == "model_unavailable"
+    assert row("error", "请求超时：read timeout")["error_kind"] == "timeout"
+    assert row("error", "Unknown provider 'x' and no base_url provided")["error_kind"] == "model_config"
+    assert row("parse_error")["error_kind"] == "parse"
+    assert row("no_ops")["error_kind"] == ""
+
+
+def test_review_timeout_caps_wait_and_logs_error_kind(client, monkeypatch):
+    """步骤 5：单次 review 超 180s 上限即停，返回可重试的人话错误。"""
+    async def hang(**kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(api_mod, "review_graph", hang)
+    monkeypatch.setattr(api_mod, "REVIEW_TIMEOUT_SECONDS", 0.05)
+    captured: list = []
+    monkeypatch.setattr(api_mod, "_log_usage", lambda entry: captured.append(entry))
+
+    response = client.post("/api/harness/graph/review", json=review_payload())
+    assert response.status_code == 502, response.text
+    reason = response.json()["errors"][0]["reason"]
+    assert "已停止" in reason and "180" in reason, reason
+    assert captured and captured[0]["status"] == "error"
+    assert captured[0]["error_kind"] == "timeout"
+
+
+def test_review_stream_timeout_returns_error_result(client, monkeypatch):
+    """流式通道同样受硬上限约束：超时以 result 事件带内下发，连接不悬挂。"""
+    async def hang(**kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(api_mod, "review_graph", hang)
+    monkeypatch.setattr(api_mod, "REVIEW_TIMEOUT_SECONDS", 0.05)
+
+    result = None
+    with client.stream("POST", "/api/harness/graph/review",
+                       json=review_payload(stream=True)) as response:
+        assert response.status_code == 200
+        for line in response.iter_lines():
+            if isinstance(line, bytes):
+                line = line.decode("utf-8")
+            if not line.startswith("data: "):
+                continue
+            item = json.loads(line[len("data: "):])
+            if item.get("type") == "result":
+                result = item["data"]
+
+    assert result is not None and result["status"] == "error", result
+    assert "已停止" in result["errors"][0]["reason"]
+
+
+def test_resolve_timeout_returns_502(client, monkeypatch):
+    """resolve 小步骤单独 60s 上限，超时不拖住后面的 review。"""
+    async def hang(**kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(api_mod, "resolve_focus", hang)
+    monkeypatch.setattr(api_mod, "RESOLVE_TIMEOUT_SECONDS", 0.05)
+    captured: list = []
+    monkeypatch.setattr(api_mod, "_log_usage", lambda entry: captured.append(entry))
+
+    response = client.post("/api/harness/graph/resolve", json={
+        "session_id": SID,
+        "instruction": "把 A 和 B 连起来",
+        "snapshot": SNAPSHOT,
+        "model": MODEL,
+    })
+    assert response.status_code == 502, response.text
+    assert "已停止" in response.json()["errors"][0]["reason"]
+    assert captured and captured[0]["error_kind"] == "timeout"
 
 
 def test_no_ops_result_carries_view_scope_and_usage_reason(client, monkeypatch):

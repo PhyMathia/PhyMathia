@@ -420,6 +420,48 @@ class HarnessError(RuntimeError):
     pass
 
 
+# ---- 步骤 5（2026-12-12）：错误类型统一口径 ----
+# usage 行与事件日志共用这一份分类，别在各脚本里再写一套正则：
+# auth（鉴权）／rate_limit（限流）／timeout（超时）／model_unavailable（上游 5xx）／
+# model_config（provider/地址配置）／bad_request（400）／context_limit（快照/预算）／
+# internal（harness 自身异常）／parse（模型输出解析失败）。
+# 顺序即优先级：401/429/超时要先于泛化的 4xx/5xx；未知文本落 unknown。
+_ERROR_KIND_RULES = (
+    ("auth", re.compile(
+        r"\b40[13]\b|invalid api key|unauthorized|autherror|invalid credential|"
+        r"credential|token expired|invalid token|access token|bearer|"
+        r"令牌|身份验证|鉴权|认证|密钥|无权限", re.I)),
+    ("rate_limit", re.compile(
+        r"\b429\b|rate limit|freeusagelimit|too many requests|quota|限流|额度", re.I)),
+    ("timeout", re.compile(r"timeout|timed out|超时|已停止", re.I)),
+    ("model_config", re.compile(
+        r"unknown provider|base_url|not configured|请先配置|未配置|模型配置|"
+        r"invalid model", re.I)),
+    ("model_unavailable", re.compile(
+        r"\b50[0-4]\b|server_error|service unavailable|upstream request failed|"
+        r"overloaded|模型不可用|上游模型不可用", re.I)),
+    ("bad_request", re.compile(
+        r"\b400\b|bad request|invalid_request|请求参数|request invalid", re.I)),
+    ("context_limit", re.compile(r"快照过大|图太大|token|预算|上下文", re.I)),
+    ("internal", re.compile(r"内部错误|internal|nonetype|has no attribute", re.I)),
+    ("parse", re.compile(r"解析|parse|json|缺少有效内容|截断", re.I)),
+)
+
+
+def classify_harness_error(value: Any) -> str:
+    """把上游/内部错误文本归到稳定小类（见 _ERROR_KIND_RULES）。
+
+    只做文本归类，不改变抛错与重试语义；空文本返回空串（不算错误）。
+    """
+    text = str(value or "")
+    if not text.strip():
+        return ""
+    for kind, pattern in _ERROR_KIND_RULES:
+        if pattern.search(text):
+            return kind
+    return "unknown"
+
+
 # ---- T95 上游容错：瞬时失败静默重试 ----
 # 线上实测（1432 次调用 358 次失败）里 429/503 与网络超时占大头，属可自愈的
 # 瞬时故障；此前一律直接抛给用户。退避序列最多 2 次重试；Retry-After 优先，
@@ -562,7 +604,10 @@ def _sanitize_fallback_models(raw: Any) -> Optional[list]:
 
 
 # 值得换模型的状态码：鉴权（401 可能是该 key 对上游无效）、超时、限流、上游 5xx。
-# 400 不换——请求体/参数问题换谁都没用（T95 拍板）。
+# 400 不换——请求体/参数问题换谁都没用（T95 拍板）。步骤 5 复核：本口径已覆盖
+# 「模型不可用/鉴权失败」；无 status_code 的网络类按 _fallback_worthy 视为可换。
+# 注意超过单次 review 总时限时任务会被 api 层取消，来不及再走备用候选——这是
+# 硬上限的代价，不再为兜底把用户等待时间翻倍。
 _FALLBACK_STATUS_CODES = (401, 408, 429, 500, 502, 503, 504)
 
 

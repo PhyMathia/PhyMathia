@@ -257,6 +257,20 @@ class FallbackModelTest(unittest.TestCase):
         self.assertEqual(result["status"], "ok")
         self.assertEqual(result["fallback_used"], {"provider": "opencode", "model": "backup"})
 
+    def test_401_switches_to_backup_model(self):
+        """步骤 5 复核：鉴权失败是「明确不可用」，用户开了开关就换备用模型。"""
+        seen = []
+        result = _run_review(_switchable_fake(_http_error(401), seen), fallbacks=[dict(BACKUP)])
+        self.assertEqual(seen[-1], "backup")
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["fallback_used"]["model"], "backup")
+
+    def test_408_timeout_switches_to_backup_model(self):
+        seen = []
+        result = _run_review(_switchable_fake(_http_error(408), seen), fallbacks=[dict(BACKUP)])
+        self.assertEqual(seen[-1], "backup")
+        self.assertEqual(result["fallback_used"]["model"], "backup")
+
     def test_400_never_switches_model(self):
         seen = []
         with self.assertRaises(review_mod.HarnessError) as ctx:
@@ -364,6 +378,36 @@ class FallbackWorthyTest(unittest.TestCase):
             self.assertFalse(review_mod._fallback_worthy(err), status)
         # 无 status_code＝网络类，值得换模型
         self.assertTrue(review_mod._fallback_worthy(review_mod.HarnessError("connection reset")))
+
+
+class ErrorKindTest(unittest.TestCase):
+    """步骤 5：错误文本 → 稳定小类，供 usage/事件统计与前端文案分流。"""
+
+    def test_classifies_known_failures(self):
+        cases = {
+            "上游返回 401: {\"error\":{\"code\":\"401\"}}｜密钥可能已失效": "auth",
+            "Invalid credential": "auth",
+            "上游返回 403: forbidden": "auth",
+            "上游返回 429: rate limit": "rate_limit",
+            "FreeUsageLimitError": "rate_limit",
+            "请求超时：read timeout": "timeout",
+            "本次修改已停止：模型在 180 秒内没有完成。": "timeout",
+            "Unknown provider 'opencode-go' and no base_url provided": "model_config",
+            "上游返回 503: service unavailable": "model_unavailable",
+            "Upstream request failed: server_error": "model_unavailable",
+            "上游返回 400: invalid_request": "bad_request",
+            "快照过大，超过 token 预算": "context_limit",
+            "harness 内部错误: 'NoneType' object has no attribute 'get'": "internal",
+            "模型响应缺少有效内容": "parse",
+            "模型输出解析失败": "parse",
+        }
+        for text, expected in cases.items():
+            self.assertEqual(review_mod.classify_harness_error(text), expected, text)
+
+    def test_empty_and_unknown(self):
+        self.assertEqual(review_mod.classify_harness_error(""), "")
+        self.assertEqual(review_mod.classify_harness_error(None), "")
+        self.assertEqual(review_mod.classify_harness_error("something odd"), "unknown")
 
 
 class ReviewKwargsTest(unittest.TestCase):

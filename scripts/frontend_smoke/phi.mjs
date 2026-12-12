@@ -419,6 +419,30 @@ check('T95 401 醒目提示：通用文案（含密钥/模型配置）＋结果�
   return true;
 });
 
+check('步骤5 错误文案人话化：限流/鉴权/超时/配置/4xx/5xx/网络/解析都能看出下一步', () => {
+  const cases = [
+    ['FreeUsageLimitError: rate limit', /429|限流/],
+    ['上游返回 401: invalid api key', /密钥/],
+    ['上游返回 403: forbidden', /密钥|鉴权/],
+    ['请求超时：read timeout', /超时|已停止/],
+    ['本次修改已停止：模型在 180 秒内没有完成。', /超时|已停止/],
+    ["Unknown provider 'opencode-go' and no base_url provided", /模型配置|模型设置/],
+    ['上游返回 400: invalid_request', /400|拒绝/],
+    ['上游返回 503: service unavailable', /暂时不可用|5xx/],
+    ['connection reset by peer', /网络|连不上/],
+    ['模型输出解析失败：不是合法 JSON', /解析/],
+    ['快照过大，超过 token 预算', /画布内容太多|缩小范围/],
+    ["harness 内部错误: 'NoneType' object has no attribute 'get'", /内部出错/],
+  ];
+  for (const [raw, re] of cases) {
+    const human = sandbox._harnessErrorToHuman(raw);
+    if (!re.test(human)) throw new Error(raw + ' → ' + human);
+  }
+  const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
+  if (/hy3 是推理模型、响应较慢/.test(runSrc)) throw new Error('超时文案仍是 hy3 专属旧版');
+  return true;
+});
+
 check('T97 深度思考档位：五档循环回自动＋菜单行/Payload/存储键接线', () => {
   if (typeof sandbox._cycleHarnessThinking !== 'function' || typeof sandbox._harnessThinkingLevel !== 'function') {
     throw new Error('档位函数未暴露');

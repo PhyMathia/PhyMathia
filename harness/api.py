@@ -28,6 +28,7 @@ from .review import (
     MAX_TOKENS_HARD_CEILING,
     _sanitize_fallback_models,
     clamp_max_tokens,
+    classify_harness_error,
     harness_session_bucket,
     resolve_focus,
     review_graph,
@@ -55,6 +56,33 @@ def _safe_int(value, default: int) -> int:
 # 传输层故障才用真实状态码——坏 JSON 400、请求前提缺失/撤销与解析失败 400、
 # 模型侧失败(HarnessError) 502、本地内部异常 500。body 形状一字不变，只看
 # body 的旧客户端零影响。SSE 流一旦开始，错误只能作为 result 事件带内下发。
+
+# ---- 步骤 5（2026-12-12）：单次请求的硬时限 ----
+# 为什么不是「按阶段分别收紧」：后端会按指令重判相位（T82），payload.phase 只是
+# 模式锁，拿它算时限会在自动重判时失真。统一 180s 兜住 review 全链（含历史压缩、
+# 主生成、查询回灌、自检、复述确认），保证不会出现 900s 后才知道失败。
+# resolve 是改图前的小步骤，给 60s；超时前端已有「按当前图继续」的降级路径。
+REVIEW_TIMEOUT_SECONDS = 180.0
+RESOLVE_TIMEOUT_SECONDS = 60.0
+REVIEW_TIMEOUT_MESSAGE = (
+    "本次修改已停止：模型在 180 秒内没有完成。可重试；若反复超时，请换更快的模型"
+    "或降低思考档。"
+)
+RESOLVE_TIMEOUT_MESSAGE = (
+    "目标解析已停止：模型在 60 秒内没有完成。可重试；若反复超时，请换更快的模型。"
+)
+
+
+async def _with_deadline(coro, seconds: float, message: str):
+    """给一次 harness 调用套总时限；超时转成 HarnessError，走既有错误协议。
+
+    只加在 api 层，不改 _call_model 的共享重试语义（步骤 5 拍板）。超时会取消
+    底层任务，httpx 连接随之关闭，不会留下继续空烧的模型调用。
+    """
+    try:
+        return await asyncio.wait_for(coro, timeout=float(seconds))
+    except asyncio.TimeoutError as exc:
+        raise HarnessError(message) from exc
 
 
 # ===== 阶段 0：真实使用日志与反馈收集 =====
@@ -92,6 +120,18 @@ def _attach_view_scope(result: dict, payload: dict) -> None:
     })
 
 
+def _result_error_kind(result: dict) -> str:
+    """结果级错误分类（步骤 5）：usage 与事件共用，避免两处口径漂移。"""
+    status = str(result.get("status") or "")
+    if status == "parse_error":
+        return "parse"
+    if status not in ("error", "invalid"):
+        return ""
+    errors = result.get("errors") or []
+    first = errors[0] if errors and isinstance(errors[0], dict) else {}
+    return classify_harness_error(first.get("reason") or first.get("message") or "")
+
+
 def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
     try:
         snap = payload.get("snapshot") or {}
@@ -126,6 +166,10 @@ def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
         "ops_count": len(result.get("operations") or []),
         "warnings_count": len(result.get("warnings") or []),
         "error": first_error,
+        # 步骤 5：错误小类进 usage（auth/rate_limit/timeout/model_unavailable/
+        # model_config/bad_request/context_limit/internal/parse/unknown），
+        # 后续统计不必再靠正则猜。非错误状态为空串。
+        "error_kind": _result_error_kind(result),
         "latency_ms": round((time.time() - t0) * 1000),
         "model_calls": int(result.get("model_calls") or 0),
         "est_tokens": int((result.get("context_metrics") or {}).get("est_tokens") or 0),
@@ -187,6 +231,7 @@ def _log_review_event(payload: dict, result: dict, t0: float, endpoint: str, jou
         "summary": str(result.get("summary") or "")[:1000],
         "operations": result.get("operations") or [],
         "errors": errors[:20],
+        "error_kind": _result_error_kind(result),
         "warnings_count": len(result.get("warnings") or []),
         # 阶段2-1（2026-10-19）：warnings 明细入事件（此前只有条数）——记分牌二期
         # 的错误分桶（范围外剔除/工具解析失败/达成清单未达成）靠 index/op 归类；
@@ -309,7 +354,11 @@ async def _review_event_stream(payload: dict, kwargs: dict, journal: list):
             # Φ 分桶按会话（2026-10-01）：流式路径在任务内置桶（响应体在 handler
             # 返回后才迭代，handler 里置位赶不上）；_call_model 读取后消毒
             with harness_session_bucket(_payload_session(payload)):
-                result = await review_graph(progress=progress, **kwargs)
+                result = await _with_deadline(
+                    review_graph(progress=progress, **kwargs),
+                    REVIEW_TIMEOUT_SECONDS,
+                    REVIEW_TIMEOUT_MESSAGE,
+                )
             _attach_view_scope(result, payload)
             _log_review_event(payload, result, t0, "review", journal)
             _log_usage(_usage_entry(payload, result, t0, "review"))
@@ -393,7 +442,11 @@ async def graph_review(request: Request):
             )
         # Φ 分桶按会话（2026-10-01）：非流式路径在调用前置桶，_call_model 读取
         with harness_session_bucket(_payload_session(payload)):
-            result = await review_graph(**kwargs)
+            result = await _with_deadline(
+                review_graph(**kwargs),
+                REVIEW_TIMEOUT_SECONDS,
+                REVIEW_TIMEOUT_MESSAGE,
+            )
         _attach_view_scope(result, payload)
         _log_review_event(payload, result, t0, "review", journal)
         _log_usage(_usage_entry(payload, result, t0, "review"))
@@ -557,14 +610,18 @@ async def graph_resolve(request: Request):
         retries = _safe_int(payload.get("retries") or 2, 2)
         # Φ 分桶按会话（2026-10-01）：resolve 也走 _call_model，同款置桶
         with harness_session_bucket(_payload_session(payload)):
-            result = await resolve_focus(
-                snapshot=payload.get("snapshot"),
-                instruction=payload.get("instruction", ""),
-                model=payload.get("model"),
-                max_tokens=clamp_max_tokens(payload.get("max_tokens"), 900, MAX_TOKENS_HARD_CEILING),
-                context=context,
-                level=level,
-                retries=retries,
+            result = await _with_deadline(
+                resolve_focus(
+                    snapshot=payload.get("snapshot"),
+                    instruction=payload.get("instruction", ""),
+                    model=payload.get("model"),
+                    max_tokens=clamp_max_tokens(payload.get("max_tokens"), 900, MAX_TOKENS_HARD_CEILING),
+                    context=context,
+                    level=level,
+                    retries=retries,
+                ),
+                RESOLVE_TIMEOUT_SECONDS,
+                RESOLVE_TIMEOUT_MESSAGE,
             )
         _log_review_event(payload, result, t0, "resolve", [])
         _log_usage(_usage_entry(payload, result, t0, "resolve"))
