@@ -2753,6 +2753,26 @@ check('笔记本编辑模式（2026-10-10 ①）：总结类编辑升级全屏�
     if (drOverlay == null) throw new Error('直接回答应可进笔记本编辑');
     if (!String(drOverlay.innerHTML).includes('编辑：直接回答')) throw new Error('直答编辑层标题应为「编辑：直接回答」');
     sandbox.closeModuleNodeModal();
+    // 3c. 问题节点（2026-12-12）：手建卡进笔记本（卡面小输入框改长文憋屈，上游参考有用）；
+    // 消息派生卡正文在消息里，仍拒绝（走全屏渲染态编辑改 Φ 覆盖）
+    sandbox.editCustomNodeContent('q1');
+    const qOverlay = vm.runInContext('moduleNodeModalOverlay', sandbox);
+    if (qOverlay == null) throw new Error('问题节点应可进笔记本编辑');
+    if (!String(qOverlay.innerHTML).includes('编辑：问题')) throw new Error('问题编辑层标题应为「编辑：问题」');
+    if (!String(qOverlay.innerHTML).includes('什么是角动量守恒')) throw new Error('问题编辑层应预填现内容');
+    sandbox.closeModuleNodeModal();
+    const msgUserNode = { id: 'qm1', kind: 'user', messageIndex: 0, timestamp: 7, content: '' };
+    vm.runInContext('graphView.nodes.push(' + JSON.stringify(msgUserNode) + '); graphView.nodeById.qm1 = graphView.nodes[graphView.nodes.length - 1];', sandbox);
+    sandbox.editCustomNodeContent('qm1');
+    if (vm.runInContext('moduleNodeModalOverlay', sandbox) != null) throw new Error('消息派生问题节点不应进笔记本（正文在消息里）');
+    // 3d. 卡面头部（2026-12-12）：手建问题卡挂编辑铅笔＋两枚全屏钮；消息派生卡不挂
+    // 笔记本铅笔（正文在消息里），但全屏钮必须挂出来（旧取材只读 node.content 会漏）
+    const qHtml = String(sandbox._renderNodeHtml({ id: 'q1', kind: 'user', messageIndex: -1, timestamp: 1, content: '什么是角动量守恒' }, [], { portCounts: {}, inputPortCounts: {}, expandedAnswers: {} }));
+    if (!qHtml.includes('data-act="custom-edit"') || !qHtml.includes('title="编辑问题"')) throw new Error('手建问题卡头部缺编辑铅笔');
+    if (!qHtml.includes('data-act="fs-open"')) throw new Error('手建问题卡头部缺本页全屏钮');
+    const mqHtml = String(sandbox._renderNodeHtml({ id: 'qm2', kind: 'user', messageIndex: 0, timestamp: 2 }, [{ content: '消息问题' }], { portCounts: {}, inputPortCounts: {}, expandedAnswers: {} }));
+    if (mqHtml.includes('data-act="custom-edit"')) throw new Error('消息派生问题卡不应挂笔记本编辑铅笔');
+    if (!mqHtml.includes('data-act="fs-open"')) throw new Error('消息派生问题卡应挂本页全屏钮');
     // 4. 标签词表：有标题用标题（与喂料标签同源）
     if (sandbox._notebookSourceLabel({ kind: 'note', title: '光学' }) !== '光学') throw new Error('参考条目标签应优先标题');
     if (sandbox._notebookSourceLabel({ kind: 'user' }) !== '问题') throw new Error('user 条目标签应为「问题」');
@@ -2838,6 +2858,17 @@ check('节点全屏阅读（2026-10-10 ⑦）：内容节点头部纯图标双�
     // 4. 无内容不挂钮；viz 模块不重复挂（卡片工具栏自带全屏）
     if (sandbox._nodeFsTogglesHtml({ id: 'e1', kind: 'note', messageIndex: -1, content: '' }) !== '') throw new Error('无内容节点不应挂全屏钮');
     if (sandbox._nodeFsTogglesHtml({ id: 'v1', kind: 'module', moduleKey: 'viz', messageIndex: -1, content: 'x' }) !== '') throw new Error('viz 模块不应重复挂全屏钮');
+    // 4b. 问题节点（2026-12-12）：消息派生的根/追问卡正文住在消息里（没有 node.content），
+    //     旧取材只读 content → 有正文却挂不出本页全屏。手建卡个别文本落 label，同样兜底。
+    const msgUser = { id: 'q9', kind: 'user', messageIndex: 0, timestamp: 9, content: '' };
+    const userMsg = { content: '消息里的问题正文', timestamp: 9 };
+    if (!String(sandbox._nodeFsTogglesHtml(msgUser, userMsg)).includes('data-act="fs-open"')) {
+      throw new Error('消息派生问题节点应挂本页全屏钮');
+    }
+    if (sandbox._nodeFsSourceText(msgUser, userMsg) !== '消息里的问题正文') throw new Error('问题节点全屏取材应回落消息正文');
+    if (sandbox._nodeFsSourceText({ id: 'q8', kind: 'user', messageIndex: -1, content: '', label: 'label 里的问题' }, null) !== 'label 里的问题') {
+      throw new Error('问题节点全屏取材应回落 label');
+    }
     // 5. 新窗口：sessionStorage 交接按 token 分键＋打开 /content-preview.html?t=<token>（486 串窗）
     sandbox.openNodeNewWindow('nt9');
     const mOpen = String(openedUrl).match(/^\/content-preview\.html\?t=([A-Za-z0-9%_-]+)$/);

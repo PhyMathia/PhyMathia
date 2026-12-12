@@ -456,12 +456,16 @@ function deleteCustomNode(nodeId, pushUndo = true) {
 // 上游料现取自 _collectUpstreamPath——与 AI 总结生成时看到的是同一份，进编辑器即最新。
 // 此前形态是小弹窗＋纯 textarea（我的总结内联框只在空内容时出现），看不到上游。
 function _notebookEditableKind(node) {
-  return !!node && (node.kind === 'summary' || node.kind === 'note' || node.kind === 'direct' || (node.kind === 'answer' && node.manual));
+  // 问题节点（2026-12-12）：手建/端口预填的 user 卡也进笔记本——卡面只有一块小输入框，
+  // 长问题改起来憋屈；笔记本有左上游参考＋大书写区，与总结类同款。消息派生的 user 卡
+  // 由 editCustomNodeContent/saveCustomNodeContent 的 messageIndex 闸拒掉（正文在消息里，
+  // 走全屏渲染态编辑改 Φ 覆盖）。
+  return !!node && (node.kind === 'summary' || node.kind === 'note' || node.kind === 'direct' || (node.kind === 'answer' && node.manual) || node.kind === 'user');
 }
 
 // 笔记本编辑的历史摘要：品类名＋用户刚起的标题，历史面板里认得出改的是哪一颗
 function _notebookEditLabel(node, nextTitle) {
-  const kindLabel = node.kind === 'summary' ? 'AI 总结' : node.kind === 'note' ? '我的总结' : node.kind === 'direct' ? '直接回答' : '我的回答';
+  const kindLabel = node.kind === 'summary' ? 'AI 总结' : node.kind === 'note' ? '我的总结' : node.kind === 'direct' ? '直接回答' : node.kind === 'user' ? '问题' : '我的回答';
   const title = String(nextTitle || node.title || '').trim();
   return title ? kindLabel + '「' + title + '」' : kindLabel;
 }
@@ -512,7 +516,9 @@ function editCustomNodeContent(nodeId) {
   const node = _findGraphNode(nodeId);
   if (!node || node.messageIndex >= 0 || !_notebookEditableKind(node)) return;
   closeModuleNodeModal();
-  const title = node.kind === 'summary' ? '编辑：AI 总结' : node.kind === 'note' ? '编辑：我的总结' : node.kind === 'direct' ? '编辑：直接回答' : '编辑：我的回答';
+  const title = node.kind === 'summary' ? '编辑：AI 总结' : node.kind === 'note' ? '编辑：我的总结' : node.kind === 'direct' ? '编辑：直接回答' : node.kind === 'user' ? '编辑：问题' : '编辑：我的回答';
+  // 问题节点的标题只进全屏阅读标题（卡面正文始终是问题原文），别沿用「显示在节点上」的说明
+  const titleHint = node.kind === 'user' ? '标题（可选，用于全屏阅读标题）' : '标题（可选，显示在节点上、喂给下游 AI）';
   // 剔除节点自身：_collectUpstreamPath 的生成语义含自身（重生成要能看到上一版，
   // backlog T5 拍板保留），参考列只看「接进来的」上游
   const upstream = (typeof _collectUpstreamPath === 'function' ? _collectUpstreamPath(node) : [])
@@ -527,7 +533,7 @@ function editCustomNodeContent(nodeId) {
     + '<div class="graph-notebook-body">'
     + '<div class="graph-notebook-src-col"><div class="graph-notebook-col-title">上游参考</div>' + srcHtml + '</div>'
     + '<div class="graph-notebook-edit-col">'
-    + '<label for="customNodeTitleBox">标题（可选，显示在节点上、喂给下游 AI）</label>'
+    + '<label for="customNodeTitleBox">' + titleHint + '</label>'
     + '<input id="customNodeTitleBox" type="text" maxlength="24" placeholder="给这个节点起个名字" value="' + escapeHtml(node.title || '') + '">'
     + '<label for="customNodeContentBox">内容</label>'
     + '<textarea id="customNodeContentBox" rows="16">' + escapeHtml(node.content || '') + '</textarea>'
@@ -675,6 +681,13 @@ function _nodeFsSourceText(node, message) {
   }
   if (node.kind === 'module') {
     return typeof _nodeContent === 'function' ? (_nodeContent(message, node) || '') : (node.content || '');
+  }
+  // 问题节点（2026-12-12）：消息派生的根/追问节点正文住在消息里（没有 node.content），
+  // 手建/端口预填卡个别把文本落在 label 上。旧口径只读 node.content，这类问题节点
+  // 因此不挂全屏钮、全屏层也开不出正文。按 _nodeContent（含 Φ 覆盖）取，再回落 label。
+  if (node.kind === 'user') {
+    const text = typeof _nodeContent === 'function' ? (_nodeContent(message, node) || '') : (node.content || '');
+    return text || node.label || '';
   }
   // 空白节点（2026-10-24 T402）：全屏正文与卡面同口径剥 XML 分节，全屏里不该出现标签
   if (node.kind === 'blank') {

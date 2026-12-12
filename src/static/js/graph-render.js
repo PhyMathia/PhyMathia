@@ -1563,10 +1563,15 @@ function _renderNodeHtml(node, messages, state) {
   const statusHtml = _customNodeStatusHtml(node);
   const minimizeToggle = _graphMinimizeToggleHtml(node);
   const fsBtnsHtml = typeof _nodeFsTogglesHtml === 'function' ? _nodeFsTogglesHtml(node, message) : '';
+  // 笔记本编辑（custom-edit）：总结三兄弟＋我的回答＋问题节点（2026-12-12）。
+  // user 只在手建卡（messageIndex < 0）挂：消息派生根/追问卡的正文在消息里，
+  // 改起来走全屏渲染态编辑（写 Φ 覆盖），不该进「写 node.content」的笔记本弹层。
+  const notebookEditable = !!((node.kind === 'summary' || node.kind === 'note' || node.kind === 'direct'
+    || (node.kind === 'answer' && node.manual) || node.kind === 'user') && !(node.messageIndex >= 0));
   const editBtn = node.kind === 'module'
     ? '<button class="graph-node-edit-toggle" data-act="mod-edit" data-node-id="' + escapeHtml(node.id) + '" title="人工编辑模块"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>'
-    : (((node.kind === 'summary' || node.kind === 'note' || node.kind === 'direct' || (node.kind === 'answer' && node.manual)) && !(node.messageIndex >= 0))
-      ? '<button class="graph-node-edit-toggle" data-act="custom-edit" data-node-id="' + escapeHtml(node.id) + '" title="编辑内容（笔记本模式：左侧看上游原文）"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>'
+    : (notebookEditable
+      ? '<button class="graph-node-edit-toggle" data-act="custom-edit" data-node-id="' + escapeHtml(node.id) + '" title="' + (node.kind === 'user' ? '编辑问题' : '编辑内容（笔记本模式：左侧看上游原文）') + '"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.83 2.83 0 0 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>'
       : '');
   // 516：删除入口按节点来源二分——手工卡走 deleteCustomNode，消息派生卡走 graphModuleAction('delete')
   const deleteAct = node.messageIndex < 0 ? 'custom-del' : 'node-delete';
