@@ -22,7 +22,7 @@ node scripts/spike_viz_phi/probe_viz_phi.mjs
 
 ## 实测结果（2026-12-12，本机 headless Chromium）
 
-22 项全过（A 10 / B 8 / C 6）。
+25 项全过（A 10 / B 8 / C 7）。
 
 - **A**：`600×300` 容器截图 `600×300`；直接截 `body` 得 iframe 视口尺寸 `700×400`（视口内
   内容完整，2D/WebGL 像素都在）。**结论：自动截图可行，风险 A/B 降级为「按需加载 + 视口

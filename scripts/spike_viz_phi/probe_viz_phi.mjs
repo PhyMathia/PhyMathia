@@ -302,6 +302,24 @@ async function main() {
 
     // ================= 探针 C =================
     console.log('\n=== 探针 C：父页面 Painterro 标注器 ===');
+    const assets = await page.evaluate(async (b) => {
+      const urls = [
+        '/vendor/painterro/css/styles.css',
+        '/vendor/painterro/css/checkers.svg',
+        '/vendor/painterro/css/icons/ptroiconfont.css',
+        '/vendor/painterro/css/icons/ptroiconfont.woff',
+        '/vendor/painterro/css/icons/ptroiconfont.ttf',
+      ];
+      const out = {};
+      for (const u of urls) {
+        try { const r = await fetch(b + u); out[u] = { status: r.status, type: r.headers.get('content-type') || '' }; }
+        catch (e) { out[u] = { status: String(e), type: '' }; }
+      }
+      return out;
+    }, base);
+    const badAssets = Object.entries(assets).filter(([, v]) => v.status !== 200);
+    check('C0 Painterro 静态资产全部 200', badAssets.length === 0,
+      badAssets.length ? JSON.stringify(badAssets) : `${Object.keys(assets).length} 个`);
     await page.addStyleTag({ url: base + '/vendor/painterro/css/styles.css' });
     await page.addStyleTag({ url: base + '/vendor/painterro/css/icons/ptroiconfont.css' });
     await page.addScriptTag({ url: base + '/vendor/painterro/painterro.min.js' });
