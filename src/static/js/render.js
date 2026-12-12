@@ -4,6 +4,10 @@ const _vizSlotKeys = {};     // 渲染上下文+代码块序号 -> vizId：流�
 const _vizContentIndex = {}; // 内容 hash -> vizId：跨渲染去重（切回会话重放历史时不重复占用内存）
 const _vizHashOfId = {};     // vizId -> 当前内容 hash：覆盖更新时同步修正 _vizContentIndex
 const _vizLastUsed = {};     // vizId -> 最近使用时间戳，LRU 清理依据
+// vizId -> { timestamp, moduleKey }：这张卡是哪条助手消息渲染出来的。
+// Φ 可视化助手要按 vizId 反查原文（答疑上下文 / 后续改图写回）；同一条消息在
+// 画布与节点全屏各渲染一次时这两项相同，覆盖写无害。
+const _vizOwner = {};
 let _vizSeq = 0;
 const VIZ_STORE_MAX_ENTRIES = 60;    // 常驻上限（页面同时可见的卡片远少于此）
 const VIZ_PRUNE_MIN_AGE_MS = 60000;  // 保护期：刚生成、innerHTML 尚未挂到 DOM 的条目不会被误删
@@ -41,6 +45,7 @@ function pruneVizStore() {
     const h = _vizHashOfId[id];
     if (h && _vizContentIndex[h] === id) delete _vizContentIndex[h];
     delete _vizHashOfId[id];
+    delete _vizOwner[id];
   }
   for (const k in _vizSlotKeys) if (doomed.has(_vizSlotKeys[k])) delete _vizSlotKeys[k];
 }
@@ -98,7 +103,7 @@ function _sanitizeVizHtml(html) {
     .replace(/\bwindow\.close\s*\(/g, '/* removed */(');
 }
 
-function buildVizCard(htmlContent, vizId) {
+function buildVizCard(htmlContent, vizId, owner) {
   const safe = _sanitizeVizHtml(htmlContent);
   // 注入公式桥接 + 主题桥接脚本（在 sanitize 之后，避免被清理）：
   // 公式桥接：iframe 与主页面 KaTeX 隔离，统一注入本地 KaTeX auto-render，
@@ -107,15 +112,21 @@ function buildVizCard(htmlContent, vizId) {
   // 加载时读取父主题，设置 data-theme 并尝试调用页面内主题机制
   // 注意：必须用函数形式的 replace——字符串替换里 $$ 是特殊模式（转义为单个 $），
   // 会把桥接脚本的 $$ 定界符吞掉一个，导致可视化内公式全部渲染失败
-  let finalHtml = safe.replace(/<\/head>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + '</head>');
+  let finalHtml = safe.replace(/<\/head>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + '</head>');
   if (finalHtml === safe) {
-    finalHtml = safe.replace(/<\/body>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + '</body>');
+    finalHtml = safe.replace(/<\/body>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + '</body>');
   }
   if (finalHtml === safe) {
-    finalHtml = safe + _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE;
+    finalHtml = safe + _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE;
   }
   _vizStore[vizId] = finalHtml;  // 保存（含桥接脚本）供全屏/复制/新标签页使用
   _vizLastUsed[vizId] = Date.now();
+  if (owner) {
+    _vizOwner[vizId] = {
+      timestamp: String(owner.timestamp || ''),
+      moduleKey: String(owner.moduleKey || ''),
+    };
+  }
 
   const isTall = safe.length > 8000 || /canvas|svg|three|chart|d3/i.test(safe);
   const heightClass = isTall ? ' viz-iframe-tall' : '';
@@ -127,6 +138,12 @@ function buildVizCard(htmlContent, vizId) {
     + '<div class="viz-toolbar">'
     + '<span class="viz-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 3v18"/></svg> 交互式可视化</span>'
     + '<div class="viz-actions">'
+    // Φ 可视化助手（2026-12-12）：面板与元素选择入口。函数缺席（viewer 只读子集）
+    // 时整组不渲染，避免查看器里点出 ReferenceError。
+    + (typeof window !== 'undefined' && typeof window.vizPhiPanelFromButton === 'function'
+      ? '<button class="viz-btn viz-phi-btn" onclick="vizPhiPanelFromButton(this)" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
+        + '<button class="viz-btn viz-phi-pick-btn" onclick="vizPhiPickFromButton(this)" title="选择元素" aria-label="选择元素">' + (UI_ICON_SVG.pointer || '◎') + '</button>'
+      : '')
     + '<button class="viz-btn" onclick="toggleVizFullscreen(\'' + vizId + '\')" title="全屏查看">' + UI_ICON_SVG.expand + '</button>'
     + '<button class="viz-btn" onclick="copyVizCode(\'' + vizId + '\')" title="复制源码">' + UI_ICON_SVG.copy + '</button>'
     + '<button class="viz-btn" onclick="openVizNewTab(\'' + vizId + '\')" title="新标签页打开">' + UI_ICON_SVG.external + '</button>'
@@ -295,6 +312,336 @@ const _VIZ_CHECK_BRIDGE = '<script>(function(){'
   + '},SAMPLE_MS);'
   + '}'
   + '})();<\/script>';
+
+// ====== 可视化 iframe Φ 桥（第四座桥，2026-12-12） ======
+// 父页面看不见 sandbox iframe 内部（allow-scripts 无 allow-same-origin），元素选择、
+// 运行时错误采集、截图都必须在 iframe 内完成再 postMessage 回传。本桥只做第 1–2 期
+// 的范围：握手、运行错误、点选高亮与元素采集；截图在第 4 期接 SnapDOM。
+// 安全边界：不读 cookie/localStorage/token；input 的 value 一律不取；HTML 摘要先克隆
+// 再删 script/style/link/meta/iframe/object/embed/noscript/template、全体 on* 与
+// href/src 里的 javascript:、textarea 文本，最后截断 600 字符。桥自己画的高亮框
+// 全部带 data-pm-phi-ignore，elementFromPoint 命中后直接忽略。
+// String.raw：桥内正则的 \s/\d 保持字面反斜杠；结尾 </script> 在 raw 外拼接。
+const _VIZ_PHI_BRIDGE = String.raw`<script>(function(){
+if(window.__pmVizPhiBooted)return;window.__pmVizPhiBooted=true;
+var BASE=` + JSON.stringify(_VIZ_ASSET_BASE) + String.raw`;
+var TYPE="phymathia-viz-phi",CMD="phymathia-viz-phi-cmd";
+var selectOn=false,hoverEl=null,hoverBox=null,hoverLabel=null,pickStyle=null;
+var boxes={},boxTimer=0,selBound=false,errors=[],seenErr={},swallowClickUntil=0;
+function post(p){try{p.type=TYPE;window["parent"].postMessage(p,"*");}catch(e){}}
+function clamp(s,n){s=String(s==null?"":s);return s.length>n?s.slice(0,n)+"…":s;}
+function cssEscape(v){
+  var s=String(v);
+  try{if(window.CSS&&typeof window.CSS.escape==="function")return window.CSS.escape(s);}catch(e){}
+  return s.replace(/([^a-zA-Z0-9_-])/g,"\\$1").replace(/^(-?[0-9])/,"\\3$1 ");
+}
+function cssPath(el){
+  var parts=[];
+  while(el&&el.nodeType===1&&el!==document.documentElement){
+    var tag=String(el.tagName||"").toLowerCase();
+    if(el.id){
+      var idSel="#"+cssEscape(el.id);
+      try{if(document.querySelectorAll(idSel).length===1){parts.unshift(idSel);break;}}catch(e){}
+    }
+    var p=el.parentElement;
+    if(!p){parts.unshift(tag);break;}
+    var idx=1,sib=el;
+    while((sib=sib.previousElementSibling)){if(sib.tagName===el.tagName)idx++;}
+    parts.unshift(tag+":nth-of-type("+idx+")");
+    el=p;
+  }
+  return parts.join(" > ")||"body";
+}
+function unique(sel,el){try{var hits=document.querySelectorAll(sel);return hits.length===1&&hits[0]===el;}catch(e){return false;}}
+function pickSelector(el){
+  if(el.id){var idSel="#"+cssEscape(el.id);try{if(unique(idSel,el))return idSel;}catch(e){}}
+  if(window.PMFinder&&typeof window.PMFinder.finder==="function"){
+    try{var f=window.PMFinder.finder(el,{root:document.body||document.documentElement,timeoutMs:800});if(f&&unique(f,el))return f;}catch(e){}
+  }
+  return cssPath(el);
+}
+function safeSummary(el){
+  var clone=el.cloneNode(true);
+  var drop=clone.querySelectorAll("script,style,link,meta,iframe,object,embed,noscript,template");
+  for(var i=0;i<drop.length;i++)if(drop[i].parentNode)drop[i].parentNode.removeChild(drop[i]);
+  var all=[clone].concat(Array.prototype.slice.call(clone.querySelectorAll("*")));
+  for(var k=0;k<all.length;k++){
+    var n=all[k];if(!n.attributes)continue;
+    var rm=[];
+    for(var x=0;x<n.attributes.length;x++){
+      var at=n.attributes[x],name=at.name,val=String(at.value||"");
+      if(/^on/i.test(name))rm.push(name);
+      else if(/^(href|src|action|xlink:href|srcdoc)$/i.test(name)&&/^\s*javascript:/i.test(val))rm.push(name);
+      else if(/^value$/i.test(name))rm.push(name);
+    }
+    for(var y=0;y<rm.length;y++)n.removeAttribute(rm[y]);
+    if(String(n.tagName||"").toUpperCase()==="TEXTAREA")n.textContent="";
+    if(String(n.tagName||"").toUpperCase()==="INPUT")n.removeAttribute("value");
+  }
+  var html=clone.outerHTML||"";
+  return html.length>600?html.slice(0,600)+"…":html;
+}
+function collect(el){
+  if(!el||el.nodeType!==1)return null;
+  try{if(el.closest&&el.closest("[data-pm-phi-ignore]"))return null;}catch(e){}
+  var r=el.getBoundingClientRect();
+  var text="";
+  try{text=(el.innerText||el.textContent||"").trim().replace(/\s+/g," ");}catch(e){}
+  var sel=pickSelector(el);
+  return {
+    selector:sel,
+    unique:unique(sel,el),
+    htmlSummary:safeSummary(el),
+    text:clamp(text,200),
+    tagName:String(el.tagName||"").toUpperCase(),
+    attrs:{id:String(el.id||""),class:(el.getAttribute?String(el.getAttribute("class")||""):"")},
+    rect:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)},
+    path:cssPath(el),
+    pageTitle:String(document.title||""),
+    pickedAt:Date.now()
+  };
+}
+function makeBox(cls){
+  var b=document.createElement("div");
+  b.className=cls;
+  b.setAttribute("data-pm-phi-ignore","1");
+  b.style.cssText="position:fixed;z-index:2147483646;pointer-events:none;box-sizing:border-box;display:none;border-radius:3px;";
+  (document.body||document.documentElement).appendChild(b);
+  return b;
+}
+function updateBox(box,el){
+  if(!box||!el){if(box)box.style.display="none";return false;}
+  var r=el.getBoundingClientRect();
+  if(!r||r.width<=0||r.height<=0){box.style.display="none";return false;}
+  box.style.left=r.left+"px";
+  box.style.top=r.top+"px";
+  box.style.width=r.width+"px";
+  box.style.height=r.height+"px";
+  box.style.display="block";
+  return true;
+}
+function ensureHover(){
+  if(!hoverBox){
+    hoverBox=makeBox("__pm_phi_hover");
+    hoverBox.style.border="1.5px solid #4a9eff";
+    hoverBox.style.background="rgba(74,158,255,.12)";
+    hoverBox.style.boxShadow="0 0 0 1px rgba(74,158,255,.35)";
+  }
+  if(!hoverLabel){
+    hoverLabel=makeBox("__pm_phi_label");
+    hoverLabel.style.background="rgba(17,24,39,.92)";
+    hoverLabel.style.color="#e8f1ff";
+    hoverLabel.style.border="1px solid rgba(74,158,255,.55)";
+    hoverLabel.style.font="11px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace";
+    hoverLabel.style.padding="2px 6px";
+    hoverLabel.style.width="auto";
+    hoverLabel.style.height="auto";
+  }
+}
+function showHover(el){
+  ensureHover();
+  if(!updateBox(hoverBox,el)){hideHover();return;}
+  var r=el.getBoundingClientRect();
+  var label=String(el.tagName||"").toLowerCase();
+  if(el.id)label+="#"+el.id;
+  else {var cls=String(el.getAttribute("class")||"").trim().split(/\s+/)[0];if(cls)label+="."+cls;}
+  hoverLabel.textContent=label;
+  hoverLabel.style.left=r.left+"px";
+  hoverLabel.style.top=Math.max(0,r.top-20)+"px";
+  hoverLabel.style.display="block";
+}
+function hideHover(){
+  if(hoverBox)hoverBox.style.display="none";
+  if(hoverLabel)hoverLabel.style.display="none";
+}
+function ensurePickStyle(){
+  if(pickStyle)return;
+  pickStyle=document.createElement("style");
+  pickStyle.setAttribute("data-pm-phi-ignore","1");
+  pickStyle.textContent="html.__pm-phi-picking,html.__pm-phi-picking *{cursor:crosshair !important}";
+  (document.head||document.documentElement).appendChild(pickStyle);
+}
+function refreshBoxes(){
+  for(var sel in boxes){try{var el=document.querySelector(sel);updateBox(boxes[sel],el);}catch(e){updateBox(boxes[sel],null);}}
+}
+function startBoxTimer(){
+  if(boxTimer)return;
+  boxTimer=setInterval(function(){
+    var any=false;for(var k in boxes){any=true;break;}
+    if(!any){clearInterval(boxTimer);boxTimer=0;return;}
+    refreshBoxes();
+  },700);
+}
+function highlight(sel,scroll){
+  if(!sel)return false;
+  var el=null;
+  try{el=document.querySelector(sel);}catch(e){}
+  if(!el){if(boxes[sel]){boxes[sel].style.display="none";}return false;}
+  if(!boxes[sel]){
+    var b=makeBox("__pm_phi_keep");
+    b.style.border="2px dashed rgba(74,158,255,.95)";
+    b.style.background="rgba(74,158,255,.06)";
+    boxes[sel]=b;
+  }
+  if(scroll){try{el.scrollIntoView({block:"nearest",inline:"nearest"});}catch(e){}}
+  updateBox(boxes[sel],el);
+  startBoxTimer();
+  return true;
+}
+function clearHighlights(){
+  for(var sel in boxes){var b=boxes[sel];if(b&&b.parentNode)b.parentNode.removeChild(b);}
+  boxes={};
+}
+function onMove(ev){
+  if(!selectOn)return;
+  var el=null;
+  try{el=document.elementFromPoint(ev.clientX,ev.clientY);}catch(e){}
+  if(!el||el===document.documentElement||el===document.body){hideHover();return;}
+  try{if(el.closest&&el.closest("[data-pm-phi-ignore]")){hideHover();return;}}catch(e){}
+  hoverEl=el;showHover(el);
+}
+function onDown(ev){
+  if(!selectOn)return;
+  ev.preventDefault();ev.stopPropagation();
+}
+function onUp(ev){
+  if(!selectOn)return;
+  ev.preventDefault();ev.stopPropagation();
+  var el=ev.target;
+  try{if(el&&el.closest&&el.closest("[data-pm-phi-ignore]"))return;}catch(e){}
+  var info=collect(el);
+  // 点选完成后的那次 click 不能落到页面自己身上（否则选按钮＝顺手触发按钮）。
+  // click 监听常驻（不随 select 开关解绑），用时间窗吞掉紧随 pointerup 的一发。
+  swallowClickUntil=Date.now()+600;
+  exitSelect();
+  if(info)post({op:"picked",element:info});
+}
+function onClick(ev){
+  if(selectOn){ev.preventDefault();ev.stopPropagation();return;}
+  if(swallowClickUntil&&Date.now()<swallowClickUntil){
+    swallowClickUntil=0;
+    ev.preventDefault();ev.stopPropagation();
+  }
+}
+function onKey(ev){
+  if(!selectOn)return;
+  if(ev.key==="Escape"){ev.preventDefault();ev.stopPropagation();exitSelect();}
+}
+function onViewport(){
+  if(selectOn)hideHover();
+  refreshBoxes();
+}
+function bindSelect(){
+  if(selBound)return;
+  selBound=true;
+  window.addEventListener("pointermove",onMove,true);
+  window.addEventListener("pointerdown",onDown,true);
+  window.addEventListener("pointerup",onUp,true);
+  window.addEventListener("keydown",onKey,true);
+  window.addEventListener("scroll",onViewport,true);
+  window.addEventListener("resize",onViewport,true);
+}
+function unbindSelect(){
+  if(!selBound)return;
+  selBound=false;
+  window.removeEventListener("pointermove",onMove,true);
+  window.removeEventListener("pointerdown",onDown,true);
+  window.removeEventListener("pointerup",onUp,true);
+  window.removeEventListener("keydown",onKey,true);
+  window.removeEventListener("scroll",onViewport,true);
+  window.removeEventListener("resize",onViewport,true);
+}
+function enterSelect(){
+  if(selectOn)return;
+  if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",function(){enterSelect();});return;}
+  selectOn=true;
+  hoverEl=null;
+  ensurePickStyle();
+  try{document.documentElement.classList.add("__pm-phi-picking");}catch(e){}
+  bindSelect();
+  post({op:"select-state",on:true});
+}
+function exitSelect(){
+  if(!selectOn)return;
+  selectOn=false;
+  hideHover();
+  unbindSelect();
+  try{document.documentElement.classList.remove("__pm-phi-picking");}catch(e){}
+  post({op:"select-state",on:false});
+}
+function ensureFinder(next){
+  if(window.PMFinder&&typeof window.PMFinder.finder==="function"){next();return;}
+  var s=document.createElement("script");
+  s.src=BASE+"/vendor/finder/finder.js";
+  s.onload=function(){next();};
+  s.onerror=function(){next();};
+  (document.head||document.documentElement).appendChild(s);
+}
+function reportError(message,stack,source){
+  var key=String(message||"")+"|"+String(source||"");
+  if(seenErr[key])return;
+  seenErr[key]=1;
+  var e={message:clamp(message||"未知错误",500),stack:clamp(stack||"",2000),source:clamp(source||"",200),at:Date.now()};
+  errors.push(e);
+  if(errors.length>20)errors.shift();
+  post({op:"error",error:e});
+}
+// click 监听常驻：点选后的同一次点击要在捕获阶段吞掉（见 onUp/onClick）。
+window.addEventListener("click",onClick,true);
+window.addEventListener("error",function(ev){
+  try{
+    if(ev&&ev.error)reportError(ev.error.message||ev.message,ev.error.stack||"",ev.filename?ev.filename+":"+ev.lineno:"");
+    else if(ev&&ev.message)reportError(ev.message,"",ev.filename?ev.filename+":"+ev.lineno:"");
+  }catch(e){}
+},true);
+window.addEventListener("unhandledrejection",function(ev){
+  try{
+    var r=ev&&ev.reason;
+    reportError((r&&r.message)||String(r||"未处理的 Promise 拒绝"),(r&&r.stack)||"","unhandledrejection");
+  }catch(e){}
+},true);
+var origConsoleError=console.error;
+if(typeof origConsoleError==="function"){
+  console.error=function(){
+    try{
+      var parts=[];
+      for(var i=0;i<arguments.length;i++){var a=arguments[i];parts.push(a&&a.stack?a.stack:String(a));}
+      reportError(parts.join(" "),"","console.error");
+    }catch(e){}
+    return origConsoleError.apply(console,arguments);
+  };
+}
+function ready(){
+  post({op:"ready",title:String(document.title||""),url:(function(){try{return String(location.href||"");}catch(e){return"";}})()});
+}
+if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",ready);}else{ready();}
+window.addEventListener("message",function(ev){
+  var d=ev&&ev.data;
+  if(!d||d.type!==CMD)return;
+  var op=d.op;
+  if(op==="select"){
+    if(d.on){ensureFinder(function(){enterSelect();});}
+    else{exitSelect();}
+  }else if(op==="highlight"){
+    var ok=highlight(String(d.selector||""),d.scroll!==false);
+    post({op:"highlight-result",selector:String(d.selector||""),alive:ok});
+  }else if(op==="restore-highlights"){
+    clearHighlights();
+    var list=Array.isArray(d.selectors)?d.selectors:[];
+    for(var i=0;i<list.length;i++){
+      var sel=String(list[i]||"");
+      var alive=highlight(sel,false);
+      post({op:"highlight-result",selector:sel,alive:alive});
+    }
+  }else if(op==="clear-highlights"){
+    clearHighlights();
+  }else if(op==="get-errors"){
+    post({op:"errors",errors:errors.slice(-20)});
+  }else if(op==="ping"){
+    ready();
+  }
+},false);
+})();` + '</script>';
 
 // 父页面主题切换时，向所有可视化 iframe（含全屏 iframe）广播
 // （第四轮曾拆成全屏/卡片两路配合 ui.js 延后 250ms 广播卡片，同批撤回——iframe 本就在
@@ -571,13 +918,26 @@ function _initVizIframes(container, opts) {
 // 否则全屏按钮在查看器里点了直接 null.srcdoc 报错（用户单文件实测踩过）
 function _ensureVizFullscreenOverlay() {
   let overlay = document.getElementById('vizFullscreenOverlay');
-  if (overlay) return overlay;
+  if (overlay) {
+    // 静态 HTML 里没带 Φ 入口（老缓存页/查看器）：补在关闭按钮前，保持
+    // 「标题 · 角标 · Φ · 选择元素 · 关闭」的顺序；hidden 由打开时刷新。
+    const bar = overlay.querySelector('.viz-fullscreen-bar');
+    const close = bar && bar.querySelector('.viz-fullscreen-close');
+    if (bar && close && !bar.querySelector('.viz-phi-fs-btn')) {
+      close.insertAdjacentHTML('beforebegin',
+        '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'panel\')" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
+        + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'pick\')" title="选择元素" aria-label="选择元素">◎</button>');
+    }
+    return overlay;
+  }
   overlay = document.createElement('div');
   overlay.className = 'viz-fullscreen-overlay';
   overlay.id = 'vizFullscreenOverlay';
   overlay.innerHTML = '<div class="viz-fullscreen-bar aurora-glass aurora-glass--panel">'
     + '<span class="viz-fullscreen-title" id="vizFullscreenTitle">交互式可视化</span>'
     + '<span class="viz-check-badge" id="vizFullscreenCheckBadge" style="display:none"></span>'
+    + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'panel\')" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
+    + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'pick\')" title="选择元素" aria-label="选择元素">◎</button>'
     + '<button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">✕ 退出全屏</button>'
     + '</div>'
     + '<iframe class="viz-fullscreen-iframe" id="vizFullscreenIframe" sandbox="allow-scripts"></iframe>';
@@ -591,14 +951,19 @@ function toggleVizFullscreen(vizId) {
   const overlay = _ensureVizFullscreenOverlay();
   const iframe = document.getElementById('vizFullscreenIframe');
   iframe.srcdoc = html;
+  overlay.dataset.vizId = vizId;
   overlay.classList.add('active');
+  if (typeof window.vizPhiRefreshFullscreenBar === 'function') window.vizPhiRefreshFullscreenBar();
+  if (typeof window.vizPhiFullscreenOpened === 'function') window.vizPhiFullscreenOpened();
 }
 
 function closeVizFullscreen() {
   const overlay = document.getElementById('vizFullscreenOverlay');
   if (!overlay) return;
+  if (typeof window.vizPhiClosePanel === 'function') window.vizPhiClosePanel();
   const iframe = document.getElementById('vizFullscreenIframe');
   overlay.classList.remove('active');
+  delete overlay.dataset.vizId;
   iframe.srcdoc = '';
 }
 
@@ -1057,7 +1422,10 @@ function renderMarkdown(text, renderCtx = {}) {
     }
     _vizHashOfId[vizId] = contentHash;
     _vizContentIndex[contentHash] = vizId;
-    return buildVizCard(decodedHtml, vizId);
+    return buildVizCard(decodedHtml, vizId, {
+      timestamp: renderCtx.parentId || '',
+      moduleKey: renderCtx.sourceModule || '',
+    });
   });
   pruneVizStore();
   // 为 .html 链接添加 target="_blank" 和 download 属性

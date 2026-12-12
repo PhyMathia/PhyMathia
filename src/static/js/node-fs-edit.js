@@ -112,7 +112,7 @@ function _nodeFsEditMermaidMd(el) {
 }
 
 // viz 源码：卡片 id 就是 _vizStore 的键。_vizStore 里存的是「净化原码＋桥接脚本」的
-// 成品 iframe 源（公式/主题/检查三座桥由 buildVizCard 注入），写回原文必须剥掉桥——
+// 成品 iframe 源（公式/主题/检查/Φ 四座桥由 buildVizCard 注入），写回原文必须剥掉桥——
 // 不然保存的源码里长出桥接脚本，下次渲染再注入一遍就是双重桥。
 function _nodeFsEditVizMd(el) {
   const id = el && el.id;
@@ -125,6 +125,7 @@ function _nodeFsEditVizMd(el) {
     if (typeof _VIZ_MATH_BRIDGE === 'string') strip(_VIZ_MATH_BRIDGE);
     if (typeof _VIZ_THEME_BRIDGE === 'string') strip(_VIZ_THEME_BRIDGE);
     if (typeof _VIZ_CHECK_BRIDGE === 'string') strip(_VIZ_CHECK_BRIDGE);
+    if (typeof _VIZ_PHI_BRIDGE === 'string') strip(_VIZ_PHI_BRIDGE);
   } catch (e) { /* 认不出桥就整段原样 */ }
   return html.trim() ? '```html\n' + html.replace(/\n+$/, '') + '\n```' : '';
 }

@@ -313,6 +313,10 @@ function setNodeEditEngineMode(mode) {
     return true;
   } catch (e) { return false; }
 }
+// Φ 可视化助手面板会话（按 vizId 追加后缀）：消息/元素标签/运行错误。
+// 2026-12-12 第 1–2 期：面板与元素选择器先落，改图与截图的会话同样住这个键。
+const STORAGE_KEY_VIZ_PHI = 'phymathia_viz_phi_';
+
 // 划词助手设置（2026-11-24 用户拍板六键，设置→划词助手）：全局键，经账号垫片自然分账号。
 // 全部缺键＝默认行为（总开关/两位置/四按钮＝开、问句＝内置默认、行数＝3），老用户界面零变化。
 // 读侧统一走下面四个函数，别在各调用点自己 getItem 比字符串。

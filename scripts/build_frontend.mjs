@@ -26,6 +26,11 @@ const entries = [
   'send-queue.js',
   'tasks.js',
   'render.js',
+  // Φ 可视化助手（2026-12-12，第 1–2 期）：可视化卡片旁的答疑面板＋元素选择器。
+  // 只运行期调用 render.js 的 _vizMountSrcdoc / parseXmlSections 与 models.js 的
+  // proxyChatWithModel（函数提升/运行期取用），加载期只注册 message 监听与 window 导出。
+  // viewer 子集不载——render.js 用 typeof window.vizPhiPanelFromButton 守卫入口。
+  'viz-phi.js',
   // 进度胶囊的「工作中」粒子图标（2026-11-18）：105 点在球面 ↔ Φ 之间 morph 的 SVG 小图标，
   // 自带 DOMContentLoaded 初始化＋观察胶囊 .active，加载期零依赖；紧跟 chat.js（胶囊行为都在那）。
   'particle-glyph.js',
@@ -248,6 +253,7 @@ const cssAssets = [
   ['css/styles.css', 'dist/styles.min.css', /href="\/dist\/styles(?:\.min)?\.css(\?v=)[0-9A-Za-z]+"/],
   ['css/styles-panels.css', 'dist/styles-panels.min.css', /href="\/dist\/styles-panels(?:\.min)?\.css(\?v=)[0-9A-Za-z]+"/],
   ['css/graph-override.css', 'dist/graph-override.min.css', /href="\/dist\/graph-override(?:\.min)?\.css(\?v=)[0-9A-Za-z]+"/],
+  ['css/viz-phi.css', 'dist/viz-phi.min.css', /href="\/dist\/viz-phi(?:\.min)?\.css(\?v=)[0-9A-Za-z]+"/],
   ['phi/phi-pet.css', 'dist/phi-pet.min.css', /href="\/dist\/phi-pet(?:\.min)?\.css(\?v=)[0-9A-Za-z]+"/],
 ];
 try {
