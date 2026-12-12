@@ -384,6 +384,7 @@ let harnessLastAppliedReport = null;
       + '<button type="button" onclick="fillHarnessRecipeBrief(\'formula\')">公式理解</button>'
       + '<button type="button" onclick="fillHarnessRecipeBrief(\'proof\')">数学证明</button>'
       + '</div><p>起草示例只填入输入框，不会自动发送或保存配方。</p></details>'
+      + '<div id="graphHarnessScopeHint" class="graph-harness-scope-hint" hidden></div>'
       + '<textarea id="graphHarnessInstruction" rows="2" placeholder="对网络助手说话…可改图，可提问"></textarea>'
       + '<div class="graph-harness-actions">'
       + '<span class="graph-harness-mode" id="graphHarnessMode">'
@@ -434,6 +435,30 @@ let harnessLastAppliedReport = null;
       });
     }
     return harnessPanel;
+  }
+
+  // ===== 步骤 4（2026-12-12 计划，D1=A）：选中＝范围提示 =====
+  // 选中不再裁剪快照，但改/删仍只作用于选中节点（后端硬闸），连线可连到其他
+  // 节点。面板常驻一行说清这条口径，避免「我选了 A，为什么 B 没改」的误读。
+  function _harnessScopeHintText(count) {
+    const n = Number(count) || 0;
+    if (n <= 0) return '';
+    return '已选 ' + n + ' 个节点：改/删只作用于它们，连线可连其他节点';
+  }
+
+  function _refreshHarnessScopeHint() {
+    const el = document.getElementById('graphHarnessScopeHint');
+    if (!el) return;
+    const boundSid = typeof _harnessBoundSid === 'function' ? String(_harnessBoundSid() || '') : '';
+    const sid = typeof _sessionId === 'function' ? String(_sessionId() || '') : '';
+    const ids = (harnessMode === 'edit' && boundSid && boundSid === sid
+      && typeof window.getSelectedGraphNodeIds === 'function')
+      ? Array.from(window.getSelectedGraphNodeIds()).map(String).filter(Boolean)
+      : [];
+    const text = _harnessScopeHintText(ids.length);
+    el.hidden = !text;
+    el.textContent = text;
+    el.title = text ? '选中节点是本次编辑范围；指令里点到的其他节点仍可作为连线端点' : '';
   }
 
   function _setHarnessStatus(text, kind) {
@@ -685,6 +710,7 @@ let harnessLastAppliedReport = null;
     }
     // 步骤 2（2026-12-11 计划）：零操作卡给「带选中节点重试」——只在本次没解析出
     // 焦点且发送时确有选中时出现；点一次后 retryFocusIds 清空，按钮随之消失。
+    // 步骤 4 起选中已并入 focusIds，新请求通常不出这个按钮，保留给旧历史条目。
     if (entry.role === 'assistant' && entry.noOpsScope
         && Array.isArray(entry.noOpsScope.retryFocusIds) && entry.noOpsScope.retryFocusIds.length) {
       actions += '<button type="button" class="graph-harness-noops-retry" title="用发送时的选中重试"'
@@ -1004,6 +1030,7 @@ let harnessLastAppliedReport = null;
     if (harnessPet) harnessPet.classList.add('active');
     _setHarnessPetYield(true);
     _syncHarnessSessionBtn();
+    _refreshHarnessScopeHint();
     _setHarnessStatus('');
     // T122：面板不再有独立结果区与应用按钮行要清（两者都在对话流里，随历史渲染）
     await _loadHarnessHistory();
@@ -1073,7 +1100,7 @@ let harnessLastAppliedReport = null;
     '',
     '## 使用技巧',
     '- 想改局部：先在画布**选中相关节点**再让我改，范围更准、更快。',
-    '- 图太大时我只处理你选中的节点邻域，避免超长。',
+    '- 图太大时我会自动聚焦到选中/目标节点附近，其余节点只留标题，避免超长。',
     '- 修改不是立刻落图：结果里可「预览 / 应用所选 / 应用全部 / 撤销本次」。',
     '- 公式会自动用 KaTeX 渲染，markdown 也完整支持。',
     '',
@@ -1309,6 +1336,7 @@ let harnessLastAppliedReport = null;
     if (!id || id === harnessMode) return;
     harnessMode = id;
     _applyHarnessModeUi();
+    _refreshHarnessScopeHint();
     const notices = {
       edit: '已切回编辑模式：可改图，可问答',
       chat: '已切到答疑模式：只回答，不改图',
@@ -1345,4 +1373,6 @@ let harnessLastAppliedReport = null;
   window._cycleHarnessThinking = _cycleHarnessThinking;
   window._harnessFallbackEnabled = _harnessFallbackEnabled;
   window._harnessMode = () => harnessMode;
+  window.refreshHarnessScopeHint = _refreshHarnessScopeHint;
+  window._harnessScopeHintText = _harnessScopeHintText;
   window.getGraphPetVisible = () => !!(harnessPet && harnessPet.style.display !== 'none');

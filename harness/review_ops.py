@@ -341,6 +341,10 @@ def _focus_subgraph(snapshot: Dict[str, Any], focus_node_ids, max_hops: int = 2,
     # M2：薄弱点不是图元素，抽邻域子图时原样带过去（否则大图一降采样提示词就看不到薄弱点）
     if snapshot.get("quiz_weak"):
         result["quiz_weak"] = snapshot["quiz_weak"]
+    # 步骤 4（2026-12-12）：选中集是范围语义的提示词参考字段，与 quiz_weak 同理
+    # 透传——子图以外的选中节点至少保留 id，模型才知道本次改动范围到哪。
+    if snapshot.get("scope_node_ids"):
+        result["scope_node_ids"] = snapshot["scope_node_ids"]
     # 大陆 v3：跨画布共享点同理——它是提示词参考字段，不随节点裁剪丢失
     if snapshot.get("continent_shared"):
         result["continent_shared"] = snapshot["continent_shared"]
@@ -532,11 +536,12 @@ def _scope_gate_sets(current: Dict[str, Any], ops: list) -> tuple:
 def _op_out_of_scope_refs(op: Dict[str, Any], existing: set, allowed: set, created: set) -> list:
     """单条 op 引用的「范围外既有节点」列表（空列表＝放行）。
 
-    口径：节点内容/删除类 op 的目标必须在选中集；边类 op 分两种——
-    · add_edge（扩展）：每个「既有节点」端都必须在选中集（把选中节点接到
-      范围外既有节点＝越界扩展，剔）；
-    · remove_edge/update_edge（清理）：至少一端在选中集即可（「整理 A 的连线」
-      本就要动 A-B 边的 B 端，全部禁止会连正常清理都做不了）。
+    口径：节点内容/删除类 op 的目标必须在选中集；边类 op 一律「至少一端
+    在选中集或本批新建内」即可：
+    · add_edge（扩展）：2026-12-12 步骤 4（D1=A）从「每个既有端都须在选中集」
+      放宽——只选 A 说「把 A 和 B 连起来」时 B 必然未选中，旧口径会把正确操作
+      剔掉；连线不改写正文，风险由预览与撤销链兜住。
+    · remove_edge/update_edge（清理）：同一口径（整理 A 的连线本就要动 B 端）。
     两端都不是既有节点（纯新建/幻觉 id）不归闸门管，交给校验器诊断（节点不存在）。
     """
     name = str(op.get("op") or op.get("type") or "")
@@ -553,8 +558,6 @@ def _op_out_of_scope_refs(op: Dict[str, Any], existing: set, allowed: set, creat
         refs_existing = [r for r in refs if r in existing]
         if not refs_existing:
             return []
-        if name == "add_edge":
-            return [r for r in refs_existing if r not in allowed]
         anchored = any(r in allowed or r in created for r in refs)
         return [] if anchored else [r for r in refs_existing if r not in allowed]
     return [r for r in refs if r and r in existing and r not in allowed and r not in created]
@@ -597,7 +600,7 @@ def scope_drop_warnings(dropped: list) -> list:
     return [{
         "index": "scope",
         "op": str(item["op"].get("op") or item["op"].get("type") or ""),
-        "reason": "已剔除范围外操作（触及未选中节点「%s」）：本次只处理选中的节点，"
-                  "如需改动它们请扩大选中范围或单独下指令"
+        "reason": "已剔除范围外操作（触及未选中节点「%s」）：本次只改动选中的节点，"
+                  "连线至少要有一端在选中范围内，如需改动它们请扩大选中范围或单独下指令"
                   % "、".join(item["labels"] or item["refs"]),
     } for item in dropped]

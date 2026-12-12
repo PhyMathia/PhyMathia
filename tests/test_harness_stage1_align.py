@@ -141,6 +141,47 @@ class ScopeGateTest(unittest.TestCase):
         self.assertEqual(targets, {"A", "B"})
         self.assertFalse([w for w in result.get("warnings") or [] if w.get("index") == "scope"])
 
+    def test_add_edge_allows_one_selected_end(self):
+        """步骤 4（2026-12-12，D1=A）：只选 A、指令「把 A 和 B 连起来」时
+        add_edge 不能被旧口径（两端都须在选中集）剔掉。"""
+        snapshot = dict(TWO_NODE_SNAPSHOT, scope_node_ids=["A"])
+        payload = _ops_payload([{
+            "op": "add_edge", "from": "A", "to": "B",
+            "relation": "依赖", "reason": "把两端连起来",
+        }])
+        result = _run_review(_StubModel([payload]), snapshot)
+        self.assertEqual(result["status"], "ok")
+        self.assertTrue(any(op.get("op") == "add_edge" for op in result["operations"]))
+        self.assertFalse([w for w in result.get("warnings") or [] if w.get("index") == "scope"])
+
+    def test_add_edge_with_no_end_in_scope_is_still_dropped(self):
+        """连线放宽到「一端在范围内」，两端都越界仍要剔（保留闸门意义）。"""
+        snapshot = dict(TWO_NODE_SNAPSHOT, scope_node_ids=["A"])
+        snapshot["nodes"] = snapshot["nodes"] + [
+            {"id": "C", "kind": "human_note", "label": "法拉第定律"},
+        ]
+        payload = _ops_payload([{
+            "op": "add_edge", "from": "B", "to": "C",
+            "relation": "依赖", "reason": "范围外互连",
+        }])
+        result = _run_review(_StubModel([payload]), snapshot)
+        self.assertFalse(any(op.get("op") == "add_edge" for op in result["operations"]))
+        scope_warnings = [w for w in result.get("warnings") or [] if w.get("index") == "scope"]
+        self.assertTrue(scope_warnings)
+        self.assertIn("楞次定律", scope_warnings[0]["reason"])
+
+    def test_add_edge_anchored_by_batch_created_node(self):
+        """本批新建节点算锚点：选中 A 时「新建 N 并连到范围外 B」不被剔。"""
+        snapshot = dict(TWO_NODE_SNAPSHOT, scope_node_ids=["A"])
+        payload = _ops_payload([
+            _op_create("N1", "新节点"),
+            {"op": "add_edge", "from": "N1", "to": "B",
+             "relation": "延伸", "reason": "新节点接到 B"},
+        ])
+        result = _run_review(_StubModel([payload]), snapshot)
+        self.assertTrue(any(op.get("op") == "add_edge" for op in result["operations"]))
+        self.assertFalse([w for w in result.get("warnings") or [] if w.get("index") == "scope"])
+
 
 class ConfirmBeatTest(unittest.TestCase):
     """复述确认节拍：≥4 条操作规则触发，模型复述、失败静默降级。"""

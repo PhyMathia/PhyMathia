@@ -1989,6 +1989,8 @@ def _enforce_phase_gates(
     # 选中集从提示词软提示升级为校验器硬闸：范围外既有节点的改动先带
     # 反馈软重试（模型还有机会自己纠正），末次尝试剔除并落 warnings
     # （T236 体例：不静默丢弃也不整批失败）。批内新建节点不算越界。
+    # 步骤 4（2026-12-12，D1=A）：边类 op 放宽为「至少一端在范围内」，只选 A
+    # 说「把 A 和 B 连起来」不再被旧口径（add_edge 两端都须选中）剔掉。
     # scope_ids 取 full_snapshot（current 可能被焦点收缩/压缩替换过）。
     scope_ids_all = [str(s) for s in (full_snapshot.get("scope_node_ids") or [])]
     scope_dropped: list = []
@@ -2001,8 +2003,8 @@ def _enforce_phase_gates(
             return raw_ops, summary, [{
                 "index": "scope",
                 "op": str(dropped_items[0]["op"].get("op") or ""),
-                "reason": f"以下操作触及未选中的节点（{labels_all}）：本次只允许改动选中的节点，"
-                          "请去掉对这些节点的修改，只保留对选中节点的操作",
+                "reason": f"以下操作触及未选中的节点（{labels_all}）：本次只允许改动选中的节点"
+                          "（连线至少一端要在选中范围内），请去掉对这些节点的修改，只保留对选中节点的操作",
             }], []
         if dropped_items:
             raw_ops = kept_ops

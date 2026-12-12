@@ -222,6 +222,8 @@ def normalize_snapshot(snapshot: Any) -> Dict[str, Any]:
     # 选中即范围（2026-10-19 阶段1-2）：scope_node_ids 是前端画布选中集（提示词
     # 参考字段＋范围硬闸输入，不是图元素），仿 quiz_weak 范式白名单穿过归一化——
     # 此前前端一直有发、后端一 normalize 就丢，「选中」因此只能靠快照可见性软约束。
+    # 步骤 4（2026-12-12，D1=A）：它只表示改动范围，不再裁剪快照可见性；
+    # 改/删目标须在其中，连线至少一端在内（见 review_ops._op_out_of_scope_refs）。
     # 只保留快照里真实存在的节点 id（去重保序、截 200）；空集不带字段。
     scope_seen = set()
     scope_ids = []

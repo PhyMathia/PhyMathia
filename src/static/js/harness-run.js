@@ -443,6 +443,10 @@ var _harnessRunSeq = 0;
       focusIds = presetFocusIds;
     } else if (harnessPhase !== 'preset' && !harnessSingleEvalId && !pureQuestion) {
       const candidateFocusIds = _detectFocusNodeIds(instruction, _graphNodes().filter(node => !deleted.has(node.id)));
+      // 步骤 4（2026-12-12 计划，D1=A）：标题 0 命中时把画布选中集作为候选一起
+      // 送 resolve——选中是「用户正在看哪里」的线索，比模糊子串硬猜可靠；快照此时
+      // 已是全图，resolve 也能看到指令里的另一端。
+      const resolveSeeds = candidateFocusIds.length ? candidateFocusIds : canvasSelectedIds.slice(0, 40);
       if (candidateFocusIds.length === 1) {
         focusIds = candidateFocusIds;
       } else if (harnessPhase === 'evaluate' && candidateFocusIds.length === 0) {
@@ -453,7 +457,7 @@ var _harnessRunSeq = 0;
         _setHarnessStatus('正在理解目标...', 'running');
         let resolved = null;
         try {
-          resolved = await _resolveHarnessFocus(candidateFocusIds, instruction);
+          resolved = await _resolveHarnessFocus(resolveSeeds, instruction);
           // 切画布/切 Φ 会话后这里会早退：忙态必须先归位。早退只该跳过后续请求，
           // 不能把复位一起跳过——否则 harnessBusy 永久为 true，发送队列全员卡死。
           // 请求还没发出就作废：指令还回去、队列放行（2026-11-24，settleAbandonedRun）。
@@ -486,6 +490,14 @@ var _harnessRunSeq = 0;
       focusIds = typeof window.getSelectedGraphNodeIds === 'function'
         ? Array.from(window.getSelectedGraphNodeIds())
         : [];
+    }
+    // 步骤 4（D1=A）：选中并入后端 focus_node_ids。选中在快照里本来就算焦点，但
+    // 此前后端只收到指令解析结果——选中节点在大图压缩时不算焦点、提示词也不标
+    // 「重点节点」；并进来后「重点提示 / 快照压缩 / 零操作原因」三处口径一致。
+    // 选中仍是改动范围（scope_node_ids 不动，后端闸门另有一端在线的连线例外）；
+    // preset/forge 不参与图焦点语义，显式单条评价（singleEvalId）也不掺选中，保持原样。
+    if (!harnessSingleEvalId && canvasSelectedIds.length && harnessPhase !== 'preset' && harnessPhase !== 'forge') {
+      focusIds = Array.from(new Set((focusIds || []).concat(canvasSelectedIds))).slice(0, 40);
     }
     // 快照一律用真实画布内容：有图发真图，空画布自然为空。
     // 此前纯问答故意发空快照，一旦意图误判就会让模型看到"空图"而答非所问
@@ -718,8 +730,9 @@ var _harnessRunSeq = 0;
         errors: (data.errors || []).map(item => item.reason || '').filter(Boolean),
         warnings: (data.warnings || []).map(item => item.reason || '').filter(Boolean),
         // 步骤 2：零操作透明化——把「本次看到几个节点/几个焦点」与发送时的选中集
-        // 随条目存盘（气泡正文的范围行由 data.view_scope 渲染）。只有改图类相位
-        // 且本次没解析出焦点时才带 retryFocusIds：有选中→按钮可在原卡上再发一次。
+        // 随条目存盘（气泡正文的范围行由 data.view_scope 渲染）。步骤 4 起选中已
+        // 并入 focusIds（上面），新请求正常不会再出现「有选中但 focus=0」；这里
+        // 保留条件，兼容未合并路径与旧历史条目。
         noOpsScope: (data.status === 'no_ops' && !pureQuestion && _harnessNoOpsScopePhase(harnessPhase))
           ? Object.assign(_harnessNoOpsViewInfo(data) || { nodes: 0, focus: 0 }, {
             retryFocusIds: focusIds.length ? [] : canvasSelectedIds.slice(0, 40),

@@ -2200,6 +2200,9 @@ function _syncGraphSelectionClasses() {
     const el = graphInner.querySelector('[data-group-id="' + id + '"]');
     if (el) el.classList.add('selected');
   });
+  // 步骤 4（2026-12-12）：选中＝Φ 的改动范围，面板提示条随选中实时刷新。
+  // 函数由 harness.js 暴露；加载顺序/沙箱桩位下不存在时静默跳过。
+  if (typeof window.refreshHarnessScopeHint === 'function') window.refreshHarnessScopeHint();
 }
 
 function _clearGraphSelection() {

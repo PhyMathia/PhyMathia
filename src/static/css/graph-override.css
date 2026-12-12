@@ -5007,6 +5007,19 @@ body:has(.settings-overlay.show) .graph-harness-window {
   gap: 8px;
 }
 
+/* 步骤 4（2026-12-12，D1=A）：选中范围提示——只在编辑模式且有选中时出现，
+   一行说清「改/删限选中、连线可出圈」；hidden 时零高，不占竖向预算。 */
+.graph-harness-scope-hint {
+  padding: 0 2px;
+  font-size: var(--fs-sm);
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+
+.graph-harness-scope-hint[hidden] {
+  display: none;
+}
+
 .graph-harness-composer textarea {
   width: 100%;
   box-sizing: border-box;

@@ -330,6 +330,64 @@ check('T94 大图自动降级：degrade 邻域收到 1 跳、无焦点保持原�
   return true;
 });
 
+check('步骤4 快照范围：选中只进焦点，不再裁掉另一端（D1=A）', () => {
+  // 2026-12-12 计划步骤 4：两处旧裁剪都会吃掉「要连的另一端」——
+  // ① 选中 A 时 scopeNodes＝选中集，B 不在快照；② 有焦点时按连通分量裁，
+  // A、B 不连通（连线的典型场景）恰好把 B 裁掉。新口径：快照恒为全图。
+  sandbox.window.getGraphState = () => ({ harnessDeleted: {} });
+  sandbox.window.getGraphViewNodes = () => [
+    { id: 'A', kind: 'human_note', label: '物理视角 · 回复力', content: '甲'.repeat(300) },
+    { id: 'B', kind: 'human_note', label: '数学视角 · 微分方程', content: '乙'.repeat(300) },
+  ];
+  sandbox.window.getGraphViewEdges = () => [];   // 关键：A、B 不连通
+  sandbox.window.getSelectedGraphNodeIds = () => ['A'];
+  // 标题带后缀「· 回复力」：子串硬猜不该命中（0 命中交 resolve），选中兜底进焦点
+  const hits = sandbox._detectFocusNodeIds('把这个改严谨点', sandbox.window.getGraphViewNodes());
+  if (hits.length !== 0) throw new Error('不该靠模糊子串硬猜焦点：' + JSON.stringify(hits));
+  const snap = sandbox.buildHarnessSnapshot(false, ['A'], null);
+  const ids = snap.nodes.map(n => n.id).sort().join(',');
+  if (ids !== 'A,B') throw new Error('选中 A 后快照丢了未连接的 B：' + ids);
+  const b = snap.nodes.find(n => n.id === 'B');
+  if (!b || b.directory) throw new Error('小图不该把 B 降级成目录行：' + JSON.stringify(b));
+  const a = snap.nodes.find(n => n.id === 'A');
+  if (!a || a.content.length < 100) throw new Error('选中 A 应作为焦点保留完整正文');
+  if (JSON.stringify(snap.scope_node_ids) !== JSON.stringify(['A'])) {
+    throw new Error('scope_node_ids 应仍只含选中集（范围≠视野）：' + JSON.stringify(snap.scope_node_ids));
+  }
+  // 大图：选中即焦点，degrade 仍按选中收缩成目录行（token 控制不回退）
+  const chain = Array.from({ length: 60 }, (_, i) => ({
+    id: 'd' + i, kind: 'human_note', label: '节点' + i, content: '完整正文'.repeat(30) + i,
+  }));
+  sandbox.window.getGraphViewNodes = () => chain;
+  sandbox.window.getGraphViewEdges = () => Array.from({ length: 59 }, (_, i) => ({ from: 'd' + i, to: 'd' + (i + 1) }));
+  sandbox.window.getSelectedGraphNodeIds = () => ['d0'];
+  const degraded = sandbox.buildHarnessSnapshot(false, [], null, null, { degrade: true });
+  if (degraded.snapshot_meta.directory_nodes <= 0) {
+    throw new Error('大图 + 选中时应按选中把外层节点压成目录行');
+  }
+  const d0 = degraded.nodes.find(n => n.id === 'd0');
+  if (!d0 || d0.directory || String(d0.content || '').length < 100) {
+    throw new Error('选中节点 d0 的正文应保留（选中即焦点）');
+  }
+  sandbox.window.getSelectedGraphNodeIds = () => [];
+  return true;
+});
+
+check('步骤4 范围提示：文案只管有选中，且接线在选中变化/开面板/切模式三处', () => {
+  if (sandbox._harnessScopeHintText(0) !== '') throw new Error('无选中时应返回空串');
+  const text = sandbox._harnessScopeHintText(2);
+  if (!text.includes('已选 2 个节点')) throw new Error('提示条缺选中数：' + text);
+  if (!text.includes('连线')) throw new Error('提示条没说清连线例外：' + text);
+  const hSrc = fs.readFileSync('src/static/js/harness.js', 'utf8');
+  if (!hSrc.includes('id="graphHarnessScopeHint"')) throw new Error('面板缺范围提示条载体');
+  if (!/function _refreshHarnessScopeHint\(\)/.test(hSrc)) throw new Error('缺提示条刷新函数');
+  const giSrc = fs.readFileSync('src/static/js/graph-interact.js', 'utf8');
+  if (!giSrc.includes('refreshHarnessScopeHint()')) throw new Error('选中变化未触发提示条刷新');
+  const hsSrc = fs.readFileSync('src/static/js/harness-sessions.js', 'utf8');
+  if (!hsSrc.includes('refreshHarnessScopeHint')) throw new Error('换绑/切会话未刷新范围提示');
+  return true;
+});
+
 check('T94 三级降级接线：先重算 degrade、降不动才报错、无焦点报错文案不变', () => {
   const runSrc = fs.readFileSync('src/static/js/harness-run.js', 'utf8');
   if (!runSrc.includes('{ degrade: true, mode: requestMode, recipeTargetId: requestRecipeTargetId }')) {

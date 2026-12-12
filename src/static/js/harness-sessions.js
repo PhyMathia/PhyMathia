@@ -228,6 +228,9 @@
     btn.title = s && s.boundSid
       ? 'Φ 会话「' + title + '」· 绑定画布《' + (_phiCanvasTitle(s.boundSid) || '未知') + '》，点击管理 Φ 会话'
       : 'Φ 会话「' + title + '」· 未绑定画布（只能问答），点击管理 Φ 会话';
+    // 步骤 4（2026-12-12）：换绑/切会话会改变范围提示的可见性（未绑定或绑了
+    // 别的画布时不显示选中范围）。函数由 harness.js 暴露，加载早期不存在即跳过。
+    if (typeof window.refreshHarnessScopeHint === 'function') window.refreshHarnessScopeHint();
   }
 
   function _showHarnessSessionSwitchNotice() {

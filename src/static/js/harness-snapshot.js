@@ -176,8 +176,14 @@
     const selected = new Set(
       typeof window.getSelectedGraphNodeIds === 'function' ? window.getSelectedGraphNodeIds() : []
     );
-    let scopeNodes = selected.size ? nodes.filter(node => selected.has(node.id)) : nodes;
+    // 步骤 4（2026-12-12 计划，D1=A）：快照恒为全图，选中只进 focusSet 决定
+    // 「谁给全文」——绝不再按选中或焦点裁剪节点集。旧实现两处裁剪都踩同一个坑：
+    // ① 只选中 A 说「把 A 和 B 连起来」时 B 不在快照；② 按焦点连通分量裁剪时，
+    // 恰好要连的 A、B 不连通，B 同样消失（连线的最典型场景）。token 仍由下面的
+    // largeGraph/邻域目录行与 30k 预算闸控制。
+    let scopeNodes = nodes;
     if (singleEvalId) {
+      // 单条 AI 评价是显式局部模式（「评价这个节点」），保留焦点连通分量裁剪。
       const evalNode = nodes.find(node => node.id === singleEvalId);
       if (evalNode) {
         const targetId = evalNode.target_node_id || '';
@@ -185,9 +191,6 @@
         const connected = _connectedNodeIds(nodes, _graphEdges(), seedIds);
         scopeNodes = nodes.filter(node => connected.includes(node.id));
       }
-    } else if (focusIds && focusIds.length) {
-      const connected = _connectedNodeIds(nodes, _graphEdges(), focusIds);
-      scopeNodes = nodes.filter(node => connected.includes(node.id));
     }
     const nodeIds = new Set(scopeNodes.map(node => node.id));
     const edges = _graphEdges().filter(edge => nodeIds.has(edge.from) && nodeIds.has(edge.to));
@@ -270,6 +273,8 @@
         label: String(edge.label || ''),
         custom: !!edge.custom,
       })),
+      // 选中集仍是「改动范围」（后端硬闸）：改/删目标须在其中，连线至少一端在内。
+      // 快照可见性不再受它影响——范围≠视野（步骤 4）。
       scope_node_ids: Array.from(selected),
     };
     // 创造模式（P3）：用户配方清单摘要随快照注入（仿 quiz_weak 范式——结构化通道，
