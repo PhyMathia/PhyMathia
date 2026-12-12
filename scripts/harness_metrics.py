@@ -341,6 +341,11 @@ def print_report(report: dict, test_excluded: int = 0) -> None:
     if test_excluded:
         print("已排除测试流量 %s 条（env=test 或遗留 mock 模型名；--include-test 可含回）"
               % test_excluded)
+    if counts["event_files"] == 0 and not test_excluded:
+        # 0 文件先排清空/无流量，别当写侧故障（2026-12-12 步骤 3 实测：
+        # 「清空所有 Φ 对话」按 T127 契约会连磁盘事件一起清）。
+        print("（事件目录为空：可能被「清空所有 Φ 对话」清过（access log 找 "
+              "DELETE /api/harness/graph/events?all=1），或尚无真实 Φ 流量；测试实例不写此目录）")
     line("总体", report["overall"])
     for key, m in report["groups"].items():
         line(key, m)
