@@ -1,7 +1,8 @@
 # 第三方组件与许可
 
-PhyMathia 坚持**零 CDN 依赖**：`src/static/vendor/` 下的六个前端库全部是随仓库分发的
-本地副本，断网也能正常渲染公式、Markdown、流程图、三维装置图与全屏节点编辑。
+PhyMathia 坚持**零 CDN 依赖**：`src/static/vendor/` 下的九个前端库全部是随仓库分发的
+本地副本，断网也能正常渲染公式、Markdown、流程图、三维装置图、全屏节点编辑，以及 Φ 可视化助手的
+元素选择、截图与标注。
 
 | 库 | 目录 | 版本 | 许可证 | 版权归属 |
 |---|---|---|---|---|
@@ -11,10 +12,15 @@ PhyMathia 坚持**零 CDN 依赖**：`src/static/vendor/` 下的六个前端库�
 | DOMPurify | `dompurify/` | 3.4.16 | MPL-2.0 **或** Apache-2.0（任选其一） | Dr.-Ing. Mario Heiderich, Cure53 |
 | three.js | `three/` | 0.160.0（`build/three.min.js`，UMD 经典脚本） | MIT | Three.js Authors |
 | Muya（MarkText 编辑器引擎） | `muya/lib/` | commit `d2bbc64931529273d573577988ade53e00b24b4b`（无 npm 版本） | MIT | Luo Ran；MarkText Contributors |
+| @medv/finder | `finder/` | 4.0.2（esbuild 打成 IIFE，全局 `PMFinder`） | MIT | Anton Medvedev |
+| SnapDOM | `snapdom/` | 3.10.0（`dist/snapdom.js`，classic 脚本，全局 `snapdom`） | MIT | Juan Martin Muda |
+| Painterro | `painterro/` | 1.2.93（`painterro.min.js` + `css/`，classic 脚本，全局 `Painterro`） | MIT | Ivan Borshchov |
 
 各库的许可证原文已随代码放在**同目录的 `LICENSE` 文件**中：
 
 - `katex/LICENSE`、`marked/LICENSE`、`mermaid/LICENSE`、`three/LICENSE`、`muya/LICENSE` —— MIT 全文
+- `finder/LICENSE`、`snapdom/LICENSE`、`painterro/LICENSE` —— MIT 全文
+- `painterro/painterro.min.js.LICENSE.txt` —— webpack 打进 min 产物的依赖许可横幅，与主 LICENSE 一起保留
 - `muya/lib/parser/marked/LICENSE` —— Muya 内嵌 marked fork 的独立 MIT 许可，别漏
 - `dompurify/LICENSE` —— MPL-2.0 与 Apache-2.0 两份全文（上游双许可，摘录任一即可）
 - `muya/deps-licenses/` —— Muya 的构建期 npm 依赖被打进 `dist/muya.js`，逐包许可原文与版本表
@@ -28,6 +34,26 @@ ESM 版（`three.module.min.js`，r165 起上游只发这个）在这种文档�
 （0.160.0 有，0.165/0.170 已是 404）。升级前先确认上游是否恢复了非模块构建；恢复不了
 就别升，另有 `docs/dev/viz-three.md` 记了完整判定过程。加载时会有一条上游写的
 `console.warn`（提示 UMD 已弃用），属预期，不要当报错删。
+
+### Φ 可视化助手的三个新库为什么都是 classic（2026-12-12）
+
+这三个库都只以**经典脚本 / IIFE** 形态进页面，理由与 three.js r160 相同：可视化住在
+`sandbox="allow-scripts"` 的 srcdoc iframe 里（opaque origin），ESM `import` 会走 CORS，
+而本项目静态资源不发 `Access-Control-Allow-*` 头。
+
+- **SnapDOM 3.10.0**：取 `dist/snapdom.js`（classic，全局 `snapdom`；不要 `.mjs`）。第 0 期
+  探针已实测：在该沙箱 iframe 里动态 `<script src="/vendor/snapdom/snapdom.js">` 可加载，
+  `snapdom.toPng()` 能回传 dataURL，2D 与 WebGL canvas 像素都在。体积约 347 KB，**不进主包**，
+  桥在需要截图时按需注入。
+- **@medv/finder 4.0.2**：上游只发 ESM（`finder.js`，`type: "module"`）。本项目用 esbuild
+  打成 IIFE 存成 `finder/finder.js`（全局 `PMFinder`），**源文件未改**，只做模块格式转换。
+- **Painterro 1.2.93**：单文件 classic 构建；`css/` 需连同 `checkers.svg` 与
+  `css/icons/ptroiconfont.{css,woff,ttf}` 一起拷，否则工具栏图标与透明棋盘背景丢失。
+  Painterro 的 `hiddenTools` 不能隐藏默认工具；默认工具应显式设为 `arrow`/`rect` 之类。
+
+**安全口径**：SnapDOM 3.10.0 核心只自动遮密码框，`redactInputs` 是单独的插件（本目录
+未引入）。桥调用截图时必须显式传 `exclude: ['input[type="password"]']` 作为第二道闸，
+不能只依赖核心默认；第 0 期探针已验 raw SVG 中不含密码值。
 
 ### Muya 为什么按 commit 钉、且不改 vendor 源（2026-12-08）
 
