@@ -11,6 +11,10 @@
 
 const VIZ_SPEC_SCHEMA_VERSION = 1;
 const VIZ_SPEC_STORAGE_KEY = 'phymathia_viz_spec';
+// 模板失败诊断（2026-12-13）：localStorage 最多存 20 条；设置页可复制/下载。
+// config.js 有同名常量；预览/冒烟沙箱不载 config 时退回同值字面量。
+const VIZ_SPEC_ERROR_STORAGE_KEY = 'phymathia_viz_spec_errors';
+const VIZ_SPEC_ERROR_MAX = 20;
 const VIZ_SPEC_MAX_JSON = 30000;
 const VIZ_SPEC_MAX_SERIES = 6;
 const VIZ_SPEC_MAX_POINTS = 2000;
@@ -1203,6 +1207,243 @@ function vizSpecStripInvalid(content) {
   return String(content || '').replace(/<viz-spec(?:\s[^>]*)?>[\s\S]*?<\/viz-spec>/gi, function (block) {
     return vizSpecHas(block) ? block : '';
   });
+}
+
+// ====== 模板失败诊断（2026-12-13）======
+// 为什么要有：内容单一坏，生成链会静默丢掉模型原始回复，再花一整页 HTML 的时间
+// 回落旧版。这里把「原始回复＋抽取/校验错误＋模型/思考档＋回退结果」落 localStorage，
+// 设置→交互可视化可一键复制/下载；同时 POST /api/log 落服务端日志
+// （logs/server-<端口>.log 搜 viz-spec-fail），开发侧不用等用户手工导出。
+// 诊断自身全程 try/catch：记录失败绝不许影响生成。
+function _vizSpecErrorKey() {
+  return (typeof STORAGE_KEY_VIZ_SPEC_ERRORS === 'string')
+    ? STORAGE_KEY_VIZ_SPEC_ERRORS
+    : VIZ_SPEC_ERROR_STORAGE_KEY;
+}
+
+function _vizSpecClip(text, max) {
+  const s = String(text == null ? '' : text);
+  return s.length > max ? s.slice(0, max) + '\n…（已截断，共 ' + s.length + ' 字符）' : s;
+}
+
+function _vizSpecErrorListRaw() {
+  try {
+    const raw = localStorage.getItem(_vizSpecErrorKey());
+    if (!raw) return [];
+    const list = JSON.parse(raw);
+    return Array.isArray(list) ? list.filter(function (r) { return r && typeof r === 'object'; }) : [];
+  } catch (e) { return []; }
+}
+
+function vizSpecListErrors() {
+  return _vizSpecErrorListRaw().slice(0, VIZ_SPEC_ERROR_MAX);
+}
+
+function vizSpecClearErrors() {
+  try { localStorage.removeItem(_vizSpecErrorKey()); } catch (e) { /* 禁用 localStorage 时无事可做 */ }
+  return true;
+}
+
+function _vizSpecSafeModel(model) {
+  if (!model) return null;
+  try {
+    return {
+      id: String(model.id || ''),
+      provider: String(model.provider || ''),
+      model: String(model.model || ''),
+      label: String(model.label || ''),
+    };
+  } catch (e) { return null; }
+}
+
+function vizSpecDiagnoseReply(text) {
+  const source = String(text || '');
+  const ex = vizSpecExtract(source);
+  if (!ex.ok) {
+    return {
+      ok: false, stage: 'extract', error: ex.error || '没有找到内容单',
+      errors: [ex.error || '没有找到内容单'], warnings: [], changes: [],
+      template: '', spec: null, raw: ex.raw || '',
+    };
+  }
+  let check;
+  try {
+    check = vizSpecCheck(ex.spec);
+  } catch (e) {
+    const msg = '校验函数异常：' + ((e && e.message) || e);
+    return {
+      ok: false, stage: 'check', error: msg, errors: [msg],
+      warnings: [], changes: [], template: '', spec: ex.spec, raw: ex.raw || '',
+    };
+  }
+  if (!check.ok) {
+    return {
+      ok: false, stage: 'check', error: (check.errors && check.errors[0]) || '内容单校验失败',
+      errors: check.errors || [], warnings: check.warnings || [], changes: check.changes || [],
+      template: check.template || '', spec: check.spec || ex.spec, raw: ex.raw || '',
+    };
+  }
+  return {
+    ok: true, stage: 'ok', error: '', errors: [], warnings: check.warnings || [],
+    changes: check.changes || [], template: check.template || '', spec: check.spec || ex.spec,
+    raw: ex.raw || '',
+  };
+}
+
+function _vizSpecStageOf(text, diag) {
+  if (diag && diag.stage && diag.stage !== 'extract') return diag.stage;
+  const s = String(text || '');
+  if (/不适合模板|不适合.*模板/.test(s)) return 'declined';
+  if (/<html[\s>]|<!doctype/i.test(s)) return 'html-bypass';
+  return 'extract';
+}
+
+function _vizSpecErrorRecord(text, meta, diag) {
+  const d = diag || vizSpecDiagnoseReply(text);
+  const source = String(text || '');
+  const m = meta || {};
+  const model = _vizSpecSafeModel(m.model);
+  return {
+    id: 'vzerr-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6),
+    ts: Date.now(),
+    stage: _vizSpecStageOf(source, d),
+    path: String(m.path || ''),
+    nodeId: String(m.nodeId || ''),
+    nodeLabel: String(m.nodeLabel || ''),
+    moduleKey: String(m.moduleKey || ''),
+    sessionId: String(m.sessionId || ''),
+    genTaskId: String(m.genTaskId || ''),
+    background: !!m.background,
+    switchOn: !!m.switchOn,
+    role: String(m.role || ''),
+    model: model ? [model.provider, model.model].filter(Boolean).join('/') : '',
+    modelId: model ? model.id : '',
+    modelLabel: model ? model.label : '',
+    thinking: m.thinking === undefined || m.thinking === null ? '' : String(m.thinking),
+    error: String(d.error || ''),
+    errors: (d.errors || []).slice(0, 10).map(function (x) { return _vizSpecClip(x, 300); }),
+    warnings: (d.warnings || []).slice(0, 10).map(function (x) { return _vizSpecClip(x, 300); }),
+    changes: (d.changes || []).slice(0, 10).map(function (x) { return _vizSpecClip(x, 300); }),
+    template: String(d.template || ''),
+    spec: _vizSpecClip(d.spec ? JSON.stringify(d.spec) : (d.raw || ''), 6000),
+    raw: _vizSpecClip(source, 12000),
+    contentLen: source.length,
+    hasSpec: /<viz-spec/i.test(source),
+    hasHtml: /<html[\s>]|<!doctype/i.test(source),
+    preview: source.replace(/\s+/g, ' ').slice(0, 200),
+    fallback: null,
+  };
+}
+
+function _vizSpecReportToServer(rec, kind, msg) {
+  try {
+    if (typeof fetch !== 'function') return;
+    const body = {
+      kind: kind || 'viz-spec-fail',
+      msg: String(msg || ([rec.stage, rec.template ? 'template=' + rec.template : '', rec.error || ''].filter(Boolean).join(' | '))).slice(0, 480),
+      src: ['node=' + (rec.nodeId || ''), 'model=' + (rec.model || ''), 'role=' + (rec.role || ''), 'path=' + (rec.path || ''), 'bg=' + (rec.background ? '1' : '0')].join(' ').slice(0, 190),
+      stack: _vizSpecClip(rec.raw || '', 1800),
+    };
+    const p = fetch('/api/log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      keepalive: true,
+      body: JSON.stringify(body),
+    });
+    if (p && typeof p.catch === 'function') p.catch(function () { /* 上报失败不影响生成 */ });
+  } catch (e) { /* 诊断上报绝不许再抛 */ }
+}
+
+function vizSpecRecordFailure(text, meta, opts) {
+  let diag = meta && meta.diag ? meta.diag : null;
+  if (!diag) diag = vizSpecDiagnoseReply(text);
+  if (diag.ok) return '';
+  const rec = _vizSpecErrorRecord(text, meta, diag);
+  try {
+    const list = _vizSpecErrorListRaw();
+    const last = list[0];
+    if (last && last.nodeId === rec.nodeId && last.stage === rec.stage
+        && last.error === rec.error && Math.abs((last.ts || 0) - rec.ts) < 5000) {
+      return last.id;
+    }
+    list.unshift(rec);
+    if (list.length > VIZ_SPEC_ERROR_MAX) list.length = VIZ_SPEC_ERROR_MAX;
+    localStorage.setItem(_vizSpecErrorKey(), JSON.stringify(list));
+  } catch (e) { /* localStorage 满/禁用：只打控制台 */ }
+  try { console.warn('[viz-spec] 模板失败已记录', rec.stage, rec.error, rec); } catch (e) {}
+  if (!(opts && opts.report === false)) _vizSpecReportToServer(rec, 'viz-spec-fail');
+  return rec.id;
+}
+
+function vizSpecUpdateRecord(id, patch, opts) {
+  if (!id || !patch) return false;
+  let merged = null;
+  try {
+    const list = _vizSpecErrorListRaw();
+    let idx = -1;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i] && list[i].id === id) { idx = i; break; }
+    }
+    if (idx < 0) return false;
+    merged = Object.assign({}, list[idx], patch);
+    list[idx] = merged;
+    localStorage.setItem(_vizSpecErrorKey(), JSON.stringify(list.slice(0, VIZ_SPEC_ERROR_MAX)));
+  } catch (e) { return false; }
+  if (patch.fallback && !(opts && opts.report === false)) {
+    const fb = patch.fallback;
+    _vizSpecReportToServer(merged, 'viz-spec-fallback',
+      'fallback attempted=' + (fb.attempted ? '1' : '0') + ' ok=' + (fb.ok ? '1' : '0')
+      + ' directHtml=' + (fb.directHtml ? '1' : '0') + ' durationMs=' + (fb.durationMs || 0)
+      + ' htmlChars=' + (fb.htmlChars || 0) + ' attempts=' + (fb.attempts || 0)
+      + (fb.error ? ' error=' + String(fb.error).slice(0, 160) : ''));
+  }
+  return true;
+}
+
+function _vizSpecErrorTime(ts) {
+  try { return new Date(ts || 0).toLocaleString('zh-CN', { hour12: false }); } catch (e) { return String(ts || ''); }
+}
+
+function _vizSpecStageLabel(stage) {
+  const map = {
+    extract: '没找到/解析不了内容单',
+    check: '内容单校验失败',
+    declined: '模型判断不适合模板',
+    'html-bypass': '模型直接写了完整网页',
+    ok: '通过',
+  };
+  return map[stage] || stage || '未知';
+}
+
+function vizSpecErrorReportText(records) {
+  const list = Array.isArray(records) ? records : vizSpecListErrors();
+  if (!list.length) return '';
+  const parts = ['PhyMathia 交互可视化模板失败诊断（' + list.length + ' 条）'];
+  list.forEach(function (r, i) {
+    parts.push('');
+    parts.push('--- 第 ' + (i + 1) + ' 条 ---');
+    parts.push('时间: ' + _vizSpecErrorTime(r.ts));
+    parts.push('阶段: ' + _vizSpecStageLabel(r.stage));
+    if (r.path) parts.push('路径: ' + r.path);
+    if (r.nodeId) parts.push('节点: ' + r.nodeId + (r.nodeLabel ? '（' + r.nodeLabel + '）' : ''));
+    if (r.sessionId) parts.push('会话: ' + r.sessionId);
+    if (r.genTaskId) parts.push('生成任务: ' + r.genTaskId);
+    if (r.model) parts.push('模型: ' + r.model + (r.role ? '（' + r.role + ' 槽）' : '') + (r.thinking !== '' ? '，思考档=' + r.thinking : ''));
+    parts.push('开关: ' + (r.switchOn ? '开' : '关') + '，后台: ' + (r.background ? '是' : '否'));
+    if (r.error) parts.push('错误: ' + r.error);
+    if (r.errors && r.errors.length > 1) parts.push('全部校验错误:\n- ' + r.errors.join('\n- '));
+    if (r.changes && r.changes.length) parts.push('自动校正:\n- ' + r.changes.join('\n- '));
+    if (r.fallback) {
+      const fb = r.fallback;
+      parts.push('回退: ' + (fb.attempted ? '已重试完整网页' : '未重试') + '；' + (fb.ok ? '成功' : '失败')
+        + (fb.directHtml ? '（模型直接给了完整网页）' : '')
+        + '；耗时 ' + (fb.durationMs || 0) + 'ms；HTML ' + (fb.htmlChars || 0) + ' 字符'
+        + (fb.error ? '；错误: ' + fb.error : ''));
+    }
+    if (r.spec) parts.push('内容单/抽取结果（截断）:\n' + r.spec);
+    if (r.raw) parts.push('模型原始回复（截断）:\n' + r.raw);
+  });
+  return parts.join('\n');
 }
 
 // ====== 安全表达式求值 ======
@@ -3150,6 +3391,12 @@ if (typeof window !== 'undefined') {
   window.vizSpecValidate = vizSpecValidate;
   window.vizSpecNormalizeReply = vizSpecNormalizeReply;
   window.vizSpecStripInvalid = vizSpecStripInvalid;
+  window.vizSpecDiagnoseReply = vizSpecDiagnoseReply;
+  window.vizSpecRecordFailure = vizSpecRecordFailure;
+  window.vizSpecUpdateRecord = vizSpecUpdateRecord;
+  window.vizSpecListErrors = vizSpecListErrors;
+  window.vizSpecClearErrors = vizSpecClearErrors;
+  window.vizSpecErrorReportText = vizSpecErrorReportText;
   window.vizSpecRenderHtml = vizSpecRenderHtml;
   window.vizSpecCardHtml = vizSpecCardHtml;
   window.vizSpecCheck = vizSpecCheck;

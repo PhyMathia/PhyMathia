@@ -455,6 +455,83 @@ export function run() {
     return true;
   });
 
+  check('viz-spec：失败诊断能说清是哪一步坏了', () => {
+    const badJson = sandbox.vizSpecDiagnoseReply('<viz-spec>{"schema_version":1,"template":"line"</viz-spec>');
+    if (badJson.ok || badJson.stage !== 'extract' || !/JSON/.test(badJson.error)) {
+      throw new Error('坏 JSON 应停在 extract 并带 JSON 错误：' + JSON.stringify(badJson));
+    }
+    const badSpec = sandbox.vizSpecDiagnoseReply(wrap({ schema_version: 1, template: 'line', title: '只给了标题' }));
+    if (badSpec.ok || badSpec.stage !== 'check' || !badSpec.errors.length) {
+      throw new Error('缺字段应停在 check 并给字段级错误：' + JSON.stringify(badSpec));
+    }
+    const good = sandbox.vizSpecDiagnoseReply(wrap(VALID_SPEC));
+    if (!good.ok || good.stage !== 'ok') throw new Error('合法内容单被诊断成失败：' + JSON.stringify(good));
+    return true;
+  });
+
+  check('viz-spec：失败记录落 localStorage，可更新回退结果/导出/清空', () => {
+    sandbox.vizSpecClearErrors();
+    const bad = '<viz-spec>{"schema_version":1,"template":"line"</viz-spec>';
+    const id = sandbox.vizSpecRecordFailure(bad, {
+      path: 'smoke', nodeId: 'node-smoke', nodeLabel: '测试节点',
+      model: { provider: 'p', model: 'm', label: 'M' },
+      role: 'agent', thinking: 'high', switchOn: true, background: false,
+    }, { report: false });
+    if (!id) throw new Error('失败记录没有返回 id');
+    let list = sandbox.vizSpecListErrors();
+    if (list.length !== 1 || list[0].id !== id) throw new Error('记录没落盘：' + JSON.stringify(list));
+    if (list[0].stage !== 'extract' || list[0].model !== 'p/m' || list[0].thinking !== 'high') {
+      throw new Error('记录字段不完整：' + JSON.stringify(list[0]));
+    }
+    if (!String(list[0].raw).includes('schema_version')) throw new Error('没保留原始回复');
+    const ok = sandbox.vizSpecUpdateRecord(id, {
+      fallback: { attempted: true, ok: false, directHtml: false, durationMs: 1234, htmlChars: 0, attempts: 1, error: '重试失败' },
+    }, { report: false });
+    if (!ok) throw new Error('回退结果更新失败');
+    list = sandbox.vizSpecListErrors();
+    if (!list[0].fallback || list[0].fallback.ok !== false || list[0].fallback.durationMs !== 1234) {
+      throw new Error('回退结果没写回：' + JSON.stringify(list[0].fallback));
+    }
+    const report = sandbox.vizSpecErrorReportText();
+    for (const anchor of ['node-smoke', '测试节点', 'JSON', '重试失败', '没找到/解析不了内容单', 'p/m']) {
+      if (!report.includes(anchor)) throw new Error('诊断文本缺 ' + anchor);
+    }
+    const settingsHtml = sandbox._settingsPageViz();
+    if (!settingsHtml.includes('复制诊断信息') || !settingsHtml.includes('settingsCopyVizSpecErrors()')) {
+      throw new Error('设置页没出现失败诊断按钮');
+    }
+    sandbox.vizSpecClearErrors();
+    if (sandbox.vizSpecListErrors().length) throw new Error('清空后还有记录');
+    return true;
+  });
+
+  check('viz-spec：失败摘要会 POST /api/log（payload 形状）', () => {
+    const prev = sandbox.fetch;
+    let captured = null;
+    sandbox.fetch = (url, opts) => {
+      captured = { url: url, body: JSON.parse(opts.body) };
+      return { catch() {} };
+    };
+    try {
+      sandbox.vizSpecClearErrors();
+      sandbox.vizSpecRecordFailure('<viz-spec>{bad</viz-spec>', {
+        nodeId: 'n-log', model: { provider: 'p', model: 'm' }, role: 'agent', switchOn: true,
+      }, { report: true });
+      if (!captured || captured.url !== '/api/log') throw new Error('没发 /api/log');
+      if (captured.body.kind !== 'viz-spec-fail') throw new Error('kind 不对: ' + JSON.stringify(captured.body));
+      if (!captured.body.msg || !String(captured.body.src).includes('node=n-log')) {
+        throw new Error('payload 缺 msg/src: ' + JSON.stringify(captured.body));
+      }
+      if (!String(captured.body.stack).includes('schema_version') && !String(captured.body.stack).includes('bad')) {
+        throw new Error('payload 没带原始回复: ' + JSON.stringify(captured.body));
+      }
+    } finally {
+      if (prev === undefined) delete sandbox.fetch; else sandbox.fetch = prev;
+      sandbox.vizSpecClearErrors();
+    }
+    return true;
+  });
+
   check('viz-spec：查看器/单文件 bundle 也载内容单渲染链', () => {
     const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
     if (!bv.includes("'viz-spec.js'")) throw new Error('查看器 bundle 没载 viz-spec.js');

@@ -317,6 +317,9 @@ function setNodeEditEngineMode(mode) {
 // 内容单，缺键/其他值＝原完整 HTML 路径。只决定「之后怎么让模型生成」，不影响
 // 渲染——两种格式的存量消息都能正常显示。读侧统一走 vizSpecEnabled()（viz-spec.js）。
 const STORAGE_KEY_VIZ_SPEC = 'phymathia_viz_spec';
+// 模板失败诊断（2026-12-13）：localStorage 里最多存 20 条「原始回复＋校验错误」；
+// 设置→交互可视化可一键复制/下载，同时摘要会 POST /api/log 落服务端日志。
+const STORAGE_KEY_VIZ_SPEC_ERRORS = 'phymathia_viz_spec_errors';
 // Φ 可视化助手面板会话（按 vizId 追加后缀）：消息/元素标签/运行错误。
 // 2026-12-12 第 1–2 期：面板与元素选择器先落，改图与截图的会话同样住这个键。
 const STORAGE_KEY_VIZ_PHI = 'phymathia_viz_phi_';

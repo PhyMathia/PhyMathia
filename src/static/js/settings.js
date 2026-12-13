@@ -779,6 +779,46 @@ function settingsSetFollowupAutoRoute(on) {
 // 开＝之后生成的图走 <viz-spec> 内容单 + 本地模板；关＝原完整 HTML。
 // 只影响生成提示词，不影响渲染：已生成的内容单关掉开关后照样能看。
 const _SETTINGS_VIZ_SPEC_KEY = 'phymathia_viz_spec';
+
+function _settingsVizSpecDiagHtml() {
+  if (typeof vizSpecListErrors !== 'function') return '';
+  const list = vizSpecListErrors();
+  if (!list.length) {
+    return _sSection('失败诊断',
+      '<div class="settings-note">暂时没有失败记录。打开开关后，生成失败会自动记录最近 20 条（原始回复＋校验错误），供排查。</div>');
+  }
+  const stageLabel = (s) => ({
+    extract: '没找到/解析不了内容单',
+    check: '内容单校验失败',
+    declined: '模型判断不适合模板',
+    'html-bypass': '模型直接写了完整网页',
+  }[s] || s || '未知');
+  const lines = list.slice(0, 3).map((r) => {
+    let time = '';
+    try { time = new Date(r.ts || 0).toLocaleString('zh-CN', { hour12: false }); } catch (e) { time = ''; }
+    const err = (r.errors && r.errors[0]) || r.error || '';
+    let tail = '';
+    if (r.fallback) {
+      tail = r.fallback.attempted
+        ? (r.fallback.ok ? '已回退完整网页并成功' : '回退完整网页失败')
+        : (r.fallback.directHtml ? '模型直接给了完整网页' : '未回退');
+    } else {
+      tail = '等待回退结果';
+    }
+    return _settingsEsc(time) + ' · ' + _settingsEsc(stageLabel(r.stage))
+      + (err ? ' · ' + _settingsEsc(String(err).slice(0, 160)) : '')
+      + ' · ' + _settingsEsc(tail);
+  }).join('<br>');
+  return _sSection('失败诊断',
+    '<div class="settings-note">最近 ' + list.length + ' 条失败记录（最多 20 条）。复现后点「复制诊断信息」或「下载诊断文件」；也可以直接说一声，我从服务端日志查。</div>'
+    + '<div class="settings-note" style="line-height:1.7">' + lines + '</div>'
+    + _sActions([
+      { label: '复制诊断信息', onclick: 'settingsCopyVizSpecErrors()' },
+      { label: '下载诊断文件', onclick: 'settingsDownloadVizSpecErrors()' },
+      { label: '清空记录', onclick: 'settingsClearVizSpecErrors()' },
+    ]));
+}
+
 function _settingsPageViz() {
   const on = _settingsLsGet(_SETTINGS_VIZ_SPEC_KEY, '0') === '1';
   return _sHead('交互可视化', '回答里的交互图有两种生成方式：本地模板快、风格统一；完整网页自由度高。') +
@@ -787,8 +827,60 @@ function _settingsPageViz() {
       '开启：模型改填内容单，由本地模板画图（目前支持函数与数据曲线、振动与波、几何与矢量）；不适合模板的题会自动回落到完整网页。关闭：全部按原来的完整网页生成',
       on, 'settingsSetVizSpec(this.checked)'
     )) +
-    '<div class="settings-note">默认关闭。只影响之后新生成的回答，旧回答和已经画好的图不受影响。</div>';
+    '<div class="settings-note">默认关闭。只影响之后新生成的回答，旧回答和已经画好的图不受影响。</div>'
+    + _settingsVizSpecDiagHtml();
 }
+
+function settingsCopyVizSpecErrors() {
+  const text = (typeof vizSpecErrorReportText === 'function') ? vizSpecErrorReportText() : '';
+  if (!text) { _settingsToast('还没有失败记录'); return; }
+  const done = () => _settingsToast('诊断信息已复制');
+  const fallback = () => {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      _settingsToast(ok ? '诊断信息已复制' : '复制失败，请用「下载诊断文件」');
+    } catch (e) {
+      _settingsToast('复制失败，请用「下载诊断文件」');
+    }
+  };
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    navigator.clipboard.writeText(text).then(done, fallback);
+  } else {
+    fallback();
+  }
+}
+
+function settingsDownloadVizSpecErrors() {
+  const list = (typeof vizSpecListErrors === 'function') ? vizSpecListErrors() : [];
+  if (!list.length) { _settingsToast('还没有失败记录'); return; }
+  try {
+    const blob = new Blob([JSON.stringify({ generatedAt: new Date().toISOString(), errors: list }, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'phymathia-viz-spec-errors.json';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    _settingsToast('诊断文件已下载');
+  } catch (e) {
+    _settingsToast('下载失败，请用「复制诊断信息」');
+  }
+}
+
+function settingsClearVizSpecErrors() {
+  if (typeof vizSpecClearErrors === 'function') vizSpecClearErrors();
+  _settingsToast('已清空失败记录');
+  renderSettingsPage();
+}
+
 function settingsSetVizSpec(on) {
   if (_settingsGuard()) return;
   _settingsLsSet(_SETTINGS_VIZ_SPEC_KEY, on ? '1' : '0');

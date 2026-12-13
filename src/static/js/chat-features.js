@@ -774,6 +774,13 @@
         if (_hasVisualizationHtml((sections.viz || '') + '\n' + _vizSpecSectionHtml(sections))) return;
         // 内容单格式坏了：先删掉坏块再走旧 HTML 补生成，避免用户同时看到错误卡和补好的图。
         if (sections['viz-spec'] && typeof vizSpecStripInvalid === 'function') {
+          if (typeof vizSpecRecordFailure === 'function') {
+            vizSpecRecordFailure('<viz-spec>' + String(sections['viz-spec'] || '') + '</viz-spec>', {
+              path: 'chat-background',
+              sessionId: (typeof window.getCurrentSessionId === 'function' ? window.getCurrentSessionId() : ''),
+              switchOn: (typeof vizSpecEnabled === 'function' && vizSpecEnabled()),
+            }, { report: true });
+          }
           content = vizSpecStripInvalid(content);
           if (Object.keys(parseXmlSections(content)).length === 0) return;
         }
@@ -820,6 +827,13 @@
       if (_hasVisualizationHtml((sections.viz || '') + '\n' + _vizSpecSectionHtml(sections))) return content;
       // 内容单格式坏了：先删掉坏块再走旧 HTML 补生成（同后台补生成口径）。
       if (sections['viz-spec'] && typeof vizSpecStripInvalid === 'function') {
+        if (typeof vizSpecRecordFailure === 'function') {
+          vizSpecRecordFailure('<viz-spec>' + String(sections['viz-spec'] || '') + '</viz-spec>', {
+            path: 'chat',
+            sessionId: (typeof window.getCurrentSessionId === 'function' ? window.getCurrentSessionId() : ''),
+            switchOn: (typeof vizSpecEnabled === 'function' && vizSpecEnabled()),
+          }, { report: true });
+        }
         content = vizSpecStripInvalid(content);
         if (Object.keys(parseXmlSections(content)).length === 0) return content;
       }

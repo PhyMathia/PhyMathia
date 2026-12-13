@@ -350,6 +350,11 @@ async function _generateCustomNode(node, nodeSignal, opts) {
             || (typeof getActiveModelForRole === 'function' ? getActiveModelForRole(_bg.snapshot.slotRole) : null),
         }
       : _slotCallForWorkflowNode(node);
+    const slotThinking = slotCall
+      ? ((_bg && _bg.snapshot && _bg.snapshot.slotThinking !== undefined)
+        ? _bg.snapshot.slotThinking
+        : (typeof getSlotThinkingForRole === 'function' ? getSlotThinkingForRole(slotCall.role) : ''))
+      : '';
     if (slotCall && typeof proxyChatWithModel === 'function') {
       const payload = {
         prompt,
@@ -365,9 +370,7 @@ async function _generateCustomNode(node, nodeSignal, opts) {
           : (typeof getCurrentCustomStyleValue === 'function' ? getCurrentCustomStyleValue() : ''),
         session_id: _bg && _bg.snapshot ? _bg.snapshot.sid : _workflowSessionId(),
         stream: true,
-        thinking: (_bg && _bg.snapshot && _bg.snapshot.slotThinking !== undefined)
-          ? _bg.snapshot.slotThinking
-          : getSlotThinkingForRole(slotCall.role),
+        thinking: slotThinking,
         gen_task_id: node.genTaskId,
         parent_id: branchMeta.parentId,
         source_module: branchMeta.sourceModule,
@@ -442,6 +445,9 @@ async function _generateCustomNode(node, nodeSignal, opts) {
       streamError, workflowContext, recipe, prompt, signal, nodeSignal,
       background: !!_bg,
       snapshot: _bg ? _bg.snapshot : null,
+      slotRole: slotCall ? slotCall.role : '',
+      slotModel: slotCall ? slotCall.model : null,
+      slotThinking: slotThinking,
     });
   } catch (err) {
     // 484：连接死亡（刷新/断网掐死 fetch）不结算，延时探活收编。
@@ -486,8 +492,38 @@ async function _finishCustomNodeGeneration(node, ctx) {
   // 与重试提示词（retry_prompt）走独立 HTML 生成通道重试
   const vizLike = live && ((node.kind === 'module' && node.moduleKey === 'viz') || (recipe && recipe.content_kind === 'html_iframe'));
   if (vizLike) {
+    // 模板失败诊断（2026-12-13）：先留现场再归一。内容单坏/模型绕开模板/空回复都记；
+    // 只有「开关开着或正文里真有 <viz-spec>」才算模板路径，避免把旧 HTML 误记成模板失败。
+    const vizSpecFlagOn = typeof vizSpecEnabled === 'function' && vizSpecEnabled();
+    const vizSpecContent = String(live.content || '');
+    const vizSpecMode = vizSpecFlagOn || /<viz-spec|```viz-spec/i.test(vizSpecContent);
+    let vizSpecDiagId = '';
+    if (vizSpecMode && typeof vizSpecRecordFailure === 'function') {
+      try {
+        const diag = typeof vizSpecDiagnoseReply === 'function' ? vizSpecDiagnoseReply(vizSpecContent) : null;
+        if (!diag || !diag.ok) {
+          vizSpecDiagId = vizSpecRecordFailure(vizSpecContent, {
+            path: 'workflow-node',
+            nodeId: node.id,
+            nodeLabel: node.label || '',
+            moduleKey: node.moduleKey || '',
+            sessionId: (typeof _workflowSessionId === 'function' ? _workflowSessionId() : ''),
+            genTaskId: node.genTaskId || '',
+            role: ctx.slotRole || '',
+            model: ctx.slotModel || null,
+            thinking: ctx.slotThinking,
+            background: background,
+            switchOn: vizSpecFlagOn,
+            diag: diag,
+          }, { report: true });
+        }
+      } catch (e) { /* 诊断绝不许影响生成 */ }
+    }
     let normalized = _normalizeWorkflowVizContent(live.content || '');
     let vizRetryMessage = streamError && streamError.message ? streamError.message : '';
+    let vizRetryAttempted = false;
+    let vizRetryAttempts = 0;
+    let vizRetryStartedAt = 0;
     const maxRetries = recipe && recipe.generate && recipe.generate.on_incomplete
       ? Math.max(0, Math.min(2, Number(recipe.generate.on_incomplete.max_retries) || 0))
       : 1;
@@ -495,6 +531,8 @@ async function _finishCustomNodeGeneration(node, ctx) {
       ? recipe.generate.retry_prompt
       : '上一次尝试没有返回完整 HTML。请务必只输出从 <!DOCTYPE html> 到 </html> 的完整页面。';
     if (!normalized && typeof _requestVisualizationHtml === 'function') {
+      vizRetryAttempted = true;
+      vizRetryStartedAt = Date.now();
       // 自动重试：改用更严格的独立 HTML 生成提示词，减少“节点为空/只有文字”的情况。
       const sourceText = [
         workflowContext.question,
@@ -508,6 +546,7 @@ async function _finishCustomNodeGeneration(node, ctx) {
       if (background && typeof vizBgNote === 'function') vizBgNote(node.id, '可视化不完整，正在自动重试');
       if (typeof __pm570Log === 'function') __pm570Log('retry-begin', { id: String(node.id).slice(0, 10), bg: background, max: maxRetries });
       for (let attempt = 0; attempt < maxRetries && !normalized; attempt++) {
+        vizRetryAttempts++;
         try {
           const retryOpts = { quiet: background };
           if (snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'htmlModel')) retryOpts.htmlModel = snapshot.htmlModel;
@@ -529,6 +568,19 @@ async function _finishCustomNodeGeneration(node, ctx) {
       // 同一把尺子重新寻址，命中谁就写谁；节点真被删了（寻址为空）才留在原对象上写完。
       const reLive = _findGraphNodeTail(node.id);
       if (reLive) live = reLive;
+    }
+    if (vizSpecDiagId && typeof vizSpecUpdateRecord === 'function') {
+      vizSpecUpdateRecord(vizSpecDiagId, {
+        fallback: {
+          attempted: vizRetryAttempted,
+          ok: !!normalized,
+          directHtml: !vizRetryAttempted && !!normalized,
+          durationMs: vizRetryAttempted ? Math.max(0, Date.now() - vizRetryStartedAt) : 0,
+          htmlChars: normalized ? String(normalized).length : 0,
+          attempts: vizRetryAttempts,
+          error: normalized ? '' : vizRetryMessage,
+        },
+      });
     }
     if (!normalized) {
       const wasAborted = _workflowNodeAborted(nodeSignal);
@@ -671,11 +723,17 @@ async function _reattachOneNode(node, entry) {
       const recipe = live.recipeId && live.recipe ? live.recipe : null;
       const workflowContext = socratic ? {} : _buildWorkflowContextForNode(live);
       const prompt = socratic ? String(socratic.prompt || '') : _workflowPromptForNode(live, workflowContext);
+      // 续跑只做诊断元数据尽力而为：原 run 的槽位快照已不在，按当前节点槽取一份。
+      const resumeSlot = typeof _slotCallForWorkflowNode === 'function' ? _slotCallForWorkflowNode(live) : null;
       await _finishCustomNodeGeneration(live, {
         streamError: null, workflowContext, recipe, prompt,
         signal: controller.signal, nodeSignal: controller.signal,
         // 续跑本质就是后台：重试也不许抢前台胶囊。
         background: true,
+        slotRole: resumeSlot ? resumeSlot.role : '',
+        slotModel: resumeSlot ? resumeSlot.model : null,
+        slotThinking: (resumeSlot && typeof getSlotThinkingForRole === 'function')
+          ? getSlotThinkingForRole(resumeSlot.role) : '',
       });
     }
     if (typeof _taskResumeSettleForNode === 'function') _taskResumeSettleForNode(node.id, true);
