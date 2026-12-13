@@ -175,6 +175,17 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.viz-phi-error-fix {
+  border: 1px solid var(--danger-border);
+  background: var(--danger-bg-strong);
+  color: inherit;
+  font-size: var(--fs-xs);
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  cursor: pointer;
+  flex: none;
+}
+.viz-phi-error-fix:hover { filter: brightness(1.08); }
 .viz-phi-error-toggle {
   border: 1px solid var(--danger-border);
   background: transparent;
@@ -401,6 +412,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   margin-top: 7px;
 }
 .viz-phi-pick,
+.viz-phi-undo,
 .viz-phi-stop,
 .viz-phi-send {
   display: inline-flex;
@@ -425,6 +437,13 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   border-color: var(--accent);
   color: var(--accent);
 }
+.viz-phi-undo {
+  border: 1px solid var(--viz-btn-border);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.viz-phi-undo[hidden] { display: none; }
+.viz-phi-undo:hover { background: var(--viz-btn-bg); color: var(--text-primary); }
 .viz-phi-stop {
   border: 1px solid var(--danger-border);
   background: var(--danger-bg);

@@ -76,6 +76,23 @@ function replyOf(body) {
     }
     return text('限流演练第二次已放行：mock 正常回包 ' + sfx + '，用于验证 429 自动重试无感。');
   }
+  // —— Φ 可视化助手改图（第 3 期真机取证，2026-12-13）：系统提示词是改图助手时，
+  //    从 user 消息里取出当前完整 HTML，注入可见标记后整体返回。指令含「重试演练」
+  //    时第一次故意只回半截（验证项目侧「不合格重试 1 次」），第二次才给完整页。
+  if (j.systemText.includes('交互式可视化改图助手')) {
+    const htmlMatch = j.userText.match(/```html\s*([\s\S]*?)```/i);
+    const html = htmlMatch ? htmlMatch[1].trim() : '';
+    if (!html || !/<html[\s>]|<!doctype/i.test(html)) return text('（mock 没在请求里找到完整 HTML）');
+    const retry = j.userText.includes('重试演练');
+    stats.retryScripts['vizPhiFix'] = (stats.retryScripts['vizPhiFix'] || 0) + 1;
+    const retrySeen = retry ? ((stats.retryScripts['vizPhiFixRetry'] = (stats.retryScripts['vizPhiFixRetry'] || 0) + 1)) : 0;
+    if (retry && retrySeen === 1) return text('好的，我改好了（这次故意不给完整页面）：' + sfx);
+    const marker = '<div id="pm-mock-fixed" data-ver="' + (++seq) + '">mock 已改</div>';
+    const fixed = /<\/body>/i.test(html)
+      ? html.replace(/<\/body>/i, () => marker + '</body>')
+      : html + marker;
+    return text('```html\n' + fixed + '\n```');
+  }
   // —— Φ 主动体检芯片（2026-10-26 真机自测）：编辑相位（tools 带 add_edge）且指令含
   //    芯片预填话术「没有任何连线的孤立节点」时，从图快照 JSON 里认 id/label 对，
   //    把指令点名的孤立节点各连一条边到快照里第一个非孤立节点；快照里认不出别的

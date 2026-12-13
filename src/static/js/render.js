@@ -1021,6 +1021,13 @@ function openVizNewTab(vizId) {
   // 将能读取 localStorage 明文密钥并调用全部 /api/*（XSS 提权链）。
   try {
     sessionStorage.setItem('phymathia_viz_preview', html);
+    // 第 3 期跨窗口写回：预览页要知道改完的 HTML 该写回哪条回答（timestamp）。
+    // 归属信息丢了不影响预览/答疑，只是无法把改动交回主页面。
+    const owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[vizId] : null;
+    sessionStorage.setItem('phymathia_viz_preview_owner', JSON.stringify({
+      vizId: String(vizId || ''),
+      timestamp: String((owner && owner.timestamp) || ''),
+    }));
   } catch (e) {
     if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
     return;

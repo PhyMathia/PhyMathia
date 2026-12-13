@@ -134,6 +134,51 @@
     return String(window.__VIZ_PREVIEW_HTML || '');
   };
 
+  // ===== 第 3 期：改图写回 =====
+  // 预览页是独立窗口：改完先就地刷新预览，再把 HTML postMessage 给打开它的主页面
+  // （主窗口写回归属消息并重渲染）。归属信息由 render.js 的 openVizNewTab 存进
+  // sessionStorage（vizId + timestamp）；opener 不在时只改本页并如实告知。
+  let previewOwner = null;
+  try {
+    const rawOwner = sessionStorage.getItem('phymathia_viz_preview_owner');
+    previewOwner = rawOwner ? JSON.parse(rawOwner) : null;
+  } catch (e) { previewOwner = null; }
+
+  function applyPreviewHtml(rawHtml) {
+    const frame = document.getElementById('vizFrame');
+    const raw = String(rawHtml || '');
+    window.__VIZ_PREVIEW_HTML = raw;
+    if (!frame) return;
+    // 模型返回的是净页（无桥）；重渲染必须补回四座桥，否则下一次点选/答疑失联。
+    const bridges = String(window.__VIZ_PREVIEW_BRIDGES || '');
+    frame.srcdoc = bridges && typeof window.vizPhiAttachBridges === 'function'
+      ? window.vizPhiAttachBridges(raw, bridges)
+      : raw;
+  }
+
+  window.vizPhiWriteBack = async function (vizId, nextHtml) {
+    applyPreviewHtml(nextHtml);
+    const timestamp = previewOwner && previewOwner.timestamp
+      ? String(previewOwner.timestamp) : '';
+    const opener = window.opener;
+    if (!timestamp) {
+      return { ok: true, target: 'preview', note: '已在本页改好；这个预览页不知道原回答，无法写回会话。' };
+    }
+    if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
+      return { ok: true, target: 'preview', note: '已在本页改好；主页面已关闭，无法写回会话——请回主页面再改。' };
+    }
+    try {
+      opener.postMessage({
+        type: 'phymathia-viz-phi-writeback',
+        timestamp,
+        html: String(nextHtml || ''),
+      }, location.origin);
+      return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
+    } catch (e) {
+      return { ok: false, reason: 'writeback-failed' };
+    }
+  };
+
   function boot() {
     // 跟随主应用的明暗与风格家族（同源 localStorage；account 垫片已由 config.js 装好）。
     try {
@@ -148,6 +193,11 @@
     const frame = document.getElementById('vizFrame');
     const hint = document.getElementById('hint');
     const html = String(window.__VIZ_PREVIEW_HTML || '');
+    // 成品 HTML 里带着四座桥；拆出来备用，改图重渲染时再注入（净页 → 可交互）。
+    try {
+      window.__VIZ_PREVIEW_BRIDGES = (typeof window.vizPhiBridgeScriptsFrom === 'function')
+        ? window.vizPhiBridgeScriptsFrom(html) : '';
+    } catch (e) { window.__VIZ_PREVIEW_BRIDGES = ''; }
     const card = document.getElementById('viz_preview');
     if (!html) {
       if (frame) frame.style.display = 'none';

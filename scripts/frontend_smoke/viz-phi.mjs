@@ -1,6 +1,6 @@
-// Φ 可视化助手（2026-12-12，第 1–2 期）：意图规则、上下文拼装、元素标签与静态契约。
+// Φ 可视化助手（2026-12-12 第 1–2 期；2026-12-13 第 2.5–2.6 期＋第 3 期）：
+// 意图规则、上下文拼装、元素标签、改图写回与静态契约。
 // 纯函数＋少量内存态用例，全程同步、不碰共享会话键；元素缓存用独立 vizId，跑完清理。
-// 第 3 期改图写回接上后，本域继续加「修复链路只走 html 槽」的契约用例。
 import { check, sandbox, fs } from './_runner.mjs';
 
 const read = (p) => fs.readFileSync('src/static/js/' + p, 'utf8');
@@ -161,6 +161,79 @@ export function run() {
       if (!bridge.includes('/^\\s*javascript:/i.test(val)')) throw new Error('未剥 javascript: URL');
       if (!bridge.includes('n.removeAttribute("value")')) throw new Error('未剥 input value');
       if (!bridge.includes('TEXTAREA') || !bridge.includes('textContent=""')) throw new Error('未清 textarea 文本');
+      return true;
+    });
+
+    check('viz-phi：改图上下文（完整源码/元素/运行错误/返回完整页约束/不猜位置）', () => {
+      const html = '<html><body><button id="go">开始</button></body></html>';
+      const ctx = sandbox.vizPhiBuildFixContext(html, [{
+        selector: '#go', htmlSummary: '<button id="go">开始</button>', text: '开始',
+        rect: { x: 1, y: 2, w: 3, h: 4 }, alive: true,
+      }], '把这个按钮改成橙色', [{ message: 'ReferenceError: x is not defined', stack: 'at a:1:1' }]);
+      if (!ctx.includes('【当前交互可视化源码（必须整体返回修改后的完整页面）】')) throw new Error('缺改图源码节');
+      if (!ctx.includes('选择器: #go') || !ctx.includes('不要猜位置')) throw new Error('缺元素定位约束');
+      if (!ctx.includes('【页面运行错误】') || !ctx.includes('ReferenceError')) throw new Error('缺运行错误节');
+      if (!ctx.includes('【修改要求】\n把这个按钮改成橙色')) throw new Error('缺修改要求');
+      if (!ctx.includes('完整页面')) throw new Error('缺返回完整页要求');
+      if (!ctx.includes('```html') || !ctx.includes('<!DOCTYPE html>')) throw new Error('缺输出格式约束');
+      const noChips = sandbox.vizPhiBuildFixContext(html, [], '改颜色', []);
+      if (noChips.includes('【用户在图上选中的元素】')) throw new Error('无元素时不该出现元素节');
+      if (noChips.includes('【页面运行错误】')) throw new Error('无错误时不该出现错误节');
+      return true;
+    });
+
+    check('viz-phi：改图只认完整返回（抽取＋写回替换；半截/非 HTML 不替换）', () => {
+      const oldHtml = '<html><body><p>' + 'o'.repeat(120) + '</p></body></html>';
+      const newHtml = '<html><body><p>' + 'n'.repeat(120) + '</p></body></html>';
+      const reply = '好的\n```html\n' + newHtml + '\n```\n完成';
+      if (sandbox.vizPhiExtractFixedHtml(reply) !== newHtml) throw new Error('模型回复抽取不符');
+      if (sandbox.vizPhiExtractFixedHtml('```html\n<html><body>' + 'x'.repeat(200) + '\n```') !== '') {
+        throw new Error('半截页不该当可写回源码');
+      }
+      const content = '前言\n\n```html\n' + oldHtml + '\n```\n\n结尾';
+      const next = sandbox.vizPhiReplaceHtmlBlock(content, newHtml);
+      if (!next) throw new Error('完整围栏应可替换');
+      if (next.includes('o'.repeat(120))) throw new Error('旧页面未替换');
+      if (!next.includes('n'.repeat(120))) throw new Error('新页面未写入');
+      if (!next.startsWith('前言') || !next.endsWith('结尾')) throw new Error('围栏外文本被改动');
+      if (sandbox.vizPhiReplaceHtmlBlock('没有围栏的正文', newHtml) !== '') throw new Error('无围栏时应返回空串');
+      return true;
+    });
+
+    check('viz-phi：第 3 期契约（严格 html 槽/不回落/写回与撤销/帮我修/跨窗口）', () => {
+      const viz = read('viz-phi.js');
+      const fixStart = viz.indexOf('async function _vizPhiFix');
+      const fixEnd = viz.indexOf('async function _vizPhiUndo', fixStart);
+      if (fixStart < 0 || fixEnd < 0) throw new Error('缺改图/撤销链路');
+      const fix = viz.slice(fixStart, fixEnd);
+      if (!fix.includes("getActiveModelForRole('html')")) throw new Error('改图未走 html 槽');
+      if (fix.includes("getActiveModelForRole('agent')")) throw new Error('改图链不应回落 agent 槽');
+      if (!fix.includes('vizPhiBuildFixContext') || !fix.includes('vizPhiExtractFixedHtml')) throw new Error('改图上下文/抽取未接');
+      if (!fix.includes('vizPhiApplyHtml')) throw new Error('改图未写回');
+      if (fix.includes('第 3 期）接入') || fix.includes('下一步（第 3 期）')) throw new Error('仍留着第 3 期未接入占位说明');
+      for (const needle of [
+        'vizPhiWriteBackToMessage', 'vizPhiReplaceHtmlBlock', 'vizPhiWriteBackErrorText',
+        'vizPhiApplyHtml', 'viz-phi-undo', 'viz-phi-error-fix', '_vizPhiAskFix', '_vizPhiUndo',
+        'phymathia-viz-phi-writeback', 'updateChatHistoryMessage', 'saveCurrentSession',
+        'renderCurrentChat', 'undoStack', 'restore-highlights',
+        // 第 3 期真机踩到：卡片 Φ 是 body 直属 fixed 层，全屏开着时必须隐，别名会
+        // 浮在节点全屏顶栏上挡住「新标签页打开」；全屏默认位置也改贴视口。
+        'vizFsOpen && mount.scope !== \'fullscreen\'',
+        'mount.scope === \'card\') ? _vizPhiAnchorRect(mount) : null',
+      ]) {
+        if (!viz.includes(needle)) throw new Error('第 3 期缺契约片段：' + needle);
+      }
+      const preview = read('viz-preview-phi.js');
+      for (const needle of ['vizPhiWriteBack', 'phymathia_viz_preview_owner', 'phymathia-viz-phi-writeback', 'vizPhiAttachBridges']) {
+        if (!preview.includes(needle)) throw new Error('预览页缺跨窗口写回：' + needle);
+      }
+      // 归属 timestamp 存在 sessionStorage（openVizNewTab 写、预览页读）；读错到
+      // localStorage 会静默拿不到 → 只会本页改、不写回（第 3 期真机踩过）。
+      if (!preview.includes("sessionStorage.getItem('phymathia_viz_preview_owner')")) {
+        throw new Error('预览页未从 sessionStorage 读归属 timestamp');
+      }
+      const render = read('render.js');
+      if (!render.includes('phymathia_viz_preview_owner')) throw new Error('openVizNewTab 未记归属 timestamp');
       return true;
     });
 
