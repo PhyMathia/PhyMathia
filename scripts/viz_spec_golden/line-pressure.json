@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "template": "line",
+  "title": "测量数据：压强随深度线性增加",
+  "figure": {
+    "what": "深度每增加 1 m，压强增加约 9.8 kPa；数据点落在一条直线上。",
+    "how": [
+      "悬停曲线 → 看每个深度对应的压强读数。",
+      "拖拽/滚轮 → 放大前 5 个点，检查它们是否共线。"
+    ],
+    "formula_link": "p=p₀+ρgh：斜率就是 ρg，截距是液面压强 p₀。",
+    "quiz": "如果液体换成水银，斜率会变大还是变小？"
+  },
+  "formula": [
+    "p=p_0+\\rho g h"
+  ],
+  "symbols": [
+    {
+      "tex": "p",
+      "name": "压强",
+      "unit": "kPa"
+    },
+    {
+      "tex": "h",
+      "name": "深度",
+      "unit": "m"
+    }
+  ],
+  "terms": [
+    {
+      "term": "线性拟合",
+      "def": "用一条直线概括数据点的整体趋势。"
+    }
+  ],
+  "parameters": [],
+  "derived": [],
+  "readouts": [
+    {
+      "label": "斜率",
+      "value": 9.8,
+      "unit": "kPa/m",
+      "source": "data",
+      "digits": 2
+    }
+  ],
+  "data": {
+    "series": [
+      {
+        "label": "测量值",
+        "color": "#1f9d74",
+        "x": {
+          "label": "深度 h",
+          "unit": "m",
+          "min": 0,
+          "max": 5
+        },
+        "y": {
+          "label": "压强 p",
+          "unit": "kPa"
+        },
+        "points": [
+          [
+            0,
+            101
+          ],
+          [
+            1,
+            111
+          ],
+          [
+            2,
+            121
+          ],
+          [
+            3,
+            130
+          ],
+          [
+            4,
+            140
+          ],
+          [
+            5,
+            150
+          ]
+        ]
+      }
+    ],
+    "annotations": [
+      {
+        "x": 2,
+        "y": 121,
+        "text": "斜率≈9.8 kPa/m"
+      }
+    ]
+  }
+}

@@ -326,6 +326,155 @@ export function run() {
     return true;
   });
 
+  check('viz-spec：第 3 步自动修复——夹越界值、补单位、去重复读数/符号/术语', () => {
+    const s = clone(OSC_SPEC);
+    s.formula = ['$T=2\\pi\\sqrt{m/k}$'];
+    s.parameters = [
+      { id: 'm', label: '质量', unit: '', min: -1, max: 5, step: 0.1, value: 10 },
+      { id: 'k', label: '劲度系数', unit: '', min: 0.5, max: 20, step: 0.1, value: 4 },
+      { id: 'zeta', label: '阻尼比', unit: '', min: 0, max: 5, step: 0.02, value: 3 },
+    ];
+    s.symbols = [{ tex: 'm', name: '质量', unit: 'kg' }, { tex: 'm', name: '重复', unit: 'kg' }];
+    s.terms = [{ term: '阻尼', def: 'a' }, { term: '阻尼', def: 'b' }];
+    s.readouts = [
+      { label: '周期', unit: 's', expr: '2*pi*sqrt(m/k)', source: 'formula' },
+      { label: '当前动能', unit: 'J', expr: '0', source: 'formula' },
+    ];
+    const check = sandbox.vizSpecCheck(s);
+    if (!check.ok) throw new Error('可修复单仍被拒：' + check.errors.join('；'));
+    const byId = {};
+    check.spec.parameters.forEach((p) => { byId[p.id] = p; });
+    if (byId.m.unit !== 'kg' || byId.m.min < 0 || byId.m.value !== 5) throw new Error('m 未夹紧/补单位');
+    if (byId.k.unit !== 'N/m') throw new Error('k 未补单位');
+    if (byId.zeta.value !== 2 || byId.zeta.max !== 2) throw new Error('zeta 未夹到物理范围');
+    if (check.spec.formula[0] !== 'T=2\\pi\\sqrt{m/k}') throw new Error('formula 的 $ 没去掉');
+    if (check.spec.readouts.length !== 0) throw new Error('模板自带读数没删重复项');
+    if (check.spec.symbols.length !== 1 || check.spec.terms.length !== 1) throw new Error('符号/术语没去重');
+    if (!check.changes.length) throw new Error('修复记录为空');
+    const card = sandbox.vizSpecCardHtml(wrap(s));
+    if (!card.ok || !card.html.includes('已自动校正')) throw new Error('卡片没走修复路径/没显示校正说明');
+    return true;
+  });
+
+  check('viz-spec：第 3 步一致性——单位与物理量不匹配会被拦住', () => {
+    const s = clone(VALID_SPEC);
+    s.parameters.push({ id: 'len', label: '长度', unit: 'kg', min: 1, max: 2, step: 0.1, value: 1 });
+    const check = sandbox.vizSpecCheck(s);
+    if (check.ok) throw new Error('单位矛盾未被拦住');
+    if (!check.errors.some((e) => e.includes('单位与物理量不匹配'))) {
+      throw new Error('错误信息不明确：' + check.errors.join('；'));
+    }
+    // 明确写错单位时不自动改（与“缺单位自动补”区分），避免静默改掉用户语义。
+    if (check.spec.parameters.find((p) => p.id === 'len').unit !== 'kg') throw new Error('明确错误的单位被静默改掉');
+    return true;
+  });
+
+  check('viz-spec：第 3 步归一写回修复后的单', () => {
+    const s = clone(OSC_SPEC);
+    s.parameters[2].unit = '';
+    s.formula = ['$x=1$'];
+    const norm = sandbox.vizSpecNormalizeReply(wrap(s));
+    if (!norm) throw new Error('可修复单归一失败');
+    if (norm.includes('$x=1$')) throw new Error('归一没写回去掉的 $');
+    const reparsed = JSON.parse(norm.replace(/^<viz-spec>\s*/, '').replace(/\s*<\/viz-spec>$/, ''));
+    if (reparsed.parameters[2].unit !== 'm') throw new Error('归一没写回补上的单位');
+    return true;
+  });
+
+  check('viz-spec：卡片埋内容单来源/字段映射/模板版本，振动模板自挂校验桥', () => {
+    const html = sandbox.vizSpecRenderHtml(OSC_SPEC);
+    for (const anchor of [
+      'id="vzSpecSource"', 'id="vzFieldMap"', 'data-vz-template-version="1"',
+      'data-vz-field="title"', '"parameters.m.value"',
+      '__PHYMATHIA_VIZ__', "spring-mass", 'vz-selfcheck',
+    ]) {
+      if (!html.includes(anchor)) throw new Error('模板卡缺 ' + anchor);
+    }
+    const map = sandbox.vizSpecFieldMap(OSC_SPEC);
+    if (!map.some((e) => e.field === 'parameters.m.value' && e.selector.includes('parameters.m.value'))) {
+      throw new Error('字段映射缺 parameters.m.value');
+    }
+    return true;
+  });
+
+  check('viz-spec：导出契约——模板页零外链、主题 CSS 自带', () => {
+    const html = sandbox.vizSpecRenderHtml(VALID_SPEC);
+    if (/<link\b|<script[^>]+src=/i.test(html)) throw new Error('模板页引用了外部资源');
+    if (!html.includes('--vz-bg:') || !html.includes('--vz-series-1')) throw new Error('主题 token 没内联');
+    if (html.includes('http://') || html.includes('https://')) throw new Error('模板页含外部 URL');
+    return true;
+  });
+
+  check('viz-spec：9 张黄金样例全过校验且无提醒', () => {
+    const dir = 'scripts/viz_spec_golden';
+    const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
+    if (files.length !== 9) throw new Error('黄金样例应有 9 张，实际 ' + files.length);
+    files.forEach((f) => {
+      const spec = JSON.parse(fs.readFileSync(dir + '/' + f, 'utf8'));
+      const check = sandbox.vizSpecCheck(spec);
+      if (!check.ok) throw new Error(f + ' 不合法：' + check.errors.join('；'));
+      if (check.warnings.length) throw new Error(f + ' 有提醒：' + check.warnings.join('；'));
+      if (check.changes.length) throw new Error(f + ' 需要自动修复：' + check.changes.join('；'));
+    });
+    return true;
+  });
+
+  check('viz-phi：内容单级改图只替换对应块，外观级请求分流', () => {
+    const a = clone(VALID_SPEC);
+    const b = clone(OSC_SPEC);
+    const content = '前文\n<viz-spec>\n' + JSON.stringify(a) + '\n</viz-spec>\n中间\n<viz-spec>\n' +
+      JSON.stringify(b) + '\n</viz-spec>\n后文';
+    const b2 = clone(b);
+    b2.title = '改过的标题';
+    const next = sandbox.vizPhiReplaceSpecBlock(content, b, JSON.stringify(b2), '');
+    if (!next) throw new Error('没找到对应内容单');
+    // Φ 链路传的是对象，不是字符串；两种入参都必须写回完整 JSON（别写 [object Object]）。
+    const nextObject = sandbox.vizPhiReplaceSpecBlock(content, b, b2, '');
+    if (!nextObject || nextObject.includes('[object Object]') || !nextObject.includes('改过的标题')) {
+      throw new Error('对象入参没有写成 JSON');
+    }
+    if (!next.includes('改过的标题')) throw new Error('目标块没替换');
+    if (!next.includes(JSON.stringify(a))) throw new Error('非目标块被误改');
+    if (next.includes(JSON.stringify(b))) throw new Error('旧目标块还在');
+    if (!sandbox.vizPhiLooksAppearanceOnly('把字体调大一点')) throw new Error('外观级请求没分流');
+    if (sandbox.vizPhiLooksAppearanceOnly('把质量改成 2 kg')) throw new Error('内容级请求被误判为外观级');
+    const parsed = sandbox.vizPhiExtractSpecReply('```json\n' + JSON.stringify(a) + '\n```');
+    if (!parsed.ok || parsed.spec.title !== a.title) throw new Error('内容单回复解析失败');
+    const html = sandbox.vizSpecRenderHtml(a);
+    if (!sandbox.vizPhiSpecFromHtml(html)) throw new Error('从卡片 HTML 恢复内容单失败');
+    const map = sandbox.vizPhiFieldMapFromHtml(html);
+    if (!map.length) throw new Error('从卡片 HTML 恢复字段映射失败');
+    const mapB = sandbox.vizSpecFieldMap(b);
+    const ctx = sandbox.vizPhiBuildSpecFixContext(b, [], '把质量改成 2', mapB);
+    for (const anchor of ['【当前可视化内容单', 'parameters.m.value', '返回要求']) {
+      if (!ctx.includes(anchor)) throw new Error('改内容单上下文缺 ' + anchor);
+    }
+    if (!sandbox.vizPhiWriteBackErrorText('no-spec-block').includes('内容单')) {
+      throw new Error('no-spec-block 人话缺失');
+    }
+    return true;
+  });
+
+  check('viz-spec：查看器/单文件 bundle 也载内容单渲染链', () => {
+    const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+    if (!bv.includes("'viz-spec.js'")) throw new Error('查看器 bundle 没载 viz-spec.js');
+    const rj = fs.readFileSync('src/static/js/render.js', 'utf8');
+    if (!rj.includes('vizSpecCardHtml') || !rj.includes('vizSpecRegisterCard')) {
+      throw new Error('render.js 没接内容单卡片/登记');
+    }
+    return true;
+  });
+
+  check('viz-phi：预览页 bundle 也载内容单渲染链', () => {
+    const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+    if (!bf.includes("'viz-spec.js', 'viz-phi.js'")) throw new Error('预览 bundle 没载 viz-spec.js');
+    const pv = fs.readFileSync('src/static/js/viz-preview-phi.js', 'utf8');
+    if (!pv.includes('vizPhiWriteBackSpec') || !pv.includes('vizSpecRenderHtml(toSpec)')) {
+      throw new Error('预览页没接内容单重渲染/写回');
+    }
+    return true;
+  });
+
   check('viz-spec：构建顺序在 render.js 之前（主包）', () => {
     bundleChunk(['viz-spec.js', 'render.js']);
     return true;

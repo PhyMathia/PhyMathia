@@ -50,19 +50,22 @@ function _vizSpecFigureHtml(spec) {
   const fig = spec.figure || {};
   const how = (fig.how || []).map(function (x) { return '<li>' + _vizSpecEsc(x) + '</li>'; }).join('');
   return '<section class="vz-figure">'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.what + '</h2><p>' + _vizSpecEsc(fig.what) + '</p></div>'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.how + '</h2><ol>' + how + '</ol></div>'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.formula_link + '</h2><p>' + _vizSpecEsc(fig.formula_link) + '</p></div>'
-    + '<div class="vz-block vz-quiz"><h2>' + VIZ_FIGURE_TITLES.quiz + '</h2><p>' + _vizSpecEsc(fig.quiz) + '</p></div>'
+    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.what + '</h2><p data-vz-field="figure.what">' +
+      _vizSpecEsc(fig.what) + '</p></div>'
+    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.how + '</h2><ol data-vz-field="figure.how">' + how + '</ol></div>'
+    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.formula_link + '</h2><p data-vz-field="figure.formula_link">' +
+      _vizSpecEsc(fig.formula_link) + '</p></div>'
+    + '<div class="vz-block vz-quiz"><h2>' + VIZ_FIGURE_TITLES.quiz + '</h2><p data-vz-field="figure.quiz">' +
+      _vizSpecEsc(fig.quiz) + '</p></div>'
     + '</section>';
 }
 
 function _vizSpecFormulaHtml(spec) {
   const list = spec.formula || [];
   if (!list.length) return '';
-  const body = list.map(function (f) {
+  const body = list.map(function (f, i) {
     const tex = String(f).replace(/^\$+|\$+$/g, '').trim();
-    return '<div class="vz-formula">$$' + _vizSpecEsc(tex) + '$$</div>';
+    return '<div class="vz-formula" data-vz-field="formula[' + i + ']">$$' + _vizSpecEsc(tex) + '$$</div>';
   }).join('');
   return '<section class="vz-panel vz-formulas"><h2>' + VIZ_UI_WORDS.formula + '</h2>' + body + '</section>';
 }
@@ -70,8 +73,10 @@ function _vizSpecFormulaHtml(spec) {
 function _vizSpecSymbolsHtml(spec) {
   const list = spec.symbols || [];
   if (!list.length) return '';
-  const rows = list.map(function (s) {
-    return '<tr><td><span class="vz-tex">' + _vizSpecEsc(s.tex) + '</span></td><td>' +
+  const rows = list.map(function (s, i) {
+    const tex = String(s.tex || '').replace(/^\$+|\$+$/g, '').trim();
+    return '<tr data-vz-field="symbols[' + i + ']"><td><span class="vz-tex">$' +
+      _vizSpecEsc(tex) + '$</span></td><td>' +
       _vizSpecEsc(s.name) + '</td><td>' + _vizSpecEsc(s.unit || '') + '</td></tr>';
   }).join('');
   return '<section class="vz-panel vz-symbols"><h2>' + VIZ_UI_WORDS.symbols + '</h2><table><thead><tr><th>' +
@@ -82,8 +87,9 @@ function _vizSpecSymbolsHtml(spec) {
 function _vizSpecTermsHtml(spec) {
   const list = spec.terms || [];
   if (!list.length) return '';
-  const rows = list.map(function (t) {
-    return '<div class="vz-term"><dt>' + _vizSpecEsc(t.term) + '</dt><dd>' + _vizSpecEsc(t.def) + '</dd></div>';
+  const rows = list.map(function (t, i) {
+    return '<div class="vz-term" data-vz-field="terms[' + i + ']"><dt>' + _vizSpecEsc(t.term) +
+      '</dt><dd>' + _vizSpecEsc(t.def) + '</dd></div>';
   }).join('');
   return '<section class="vz-panel vz-terms"><h2>' + VIZ_UI_WORDS.terms + '</h2><dl>' + rows + '</dl></section>';
 }

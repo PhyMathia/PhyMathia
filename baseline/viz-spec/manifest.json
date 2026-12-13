@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "viewport": {
+    "width": 1000,
+    "height": 900
+  },
+  "themes": [
+    {
+      "id": "dark-aurora",
+      "theme": "dark",
+      "skin": "aurora"
+    },
+    {
+      "id": "light-aurora",
+      "theme": "light",
+      "skin": "aurora"
+    },
+    {
+      "id": "dark-blueprint",
+      "theme": "dark",
+      "skin": "blueprint"
+    }
+  ],
+  "samples": [
+    {
+      "name": "line-gaussian",
+      "template": "line",
+      "golden": false
+    },
+    {
+      "name": "line-damped",
+      "template": "line",
+      "golden": true
+    },
+    {
+      "name": "line-pressure",
+      "template": "line",
+      "golden": true
+    },
+    {
+      "name": "vector-decompose",
+      "template": "vector",
+      "golden": true
+    },
+    {
+      "name": "vector-compose",
+      "template": "vector",
+      "golden": false
+    },
+    {
+      "name": "vector-field",
+      "template": "vector",
+      "golden": false
+    },
+    {
+      "name": "oscillator-spring",
+      "template": "oscillator",
+      "golden": false
+    },
+    {
+      "name": "oscillator-pendulum",
+      "template": "oscillator",
+      "golden": false
+    },
+    {
+      "name": "oscillator-damped",
+      "template": "oscillator",
+      "golden": false
+    }
+  ]
+}

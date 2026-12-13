@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "template": "oscillator",
+  "layout": "split",
+  "title": "阻尼弹簧振子：振幅衰减但周期略变长",
+  "figure": {
+    "what": "阻尼让振幅按指数衰减；阻尼不大时，振动周期只轻微变长。",
+    "how": [
+      "拖动阻尼比 ζ → 能量条衰减变快。",
+      "拖动劲度系数 k → 振动变密。"
+    ],
+    "formula_link": "x(t)=A e^{-ζω₀t}cos(ω_d t)，ω_d=√(ω₀²-ζ²ω₀²)；ζ=0 时回到简谐振动。",
+    "quiz": "ζ 从 0 增大到 0.2，振幅衰减变快还是变慢？"
+  },
+  "formula": [
+    "x(t)=A e^{-\\zeta\\omega_0 t}\\cos(\\omega_d t)"
+  ],
+  "symbols": [
+    {
+      "tex": "\\zeta",
+      "name": "阻尼比",
+      "unit": ""
+    },
+    {
+      "tex": "k",
+      "name": "劲度系数",
+      "unit": "N/m"
+    },
+    {
+      "tex": "m",
+      "name": "质量",
+      "unit": "kg"
+    }
+  ],
+  "terms": [
+    {
+      "term": "阻尼比",
+      "def": "实际阻尼与临界阻尼之比；1 为临界阻尼。"
+    }
+  ],
+  "model": {
+    "kind": "spring",
+    "duration": 12
+  },
+  "parameters": [
+    {
+      "id": "m",
+      "label": "质量",
+      "unit": "kg",
+      "min": 0.2,
+      "max": 5,
+      "step": 0.1,
+      "value": 1
+    },
+    {
+      "id": "k",
+      "label": "劲度系数",
+      "unit": "N/m",
+      "min": 0.5,
+      "max": 20,
+      "step": 0.1,
+      "value": 4
+    },
+    {
+      "id": "x0",
+      "label": "初始位移",
+      "unit": "m",
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "value": 0.5
+    },
+    {
+      "id": "zeta",
+      "label": "阻尼比",
+      "unit": "",
+      "min": 0,
+      "max": 0.8,
+      "step": 0.02,
+      "value": 0.2
+    }
+  ],
+  "derived": [
+    {
+      "id": "omega0",
+      "label": "固有角频率",
+      "unit": "rad/s",
+      "expr": "sqrt(k/m)",
+      "source": "formula"
+    }
+  ],
+  "readouts": [
+    {
+      "label": "固有角频率",
+      "unit": "rad/s",
+      "expr": "omega0",
+      "source": "formula",
+      "digits": 2
+    }
+  ]
+}

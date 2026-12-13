@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "template": "oscillator",
+  "layout": "split",
+  "title": "简谐振动：位移、速度与能量的来回交换",
+  "figure": {
+    "what": "质量块在平衡位置两侧往复运动；动能最大时位移为零，势能最大时速度为零。",
+    "how": [
+      "点播放 → 看质量块往复运动，能量条在动能与势能之间来回倒。",
+      "拖动阻尼比 ζ → 振幅逐渐衰减；ζ≥1 时不再往复。"
+    ],
+    "formula_link": "x(t)=A cos(ω₀t+φ)，ω₀=√(k/m)；总机械能 E=½kA²，无阻尼时守恒。",
+    "quiz": "质量块经过平衡位置时，动能和势能各是最大还是零？"
+  },
+  "formula": [
+    "T=2\\pi\\sqrt{m/k}",
+    "E=\\frac{1}{2}kA^2"
+  ],
+  "symbols": [
+    {
+      "tex": "m",
+      "name": "质量",
+      "unit": "kg"
+    },
+    {
+      "tex": "k",
+      "name": "劲度系数",
+      "unit": "N/m"
+    },
+    {
+      "tex": "\\zeta",
+      "name": "阻尼比",
+      "unit": ""
+    }
+  ],
+  "terms": [
+    {
+      "term": "阻尼比",
+      "def": "实际阻尼与临界阻尼之比；1 为临界阻尼。"
+    }
+  ],
+  "model": {
+    "kind": "spring",
+    "duration": 12
+  },
+  "parameters": [
+    {
+      "id": "m",
+      "label": "质量",
+      "unit": "kg",
+      "min": 0.2,
+      "max": 5,
+      "step": 0.1,
+      "value": 1
+    },
+    {
+      "id": "k",
+      "label": "劲度系数",
+      "unit": "N/m",
+      "min": 0.5,
+      "max": 20,
+      "step": 0.1,
+      "value": 4
+    },
+    {
+      "id": "x0",
+      "label": "初始位移",
+      "unit": "m",
+      "min": -1,
+      "max": 1,
+      "step": 0.01,
+      "value": 0.3
+    },
+    {
+      "id": "zeta",
+      "label": "阻尼比",
+      "unit": "",
+      "min": 0,
+      "max": 2,
+      "step": 0.02,
+      "value": 0
+    }
+  ]
+}

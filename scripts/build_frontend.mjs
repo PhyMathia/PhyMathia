@@ -221,7 +221,9 @@ await writeFile(resolve(distDir, 'app.js.map'), JSON.stringify(mapObj), 'utf8');
 // viz-preview.html 轻量 bundle（2026-12-13，第 2.6 期）：config.js 提供账号/
 // 存储键与 fetch 补 account_id；viz-phi.js 是常驻 Φ 本体；入口只补模型读取与
 // Markdown/KaTeX 渲染。三件都不依赖 app 主包的 DOM（加载期零副作用）。
-const previewEntries = ['config.js', 'viz-phi.js', 'viz-preview-phi.js'];
+// 第 3 步起加入主题/词表/内容单三件：预览页也要能“改内容单 → 本地重渲染”，
+// 与主应用同一套 vizSpecRenderHtml，不另写一份模板。
+const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec.js', 'viz-phi.js', 'viz-preview-phi.js'];
 const previewJoined = [];
 for (const file of previewEntries) {
   previewJoined.push(banner(file) + await readFile(resolve(jsDir, file), 'utf8'));

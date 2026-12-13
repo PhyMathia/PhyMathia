@@ -190,7 +190,9 @@ layout 可省，只能取 "focus"（一张大图）/ "split"（左图右读数�
 5. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
 6. 同一张单只讲一件事；标题、公式、参数、标注、读数要互相印证。正文提到由模板计算的量时不要口算具体数字，用文字描述趋势。
 7. 不适合这三种模板（3D、机构动画、热力图、复杂多视图）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签，也不要强行套模板。
-8. 不要再输出 <viz> 或 ```html。"""
+8. 不要再输出 <viz> 或 ```html。
+9. 单位与自检：parameters 的 unit 必须与物理量一致——内置模型固定为 m→kg、k→N/m、x0→m、v0→m/s、zeta→无量纲、L→m、g→m/s²、theta0→°、omega0→rad/s；symbols 里同一符号的单位必须与参数一致；readouts 不要重复模板自带读数（周期/频率/阻尼状态/初始机械能/当前动能/当前势能/当前机械能/小角周期）；formula 不要带 $ 定界符；line 的 annotations.x 必须落在曲线 x.min~x.max 内。本地校验会确定性夹紧越界值、补缺省单位、去掉重复读数，但不要依赖它。
+10. 数值一致：正文与图说提到参数/读数时，以 parameters 和模板计算为准，不要口算具体数字；readouts/derived 标 source 后，表达式必须真能由已声明的参数或前序 derived 算出。"""
 
 
 def branch_system_prompt(viz_spec: bool = False) -> str:

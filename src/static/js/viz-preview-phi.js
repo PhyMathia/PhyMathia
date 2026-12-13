@@ -290,6 +290,37 @@
     }
   };
 
+  // 第 3 步：内容单级改图。预览页自己载了 viz-spec.js，先用同一模板重渲染本页，
+  // 再把新旧内容单交给主页面写回回答消息；不重写整页 HTML。
+  window.vizPhiWriteBackSpec = async function (vizId, fromSpec, toSpec) {
+    let nextHtml = '';
+    try {
+      if (typeof vizSpecRenderHtml === 'function') nextHtml = vizSpecRenderHtml(toSpec);
+    } catch (e) { nextHtml = ''; }
+    if (!nextHtml) return { ok: false, reason: 'spec-invalid' };
+    applyPreviewHtml(nextHtml);
+    const timestamp = previewOwner && previewOwner.timestamp
+      ? String(previewOwner.timestamp) : '';
+    const opener = window.opener;
+    if (!timestamp) {
+      return { ok: true, target: 'preview', note: '已在本页改好；这个预览页不知道原回答，无法写回会话。' };
+    }
+    if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
+      return { ok: true, target: 'preview', note: '已在本页改好；主页面已关闭，无法写回会话——请回主页面再改。' };
+    }
+    try {
+      opener.postMessage({
+        type: 'phymathia-viz-phi-writeback-spec',
+        timestamp,
+        fromSpec,
+        toSpec,
+      }, location.origin);
+      return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
+    } catch (e) {
+      return { ok: false, reason: 'writeback-failed' };
+    }
+  };
+
   function boot() {
     const frame = document.getElementById('vizFrame');
     const hint = document.getElementById('hint');

@@ -1,0 +1,161 @@
+{
+  "schema_version": 1,
+  "template": "vector",
+  "layout": "split",
+  "title": "力的合成：平行四边形法则",
+  "figure": {
+    "what": "两个分力按平行四边形法则合成，合力沿对角线方向。",
+    "how": [
+      "拖动分力 F₁/F₂ → 两个箭头长度变化，对角线跟着变。",
+      "拖动夹角 θ → 合力大小与方向改变。"
+    ],
+    "formula_link": "F=√(F₁²+F₂²+2F₁F₂cosθ)；θ=90° 时退化为勾股定理。",
+    "quiz": "θ=90° 时，合力大小还等于 F₁+F₂ 吗？"
+  },
+  "formula": [
+    "F=\\sqrt{F_1^2+F_2^2+2F_1F_2\\cos\\theta}"
+  ],
+  "symbols": [
+    {
+      "tex": "F_1",
+      "name": "分力 1",
+      "unit": "N"
+    },
+    {
+      "tex": "F_2",
+      "name": "分力 2",
+      "unit": "N"
+    },
+    {
+      "tex": "\\theta",
+      "name": "夹角",
+      "unit": "°"
+    }
+  ],
+  "terms": [
+    {
+      "term": "平行四边形法则",
+      "def": "两个分力作邻边，合力沿对角线。"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "F1",
+      "label": "分力 F₁",
+      "unit": "N",
+      "min": 1,
+      "max": 10,
+      "step": 0.1,
+      "value": 6
+    },
+    {
+      "id": "F2",
+      "label": "分力 F₂",
+      "unit": "N",
+      "min": 1,
+      "max": 10,
+      "step": 0.1,
+      "value": 8
+    },
+    {
+      "id": "theta",
+      "label": "夹角 θ",
+      "unit": "°",
+      "min": 0,
+      "max": 180,
+      "step": 1,
+      "value": 90
+    }
+  ],
+  "derived": [
+    {
+      "id": "F",
+      "label": "合力大小",
+      "unit": "N",
+      "expr": "sqrt(F1^2+F2^2+2*F1*F2*cos(theta*pi/180))",
+      "source": "formula"
+    }
+  ],
+  "readouts": [
+    {
+      "label": "合力大小",
+      "unit": "N",
+      "expr": "F",
+      "source": "formula",
+      "digits": 2
+    }
+  ],
+  "data": {
+    "vectors": [
+      {
+        "label": "分力 F₁",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          "F1",
+          0
+        ],
+        "color": "#2f6fed"
+      },
+      {
+        "label": "分力 F₂",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          "F2*cos(theta*pi/180)",
+          "F2*sin(theta*pi/180)"
+        ],
+        "color": "#1f9d74"
+      },
+      {
+        "label": "合力 F",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          "F1+F2*cos(theta*pi/180)",
+          "F2*sin(theta*pi/180)"
+        ],
+        "color": "#e0563f"
+      }
+    ],
+    "paths": [
+      {
+        "label": "平行四边形",
+        "points": [
+          [
+            "F1",
+            0
+          ],
+          [
+            "F1+F2*cos(theta*pi/180)",
+            "F2*sin(theta*pi/180)"
+          ],
+          [
+            "F2*cos(theta*pi/180)",
+            "F2*sin(theta*pi/180)"
+          ]
+        ],
+        "closed": true,
+        "dashed": true,
+        "color": "#8a5cf6"
+      }
+    ],
+    "annotations": [
+      {
+        "x": 0,
+        "y": 0,
+        "text": "作用点"
+      }
+    ],
+    "guides": [
+      "x",
+      "y"
+    ]
+  }
+}

@@ -34,6 +34,7 @@ const VIZ_PHI_EDGE_MARGIN = 8;      // Φ 贴边/吸附后与锚点（卡片或�
 const VIZ_PHI_PANEL_GAP = 8;        // 对话窗与 Φ 之间的间隙
 const VIZ_PHI_SNAP_PX = 28;         // 松手吸附阈值：边/角都在这个范围内吸齐
 const VIZ_PHI_SCOPES = ['card', 'nodefs', 'fullscreen'];
+const VIZ_PHI_MAX_SPEC = 30000;      // 内容单字符上限（与 viz-spec.js 的 VIZ_SPEC_MAX_JSON 对齐）
 const VIZ_PHI_MAX_FIX_HTML = 120000; // 改图必须拿完整源码（截断就没法整体返回），超了明说
 const VIZ_PHI_MAX_UNDO = 8;         // 撤销栈上限（内存态；每项是一整页 HTML）
 const VIZ_PHI_MAX_SHOTS = 3;        // 一张卡同时挂的截图附件上限（缩略图条）
@@ -229,6 +230,256 @@ function vizPhiHtmlForViz(vizId) {
   return vizPhiStripBridges(stored);
 }
 
+// ====== 第 3 步：内容单级改图（模板卡） ======
+// 模板卡的回答里没有 ```html 围栏，只有 <viz-spec>；改参数/标注/文案时不应重写整页。
+// 生成后的卡片 HTML 里埋了 vzSpecSource / vzFieldMap 两份 JSON（见 viz-spec.js），
+// 这里优先从 render.js 登记的 meta 取，刷新后也能从 HTML 恢复。
+function vizPhiSpecFromHtml(html) {
+  const source = String(html || '');
+  const m = source.match(/<script[^>]*\bid=["']vzSpecSource["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) return null;
+  try {
+    const spec = JSON.parse(m[1]);
+    if (typeof vizSpecCheck === 'function') {
+      const check = vizSpecCheck(spec);
+      return check.ok ? check.spec : null;
+    }
+    return (typeof vizSpecValidate === 'function' && vizSpecValidate(spec).ok) ? spec : null;
+  } catch (e) { return null; }
+}
+
+function vizPhiFieldMapFromHtml(html) {
+  const source = String(html || '');
+  const m = source.match(/<script[^>]*\bid=["']vzFieldMap["'][^>]*>([\s\S]*?)<\/script>/i);
+  if (!m) return [];
+  try {
+    const list = JSON.parse(m[1]);
+    return Array.isArray(list) ? list : [];
+  } catch (e) { return []; }
+}
+
+// 返回 { spec, raw, fieldMap } 或 null。raw 是回答里的原 <viz-spec> 块，
+// 写回时可精确替换；没有 meta 时（刷新/查看器）raw 为空，按 spec 深比较找块。
+function vizPhiSpecForViz(vizId) {
+  let meta = null;
+  try { meta = (typeof vizSpecCardMetaFor === 'function') ? vizSpecCardMetaFor(vizId) : null; } catch (e) { meta = null; }
+  if (meta && meta.spec) {
+    let fieldMap = [];
+    try { fieldMap = (typeof vizSpecFieldMap === 'function') ? vizSpecFieldMap(meta.spec) : []; } catch (e) { fieldMap = []; }
+    return { spec: meta.spec, raw: String(meta.raw || ''), fieldMap: fieldMap };
+  }
+  const html = vizPhiHtmlForViz(vizId);
+  const spec = vizPhiSpecFromHtml(html);
+  if (!spec) return null;
+  return { spec: spec, raw: '', fieldMap: vizPhiFieldMapFromHtml(html) };
+}
+
+function _vizPhiStable(v) {
+  if (Array.isArray(v)) return v.map(_vizPhiStable);
+  if (v && typeof v === 'object') {
+    const out = {};
+    Object.keys(v).sort().forEach(function (k) { out[k] = _vizPhiStable(v[k]); });
+    return out;
+  }
+  return v;
+}
+
+function _vizPhiSpecsEqual(a, b) {
+  if (!a || !b) return false;
+  try { return JSON.stringify(_vizPhiStable(a)) === JSON.stringify(_vizPhiStable(b)); } catch (e) { return false; }
+}
+
+// 把回答 content 里与 fromSpec 对应的 <viz-spec> 块换成 toSpec；返回新 content 或 ''。
+// 优先按登记的原块精确替换；没登记（刷新/跨窗口）时按内容单深比较；
+// 回答里只有一张内容单时允许直接替换，多张且都对不上则拒绝——不猜。
+function vizPhiReplaceSpecBlock(content, fromSpec, toSpec, rawBlock) {
+  const source = String(content || '');
+  // toSpec 既可能是 JSON 字符串（纯函数测试/旧调用），也可能是对象（Φ 链路）。
+  const next = (typeof toSpec === 'string') ? toSpec.trim() : JSON.stringify(toSpec || {});
+  if (!source || !next) return '';
+  if (rawBlock) {
+    const at = source.indexOf(rawBlock);
+    if (at >= 0) return source.slice(0, at) + '<viz-spec>\n' + next + '\n</viz-spec>' + source.slice(at + rawBlock.length);
+  }
+  const re = /<viz-spec(?:\s[^>]*)?>([\s\S]*?)<\/viz-spec>/gi;
+  const blocks = [];
+  let match;
+  while ((match = re.exec(source)) !== null) {
+    const whole = match[0];
+    const inner = String(match[1] || '').trim();
+    let parsed = null;
+    try { parsed = JSON.parse(inner.replace(/^```(?:json|viz-spec)?\s*/i, '').replace(/\s*```$/i, '').trim()); } catch (e) { parsed = null; }
+    blocks.push({ whole: whole, parsed: parsed, start: match.index });
+  }
+  if (!blocks.length) return '';
+  let target = null;
+  if (fromSpec) target = blocks.find(function (b) { return b.parsed && _vizPhiSpecsEqual(b.parsed, fromSpec); }) || null;
+  if (!target && blocks.length === 1) target = blocks[0];
+  if (!target) return '';
+  return source.slice(0, target.start) + '<viz-spec>\n' + next + '\n</viz-spec>' +
+    source.slice(target.start + target.whole.length);
+}
+
+// 写回主页面：按归属消息时间戳找到原文 → 换掉对应的 <viz-spec> 块 → 保存 → 重渲染。
+async function vizPhiWriteBackSpecToMessage(timestamp, fromSpec, toSpec, rawBlock) {
+  const ts = String(timestamp || '');
+  if (!ts) return { ok: false, reason: 'no-owner' };
+  let history = null;
+  try {
+    history = (typeof _getChatHistory === 'function') ? _getChatHistory()
+      : ((typeof chatHistory !== 'undefined' && Array.isArray(chatHistory)) ? chatHistory : null);
+  } catch (e) { history = null; }
+  if (!Array.isArray(history)) return { ok: false, reason: 'no-message' };
+  const message = history.find((item) => item && String(item.timestamp || '') === ts);
+  if (!message) return { ok: false, reason: 'no-message' };
+  const nextContent = vizPhiReplaceSpecBlock(message.content || '', fromSpec, toSpec, rawBlock);
+  if (!nextContent) return { ok: false, reason: 'no-spec-block' };
+  if (typeof window === 'undefined' || typeof window.updateChatHistoryMessage !== 'function') {
+    return { ok: false, reason: 'no-message' };
+  }
+  const updated = window.updateChatHistoryMessage(ts, (item) => Object.assign({}, item, { content: nextContent }));
+  if (!updated) return { ok: false, reason: 'no-message' };
+  try { if (typeof saveCurrentSession === 'function') await saveCurrentSession(); } catch (e) { /* 内容已在内存 */ }
+  try {
+    if (typeof renderCurrentChat === 'function') await renderCurrentChat();
+    else if (typeof window.renderGraphCanvas === 'function') window.renderGraphCanvas();
+  } catch (e) { /* 下次刷新也能看到 */ }
+  return { ok: true, target: 'session' };
+}
+
+// 统一内容单写回入口：预览页有自己的宿主（window.vizPhiWriteBackSpec），主应用写归属消息。
+async function vizPhiApplySpec(st, fromMeta, toSpec) {
+  if (!st || !toSpec) return { ok: false, reason: 'writeback-failed' };
+  if (typeof window !== 'undefined' && typeof window.vizPhiWriteBackSpec === 'function') {
+    try {
+      const res = await window.vizPhiWriteBackSpec(st.vizId, fromMeta && fromMeta.spec, toSpec);
+      if (res && typeof res === 'object') return res;
+      return res === false ? { ok: false, reason: 'writeback-failed' } : { ok: true, target: 'preview' };
+    } catch (e) {
+      return { ok: false, reason: 'writeback-failed' };
+    }
+  }
+  let owner = null;
+  try { owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[st.vizId] : null; } catch (e) { owner = null; }
+  if (!owner || !owner.timestamp) return { ok: false, reason: 'no-owner' };
+  return vizPhiWriteBackSpecToMessage(owner.timestamp, fromMeta && fromMeta.spec, toSpec, fromMeta && fromMeta.raw);
+}
+
+// 外观级请求（颜色/字体/布局/主题）不归内容单管：模板明确不支持逐图改。
+// 带“参数/读数/标注/文案/公式/数据”等词时仍按内容级走，避免把“把曲线颜色改成红”误判。
+function vizPhiLooksAppearanceOnly(text) {
+  const t = String(text || '');
+  if (!t) return false;
+  const appearance = /(颜色|配色|字体|字号|字体大小|布局|排版|主题|背景色|边框|圆角|阴影|动画速度|粗细)/;
+  const content = /(参数|滑块|读数|标注|标题|文案|公式|符号|术语|数据|曲线|说明|数值|范围|标签|趋势|单位)/;
+  return appearance.test(t) && !content.test(t);
+}
+
+function vizPhiExtractSpecReply(reply) {
+  const text = String(reply || '');
+  let spec = null;
+  if (typeof vizSpecExtract === 'function') {
+    const ex = vizSpecExtract(text);
+    if (ex.ok) spec = ex.spec;
+  }
+  if (!spec) {
+    const fence = text.match(/```(?:json|viz-spec)\s*\n([\s\S]*?)```/i);
+    if (fence) {
+      try { spec = JSON.parse(String(fence[1] || '').trim()); } catch (e) { spec = null; }
+    }
+  }
+  if (!spec) {
+    const start = text.indexOf('{');
+    const end = text.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      try { spec = JSON.parse(text.slice(start, end + 1)); } catch (e) { spec = null; }
+    }
+  }
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return { ok: false, spec: null, errors: ['模型没有返回合法的 JSON 内容单'] };
+  }
+  if (typeof vizSpecCheck === 'function') {
+    const check = vizSpecCheck(spec);
+    return { ok: check.ok, spec: check.spec, errors: check.errors, changes: check.changes, warnings: check.warnings };
+  }
+  return { ok: true, spec: spec, errors: [] };
+}
+
+function _vizPhiSpecChipsSection(chips) {
+  const list = Array.isArray(chips) ? chips : [];
+  if (!list.length) return '';
+  const lines = ['【用户在图上选中的元素】'];
+  list.forEach((c, i) => {
+    if (!c) return;
+    let line = (i + 1) + '. 选择器: ' + vizPhiClamp(c.selector, 500);
+    if (c.htmlSummary) line += '\n   HTML 摘要: ' + vizPhiClamp(c.htmlSummary, 500);
+    if (c.text) line += '\n   可见文本: ' + vizPhiClamp(c.text, 200);
+    lines.push(line);
+  });
+  lines.push('字段定位以选择器、可见文本与下面的字段映射为准，不要猜。');
+  return lines.join('\n');
+}
+
+function _vizPhiFieldMapSection(fieldMap, chips) {
+  const list = Array.isArray(fieldMap) ? fieldMap : [];
+  if (!list.length) return '';
+  const chipsArr = Array.isArray(chips) ? chips : [];
+  const picked = [];
+  list.forEach((e) => {
+    if (!e) return;
+    const hit = chipsArr.some((c) => {
+      const sel = String(c && c.selector || '');
+      if (e.selector && sel && (sel.indexOf(e.selector) >= 0 || e.selector.indexOf(sel) >= 0)) return true;
+      const summary = String(c && (c.htmlSummary || '') || '');
+      if (e.selector && summary && summary.indexOf(e.selector) >= 0) return true;
+      if (e.field && summary && summary.indexOf('data-vz-field="' + e.field + '"') >= 0) return true;
+      const blob = String(c && (c.text || '') || '') + ' ' + summary;
+      return !!(e.label && blob.indexOf(e.label) >= 0);
+    });
+    if (hit) picked.push(e);
+  });
+  const use = picked.length ? picked : list.slice(0, 16);
+  return '【内容单字段映射（点选元素 → 字段）】\n' + use.map(function (e) {
+    return '- ' + e.selector + ' → ' + e.field + (e.label ? '（' + e.label + '）' : '');
+  }).join('\n');
+}
+
+// 内容单改图上下文：当前 JSON＋字段映射＋点选元素＋要求。不送整页 HTML。
+function vizPhiBuildSpecFixContext(spec, chips, instruction, fieldMap, errors) {
+  const parts = [];
+  const json = JSON.stringify(spec, null, 2);
+  parts.push('【当前可视化内容单（只改这张单，不写页面代码）】');
+  parts.push('```json\n' + (json.length > VIZ_PHI_MAX_SPEC ? json.slice(0, VIZ_PHI_MAX_SPEC) : json) + '\n```');
+  if (json.length > VIZ_PHI_MAX_SPEC) parts.push('（内容单过长，已截断；请只改用户要求涉及的字段。）');
+  parts.push('可改字段：title、figure、formula、symbols、terms、parameters、derived、readouts、data、layout。' +
+    'schema_version 与 template 必须原样保留。');
+  const mapSection = _vizPhiFieldMapSection(fieldMap, chips);
+  if (mapSection) parts.push(mapSection);
+  const chipsSection = _vizPhiSpecChipsSection(chips);
+  if (chipsSection) parts.push(chipsSection);
+  const errList = Array.isArray(errors) ? errors.slice(-8) : [];
+  if (errList.length) {
+    const lines = ['【页面运行错误（先检查内容单里的表达式/参数是否导致 NaN 或无定义）】'];
+    errList.forEach((err, i) => { if (err) lines.push((i + 1) + '. ' + vizPhiClamp(err.message, 500)); });
+    parts.push(lines.join('\n'));
+  }
+  parts.push('【修改要求】\n' + String(instruction || '').trim());
+  parts.push('返回要求：只输出一个 ```json 代码块，内含从 schema_version 开始的完整内容单；' +
+    '不要输出 HTML、CSS、脚本、解释、diff 或省略号。颜色/字体/布局/主题由主题控制，不要改；' +
+    '参数单位必须与物理量一致，数值要落在 min/max 内。');
+  return parts.join('\n\n');
+}
+
+function _vizPhiSpecSystem() {
+  return '你是 PhyMathia 的交互可视化内容单编辑助手。用户看着一张由本地模板渲染的图，要求你修改内容。'
+    + '你会收到当前内容单 JSON、用户在图上点选的元素标签与「元素 → 字段」映射。'
+    + '硬性规则：① 只输出一个 ```json 代码块，内容是完整的 JSON 对象；'
+    + '② schema_version 与 template 原样保留，只改与要求相关的字段；'
+    + '③ 不写 HTML/CSS/JS，不引入新模板；④ 参数单位与物理量一致，value 必须在 min/max 内；'
+    + '⑤ 颜色、字体、布局、主题由应用主题控制，用户要求这些时保持内容单原样；'
+    + '⑥ 不要输出解释、diff、省略号或占位符。';
+}
+
 // 拼给模型的上下文（纯函数，冒烟直测）：源码 + 元素标签（选择器/摘要/文本/位置）+ 截图 + 问题。
 function vizPhiBuildContext(html, chips, question, shots) {
   const parts = [];
@@ -379,6 +630,8 @@ function vizPhiWriteBackErrorText(reason) {
     'no-owner': '找不到这张卡对应的回答消息，无法写回。',
     'no-message': '主页面里找不到这条回答（可能已切换或清空画布），改动没有保存。',
     'no-block': '这条回答里没有可替换的完整 HTML 代码块（可能来自节点手动改动），改动没有保存。',
+    'no-spec-block': '这条回答里找不到对应的 <viz-spec> 内容单（可能来自节点手动改动），改动没有保存。',
+    'spec-invalid': '模型返回的内容单不合法，这次没有写回；可以再试一次或改回整页改图。',
     'no-opener': '主页面已关闭，改动只在当前预览页；请回主页面再改。',
     'writeback-failed': '写回失败，页面没有变化。',
   };
@@ -436,20 +689,34 @@ async function vizPhiApplyHtml(st, newHtml) {
 // 预览页自己也载 viz-phi.js，但它定义了 window.vizPhiWriteBack，不当接收端。
 async function _vizPhiOnExternalWriteBack(ev) {
   const d = ev && ev.data;
-  if (!d || d.type !== 'phymathia-viz-phi-writeback') return;
-  if (typeof window !== 'undefined' && typeof window.vizPhiWriteBack === 'function') return;
+  if (!d) return;
+  const isSpec = d.type === 'phymathia-viz-phi-writeback-spec';
+  if (!isSpec && d.type !== 'phymathia-viz-phi-writeback') return;
+  if (typeof window !== 'undefined' &&
+      (typeof window.vizPhiWriteBack === 'function' || typeof window.vizPhiWriteBackSpec === 'function')) return;
   try {
     if (ev.origin && ev.origin !== 'null' && ev.origin !== location.origin) return;
   } catch (e) { return; }
-  const html = String(d.html || '');
-  if (!html || html.length > 400000) return;
-  const res = await vizPhiWriteBackToMessage(d.timestamp, html);
+  let res = null;
+  if (isSpec) {
+    if (!d.toSpec || typeof d.toSpec !== 'object' || JSON.stringify(d.toSpec).length > VIZ_PHI_MAX_SPEC) return;
+    res = await vizPhiWriteBackSpecToMessage(d.timestamp, d.fromSpec, d.toSpec, '');
+  } else {
+    const html = String(d.html || '');
+    if (!html || html.length > 400000) return;
+    res = await vizPhiWriteBackToMessage(d.timestamp, html);
+  }
   try {
     if (ev.source && typeof ev.source.postMessage === 'function') {
-      ev.source.postMessage({ type: 'phymathia-viz-phi-writeback-ack', ok: !!(res && res.ok), timestamp: d.timestamp }, '*');
+      ev.source.postMessage({
+        type: isSpec ? 'phymathia-viz-phi-writeback-spec-ack' : 'phymathia-viz-phi-writeback-ack',
+        ok: !!(res && res.ok), timestamp: d.timestamp
+      }, '*');
     }
   } catch (e) { /* 预览页已关：写回成功就够 */ }
-  if (res && res.ok && typeof showToast === 'function') showToast('已在主页面写回可视化修改');
+  if (res && res.ok && typeof showToast === 'function') {
+    showToast(isSpec ? '已在主页面写回内容单修改' : '已在主页面写回可视化修改');
+  }
 }
 
 function _vizPhiChipFromRaw(raw, vizId) {
@@ -2246,8 +2513,111 @@ async function _vizPhiAskFix(mount) {
   await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。', shots);
 }
 
+// 内容单级改图：只让模型返回一张新的 <viz-spec> JSON，不重写整页 HTML。
+// 严格仍用 html 槽（用户 2026-12-12 拍板，不回落 agent/主模型）。
+async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
+  let htmlModel = null;
+  try { htmlModel = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('html') : null; } catch (e) { htmlModel = null; }
+  if (!htmlModel) {
+    _vizPhiRestoreShots(st, shots);
+    _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice');
+    _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    return;
+  }
+  const specJson = JSON.stringify(specMeta.spec || {});
+  if (specJson.length > VIZ_PHI_MAX_SPEC) {
+    _vizPhiRestoreShots(st, shots);
+    _vizPhiAssistantNotice(st, '这张图的内容单太长（' + specJson.length + ' 字符，上限 ' + VIZ_PHI_MAX_SPEC
+      + '），没法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice');
+    _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    return;
+  }
+  const msg = { role: 'assistant', text: '正在改内容单…', kind: 'fix', at: Date.now(), streaming: true };
+  st.messages.push(msg);
+  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  _vizPhiRenderAll(st);
+  st.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+  const signal = st.abort ? st.abort.signal : undefined;
+  let lastPaint = 0;
+  try {
+    let parsed = null;
+    let lastErrors = [];
+    for (let attempt = 0; attempt < 2 && !parsed; attempt++) {
+      const retryHint = attempt
+        ? '\n\n上一次返回的内容单没有通过校验：' + (lastErrors.length ? lastErrors.join('；') : '不是完整 JSON')
+          + '。这次只返回一个 ```json 代码块，内容是完整 JSON 对象，不要输出解释。'
+        : '';
+      const context = vizPhiBuildSpecFixContext(specMeta.spec, st.chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors);
+      const images = vizPhiShotDataUrls(shots);
+      const payload = {
+        messages: [
+          { role: 'system', content: _vizPhiSpecSystem() },
+          { role: 'user', content: context },
+        ],
+        stream: true,
+        session_bucket: 'phymathia-viz-phi',
+        thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('html') : undefined,
+      };
+      if (images.length) payload.images = images;
+      const resp = await proxyChatWithModel(htmlModel, payload, signal);
+      const reply = await _vizPhiCollectStream(resp, (partial) => {
+        msg.text = '正在改内容单…（已接收 ' + String(partial || '').length + ' 字符）';
+        const now = Date.now();
+        if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
+          lastPaint = now;
+          _vizPhiUpdateStreaming(st, msg);
+        }
+      }, signal);
+      const got = vizPhiExtractSpecReply(reply);
+      if (got.ok) parsed = got;
+      else lastErrors = got.errors || [];
+    }
+    if (!parsed) throw new Error('模型没有返回合法内容单');
+    const result = await vizPhiApplySpec(st, specMeta, parsed.spec);
+    msg.streaming = false;
+    if (!result || !result.ok) {
+      msg.kind = 'error';
+      msg.text = vizPhiWriteBackErrorText(result && result.reason);
+      _vizPhiSetPetMode(st, 'error');
+      return;
+    }
+    while (st.undoStack.length >= VIZ_PHI_MAX_UNDO) st.undoStack.shift();
+    st.undoStack.push({ kind: 'spec', spec: specMeta.spec, raw: specMeta.raw, at: Date.now() });
+    msg.kind = 'fix';
+    const fixNote = parsed.changes && parsed.changes.length
+      ? '（自动校正 ' + parsed.changes.length + ' 处）' : '';
+    msg.text = (result.note ? String(result.note) + '\n\n' : '')
+      + '已改好内容单' + fixNote + '，参数/标注/文案已更新。颜色、字体、布局请在主题里切换，内容单不管这些。';
+    _vizPhiCelebrate(st);
+  } catch (err) {
+    msg.streaming = false;
+    if (err && err.name === 'AbortError') {
+      msg.text = '（已停止）内容单没有写回。';
+    } else {
+      msg.kind = 'error';
+      msg.text = '改内容单失败：' + vizPhiClamp((err && (err.message || err)) || '未知错误', 300);
+      _vizPhiSetPetMode(st, 'error');
+      _vizPhiRestoreShots(st, shots);
+    }
+  }
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
 // 改图：严格只用 html 槽（用户 2026-12-12 拍板，不回落 agent/主模型）。
 async function _vizPhiFix(st, instruction, shots) {
+  // 第 3 步：模板卡先走内容单级改图。外观级请求不归内容单，直接引导主题切换。
+  const specMeta = vizPhiSpecForViz(st.vizId);
+  if (specMeta) {
+    if (vizPhiLooksAppearanceOnly(instruction)) {
+      _vizPhiRestoreShots(st, shots);
+      _vizPhiAssistantNotice(st, '颜色、字体、布局由主题统一控制，模板不支持逐图改；请到设置里切换主题。我可以改参数、读数、标注和文案。', 'notice');
+      _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+      return;
+    }
+    await _vizPhiFixSpec(st, specMeta, instruction, shots);
+    return;
+  }
   let htmlModel = null;
   try { htmlModel = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('html') : null; } catch (e) { htmlModel = null; }
   if (!htmlModel) {
@@ -2316,7 +2686,7 @@ async function _vizPhiFix(st, instruction, shots) {
       return;
     }
     while (st.undoStack.length >= VIZ_PHI_MAX_UNDO) st.undoStack.shift();
-    st.undoStack.push({ html, at: Date.now() });
+    st.undoStack.push({ kind: 'html', html, at: Date.now() });
     msg.kind = 'fix';
     msg.text = (result.note ? String(result.note) + '\n\n' : '')
       + (result.target === 'session' ? '已按你的要求改好，预览已刷新。不满意可以点「撤销」。' : '已按你的要求改好。');
@@ -2347,10 +2717,23 @@ async function _vizPhiUndo(mount) {
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
-    const result = await vizPhiApplyHtml(st, entry.html);
+    let result = null;
+    let undoText = '已撤销上一次修改，页面回到上一版。';
+    if (entry.kind === 'spec') {
+      const current = vizPhiSpecForViz(st.vizId);
+      if (!current) {
+        _vizPhiAssistantNotice(st, '撤销没写回去：当前页面找不到对应的内容单。', 'error');
+        _vizPhiSetPetMode(st, 'error');
+        return;
+      }
+      result = await vizPhiApplySpec(st, current, entry.spec);
+      undoText = '已撤销上一次内容单修改，参数/标注/文案回到上一版。';
+    } else {
+      result = await vizPhiApplyHtml(st, entry.html);
+    }
     if (result && result.ok) {
       st.undoStack.pop();
-      _vizPhiAssistantNotice(st, '已撤销上一次修改，页面回到上一版。', 'notice');
+      _vizPhiAssistantNotice(st, undoText, 'notice');
       _vizPhiCelebrate(st);
     } else {
       _vizPhiAssistantNotice(st, '撤销没写回去：' + vizPhiWriteBackErrorText(result && result.reason), 'error');

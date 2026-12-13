@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "template": "vector",
+  "title": "速度分解：切向与法向",
+  "figure": {
+    "what": "速度矢量可以拆成沿轨道的切向分量和指向圆心的法向分量；夹角一变，两个分量此消彼长。",
+    "how": [
+      "拖动速度方向角 θ → 切向箭头变长或变短。",
+      "拖动速率 v → 两个箭头一起按比例缩放。"
+    ],
+    "formula_link": "v_t=v cosθ，v_n=v sinθ；合矢量始终是原来的 v。",
+    "quiz": "θ=45° 时，切向和法向分量哪个大？"
+  },
+  "formula": [
+    "v_t=v\\cos\\theta",
+    "v_n=v\\sin\\theta"
+  ],
+  "symbols": [
+    {
+      "tex": "v",
+      "name": "速率",
+      "unit": "m/s"
+    },
+    {
+      "tex": "\\theta",
+      "name": "速度方向角",
+      "unit": "°"
+    }
+  ],
+  "terms": [
+    {
+      "term": "分量",
+      "def": "合矢量在某个方向上的投影。"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "v",
+      "label": "速率 v",
+      "unit": "m/s",
+      "min": 1,
+      "max": 10,
+      "step": 0.1,
+      "value": 5
+    },
+    {
+      "id": "theta",
+      "label": "方向角 θ",
+      "unit": "°",
+      "min": 0,
+      "max": 90,
+      "step": 1,
+      "value": 45
+    }
+  ],
+  "derived": [],
+  "readouts": [
+    {
+      "label": "切向分量",
+      "unit": "m/s",
+      "expr": "v*cos(theta*pi/180)",
+      "source": "formula",
+      "digits": 2
+    },
+    {
+      "label": "法向分量",
+      "unit": "m/s",
+      "expr": "v*sin(theta*pi/180)",
+      "source": "formula",
+      "digits": 2
+    }
+  ],
+  "data": {
+    "vectors": [
+      {
+        "label": "速度 v",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          "v*cos(theta*pi/180)",
+          "v*sin(theta*pi/180)"
+        ],
+        "color": "#2f6fed"
+      },
+      {
+        "label": "切向 v_t",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          "v*cos(theta*pi/180)",
+          0
+        ],
+        "color": "#1f9d74"
+      },
+      {
+        "label": "法向 v_n",
+        "from": [
+          0,
+          0
+        ],
+        "to": [
+          0,
+          "v*sin(theta*pi/180)"
+        ],
+        "color": "#e0563f"
+      }
+    ],
+    "guides": [
+      "x",
+      "y"
+    ]
+  }
+}

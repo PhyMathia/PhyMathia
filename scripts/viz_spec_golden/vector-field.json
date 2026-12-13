@@ -1,0 +1,107 @@
+{
+  "schema_version": 1,
+  "template": "vector",
+  "layout": "focus",
+  "title": "环形流速场：箭头绕中心旋转",
+  "figure": {
+    "what": "每个网格点的速度方向都与该点位置矢量垂直，整体绕中心旋转。",
+    "how": [
+      "拖动角速度 ω → 箭头长度一起变化。",
+      "拖拽平移/滚轮缩放 → 看不同半径处的流向。"
+    ],
+    "formula_link": "v=(-ωy, ωx)，与位置矢量 (x,y) 点乘为 0，所以处处垂直于半径。",
+    "quiz": "在 (0,1) 处，速度指向哪个方向？"
+  },
+  "formula": [
+    "\\vec v=(-\\omega y,\\ \\omega x)"
+  ],
+  "symbols": [
+    {
+      "tex": "x",
+      "name": "横坐标",
+      "unit": "m"
+    },
+    {
+      "tex": "y",
+      "name": "纵坐标",
+      "unit": "m"
+    },
+    {
+      "tex": "\\omega",
+      "name": "角速度",
+      "unit": "rad/s"
+    }
+  ],
+  "terms": [
+    {
+      "term": "流速场",
+      "def": "空间每一点对应一个速度矢量的场。"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "omega",
+      "label": "角速度 ω",
+      "unit": "rad/s",
+      "min": 0.2,
+      "max": 2,
+      "step": 0.1,
+      "value": 1
+    }
+  ],
+  "derived": [],
+  "readouts": [
+    {
+      "label": "探针速率",
+      "unit": "m/s",
+      "expr": "omega",
+      "source": "formula",
+      "digits": 2
+    }
+  ],
+  "data": {
+    "vectors": [
+      {
+        "label": "探针处速度",
+        "from": [
+          1,
+          0
+        ],
+        "to": [
+          "-0*omega",
+          "1*omega"
+        ],
+        "color": "#2f6fed"
+      }
+    ],
+    "annotations": [
+      {
+        "x": 1,
+        "y": 0,
+        "text": "探针"
+      }
+    ],
+    "guides": [
+      "x",
+      "y",
+      "grid"
+    ],
+    "field": {
+      "x": {
+        "min": -2,
+        "max": 2,
+        "step": 0.5
+      },
+      "y": {
+        "min": -2,
+        "max": 2,
+        "step": 0.5
+      },
+      "expr": [
+        "-y*omega",
+        "x*omega"
+      ],
+      "color": "#8a5cf6"
+    }
+  }
+}

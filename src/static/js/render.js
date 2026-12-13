@@ -46,6 +46,8 @@ function pruneVizStore() {
     if (h && _vizContentIndex[h] === id) delete _vizContentIndex[h];
     delete _vizHashOfId[id];
     delete _vizOwner[id];
+    // 内容单登记与 _vizStore 同寿：不留一张已淘汰卡的旧 spec/meta。
+    if (typeof _vizSpecCardMeta === 'object' && _vizSpecCardMeta) delete _vizSpecCardMeta[id];
   }
   for (const k in _vizSlotKeys) if (doomed.has(_vizSlotKeys[k])) delete _vizSlotKeys[k];
 }
@@ -154,7 +156,7 @@ function buildVizCard(htmlContent, vizId, owner) {
 // 把一段「已经是完整 HTML 的可视化页」落到稳定 vizId 并生成卡片。
 // 旧 HTML 代码块与 <viz-spec> 本地模板共用这一条去重/流式覆盖链：
 // slotKey 保证流式期间同一位置复用同一 id，内容 hash 保证跨消息去重。
-function _vizCardForContent(decodedHtml, renderCtx, slotKey) {
+function _vizCardForContent(decodedHtml, renderCtx, slotKey, specMeta) {
   const contentHash = _vizHash(decodedHtml);
   let vizId = _vizSlotKeys[slotKey];
   if (!vizId || !_vizStore[vizId]) {
@@ -173,6 +175,11 @@ function _vizCardForContent(decodedHtml, renderCtx, slotKey) {
   }
   _vizHashOfId[vizId] = contentHash;
   _vizContentIndex[contentHash] = vizId;
+  // 第 3 步：把内容单原文挂在 vizId 上，Φ 改内容级时可直接定位回答里的 <viz-spec>。
+  // 流式/重复渲染会覆盖成最新原文，不影响去重后的同一张卡。
+  if (specMeta && specMeta.spec && typeof vizSpecRegisterCard === 'function') {
+    vizSpecRegisterCard(vizId, specMeta);
+  }
   return buildVizCard(decodedHtml, vizId, {
     timestamp: renderCtx.parentId || '',
     moduleKey: renderCtx.sourceModule || '',
@@ -1509,7 +1516,8 @@ function renderMarkdown(text, renderCtx = {}) {
         ? vizSpecCardHtml(block)
         : { ok: false, html: '<pre>' + escapeHtml(block) + '</pre>' };
       const slotKey = (renderCtx.parentId || 'anon') + ':' + (renderCtx.slotPrefix || '') + 'spec:' + idx;
-      return _vizCardForContent(card.html, renderCtx, slotKey);
+      return _vizCardForContent(card.html, renderCtx, slotKey,
+        card.ok && card.spec ? { spec: card.spec, raw: block } : null);
     });
   }
   // 识别 HTML 代码块，替换为 iframe 可视化卡片

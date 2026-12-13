@@ -38,6 +38,694 @@ const VIZ_SPEC_OSC_PARAMS = {
   spring: ['m', 'k', 'x0', 'v0', 'zeta'],
   pendulum: ['m', 'L', 'g', 'theta0', 'omega0', 'zeta']
 };
+// 第 3 步（2026-12-13）：模板版本单独记账。schema_version 管字段格式，
+// template_version 管同一模板的渲染升级；旧内容单没有这个字段时按 1 处理。
+const VIZ_SPEC_TEMPLATE_VERSIONS = { line: 1, oscillator: 1, vector: 1 };
+// 内置模型的固定 id → 国际单位。与 docs 契约 3.6 同表；模板按 SI 计算，
+// 除非模型明确换算，否则单位不匹配就是错单（自动修正常见缺省/别名）。
+const VIZ_SPEC_OSC_UNITS = {
+  m: 'kg', k: 'N/m', x0: 'm', v0: 'm/s', zeta: '',
+  L: 'm', g: 'm/s²', theta0: '°', omega0: 'rad/s'
+};
+// 内置模型的物理合理范围：滑块量程可以窄，但值不能跑到负质量/负摆长之外。
+const VIZ_SPEC_OSC_PHYS = {
+  m: [0.01, 100], k: [0.0001, 1e6], x0: [-100, 100], v0: [-1000, 1000], zeta: [0, 2],
+  L: [0.01, 100], g: [0.01, 100], theta0: [-90, 90], omega0: [-100, 100]
+};
+// 模板自带读数（振动模板）：内容单重复填写这些词＝重复 UI，自动删除。
+const VIZ_SPEC_OSC_BUILTIN_READOUTS = [
+  '周期', '频率', '阻尼状态', '初始机械能', '当前动能', '当前势能', '当前机械能', '小角周期'
+];
+// 常见物理量 → 期望单位。只认“标签去掉尾部符号”后的精确词，避免把
+// “概率密度”误判成密度。自动修复只填补缺失；明确写错时留给一致性检查报错。
+const VIZ_SPEC_LABEL_UNITS = {
+  '质量': 'kg', '劲度系数': 'N/m', '弹簧常数': 'N/m', '摆长': 'm', '长度': 'm',
+  '重力加速度': 'm/s²', '加速度': 'm/s²', '阻尼比': '', '阻尼系数': 's^-1',
+  '角频率': 'rad/s', '固有角频率': 'rad/s', '频率': 'Hz', '周期': 's', '时间': 's',
+  '时间常数': 's', '衰减时间常数': 's', '初始位移': 'm', '位移': 'm', '振幅': 'm',
+  '初始振幅': 'm', '距离': 'm', '深度': 'm', '高度': 'm', '波长': 'm',
+  '速度': 'm/s', '速率': 'm/s', '切向分量': 'm/s', '法向分量': 'm/s', '波速': 'm/s',
+  '力': 'N', '动能': 'J', '势能': 'J', '机械能': 'J', '能量': 'J', '功': 'J',
+  '方向角': '°', '角度': '°', '相位': 'rad', '初相位': 'rad', '角位移': 'rad',
+  '压强': 'Pa', '密度': 'kg/m³', '温度': 'K', '电荷': 'C', '电荷量': 'C',
+  '电压': 'V', '电流': 'A', '电阻': 'Ω', '功率': 'W', '磁感应强度': 'T'
+};
+const VIZ_SPEC_DIMENSIONLESS_UNITS = ['', '%', '‰', '1'];
+// 卡片渲染元数据：render.js 把「内容单原文 + 修复后的 spec」挂在 vizId 上，
+// Φ 改内容单时可直接定位到原回答里的 <viz-spec> 块（刷新后还能从 HTML 里恢复）。
+const _vizSpecCardMeta = Object.create(null);
+
+function vizSpecRegisterCard(vizId, meta) {
+  if (!vizId || !meta || !meta.spec) return;
+  _vizSpecCardMeta[vizId] = { spec: meta.spec, raw: String(meta.raw || '') };
+}
+
+function vizSpecCardMetaFor(vizId) {
+  return _vizSpecCardMeta[vizId] || null;
+}
+
+function _vizSpecClone(v) {
+  try { return JSON.parse(JSON.stringify(v)); } catch (e) { return v; }
+}
+
+function _vizSpecNum(v) {
+  return (typeof v === 'number' && isFinite(v)) ? v : null;
+}
+
+function _vizSpecRound(v, digits) {
+  const p = Math.pow(10, digits == null ? 3 : digits);
+  return Math.round(v * p) / p;
+}
+
+function _vizSpecNiceStep(min, max) {
+  const span = Math.abs((max == null ? 1 : max) - (min == null ? 0 : min));
+  if (!isFinite(span) || span <= 0) return 0.01;
+  const raw = span / 100;
+  const pow = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+  const n = raw / pow;
+  return _vizSpecRound((n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow, 6);
+}
+
+// 标签规范化：去掉括号注、空格与尾部符号（“初始振幅 A” → “初始振幅”）。
+function _vizSpecLabelKey(label) {
+  return String(label == null ? '' : label).trim()
+    .replace(/[（(][^）)]*[）)]/g, '')
+    .replace(/[\s·\/]+/g, '')
+    .replace(/[A-Za-zΑ-ωα-ω_\\][A-Za-z0-9_\\^{}]*$/, '')
+    .trim();
+}
+
+function _vizSpecTexKey(tex) {
+  return String(tex == null ? '' : tex).trim()
+    .replace(/^\\+/, '')
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/_(.)/g, '$1');
+}
+
+// 单位比较前先归一：s^-1 / s^{-1} / s⁻¹ 视为同一个单位，m/s^2 / m/s² 同理。
+function _vizSpecUnitKey(unit) {
+  return String(unit == null ? '' : unit).trim()
+    .replace(/[{}]/g, '')
+    .replace(/\s+/g, '')
+    .replace(/²/g, '2')
+    .replace(/³/g, '3')
+    .replace(/⁻¹/g, '-1')
+    .replace(/\^/g, '')
+    .replace(/\*/g, '·');
+}
+
+function _vizSpecUnitSyntaxError(unit) {
+  if (unit == null || unit === '') return '';
+  if (typeof unit !== 'string') return '单位必须是字符串';
+  const s = unit.trim();
+  if (!s) return '';
+  if (s.length > 24) return '单位过长（最多 24 个字符）';
+  if (/[\u4e00-\u9fff]/.test(s)) return '单位不要用中文，请用国际符号（如 m、kg、N/m）';
+  if (!/^[A-Za-zµμΩ°%‰⋅·\s\^\-\d\/²³(){}*]+$/.test(s)) return '单位含有无法识别的字符';
+  return '';
+}
+
+function _vizSpecExpectedUnitForParameter(p, template) {
+  if (!p || typeof p !== 'object') return null;
+  // 固定 id 的单位只在振动模板成立：line 里的 m 可能表示米，不能按质量 kg 判。
+  if (template === 'oscillator' && VIZ_SPEC_OSC_UNITS[p.id] != null) return VIZ_SPEC_OSC_UNITS[p.id];
+  const key = _vizSpecLabelKey(p.label);
+  return Object.prototype.hasOwnProperty.call(VIZ_SPEC_LABEL_UNITS, key) ? VIZ_SPEC_LABEL_UNITS[key] : null;
+}
+
+function _vizSpecUnitMismatch(expected, actual) {
+  if (expected == null) return false;
+  const e = _vizSpecUnitKey(expected);
+  const a = _vizSpecUnitKey(actual);
+  if (e === a) return false;
+  if (e === '' && VIZ_SPEC_DIMENSIONLESS_UNITS.indexOf(a) !== -1) return false;
+  return true;
+}
+
+function _vizSpecDerivedDeps(expr) {
+  const out = [];
+  String(expr == null ? '' : expr).replace(/[A-Za-z_][A-Za-z0-9_]*/g, function (name) {
+    if (['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh',
+      'exp', 'log', 'ln', 'log10', 'sqrt', 'abs', 'pow', 'min', 'max',
+      'floor', 'ceil', 'round', 'sign', 'pi', 'e'].indexOf(name) === -1) {
+      out.push(name);
+    }
+    return name;
+  });
+  return out;
+}
+
+// 派生量按依赖顺序排一遍：模型先写 readout 引用、后写 derived 是常见笔误，
+// 运行期按数组顺序求值，不排就会显示“—”。环状依赖保持原顺序，交给校验报错。
+function _vizSpecOrderDerived(list, changes) {
+  if (!Array.isArray(list) || list.length < 2) return list;
+  const byId = Object.create(null);
+  list.forEach(function (d) { if (d && typeof d.id === 'string') byId[d.id] = d; });
+  const deps = Object.create(null);
+  list.forEach(function (d) {
+    if (!d || typeof d.id !== 'string') return;
+    const names = _vizSpecDerivedDeps(d.expr);
+    deps[d.id] = names.filter(function (n) { return n !== d.id && byId[n]; });
+  });
+  const done = Object.create(null);
+  const out = [];
+  let changed = false;
+  const visit = function (d, stack) {
+    if (!d || !d.id || done[d.id]) return;
+    if (stack[d.id]) return;
+    stack[d.id] = true;
+    (deps[d.id] || []).forEach(function (dep) { visit(byId[dep], stack); });
+    stack[d.id] = false;
+    if (done[d.id]) return;
+    done[d.id] = true;
+    out.push(d);
+  };
+  list.forEach(function (d) { visit(d, Object.create(null)); });
+  list.forEach(function (d) { if (d && !done[d.id]) out.push(d); });
+  if (out.length !== list.length) return list;
+  for (let i = 0; i < list.length; i++) if (out[i] !== list[i]) { changed = true; break; }
+  if (changed) changes.push('derived 已按依赖顺序重排');
+  return out;
+}
+
+// ====== 第 3 步：自动修复（最多一次，纯本地、确定性） ======
+// 只修“有唯一合理答案”的问题：缺单位、值越界、source 缺失、重复读数、
+// JSON 里混进 $ 定界符、派生量顺序、过密场网格。修不了的（缺 title/figure、
+// 未知模板、未知变量）仍交给严格校验并回落到旧 HTML。
+function vizSpecRepair(spec) {
+  const changes = [];
+  if (!_vizSpecIsObj(spec)) return { spec: spec, changes: changes };
+  const out = _vizSpecClone(spec);
+
+  if (out.schema_version == null) { out.schema_version = VIZ_SPEC_SCHEMA_VERSION; changes.push('补 schema_version=1'); }
+  if (typeof out.title === 'string') {
+    const t = out.title.trim();
+    if (t.length > 120) { out.title = t.slice(0, 120); changes.push('title 超过 120 字，已截断'); }
+    else if (t !== out.title) out.title = t;
+  }
+  if (out.layout != null && VIZ_SPEC_LAYOUTS.indexOf(out.layout) === -1) {
+    delete out.layout;
+    changes.push('layout 非法，已改回模板默认布局');
+  }
+
+  const fig = out.figure;
+  if (_vizSpecIsObj(fig)) {
+    ['what', 'formula_link', 'quiz'].forEach(function (k) {
+      if (typeof fig[k] === 'string') fig[k] = fig[k].trim();
+    });
+    if (typeof fig.how === 'string') { fig.how = [fig.how]; changes.push('figure.how 由字符串改为数组'); }
+    if (Array.isArray(fig.how)) {
+      const how = fig.how.map(function (x) { return typeof x === 'string' ? x.trim() : x; })
+        .filter(function (x) { return typeof x === 'string' && !!x; }).slice(0, 8);
+      if (JSON.stringify(how) !== JSON.stringify(fig.how)) { fig.how = how; changes.push('figure.how 已去除空项/截到 8 条'); }
+    }
+  }
+
+  if (Array.isArray(out.formula)) {
+    const list = out.formula.map(function (f) {
+      return String(f == null ? '' : f).trim()
+        .replace(/^\$+/, '').replace(/\$+$/, '')
+        .replace(/^\\[([]/, '').replace(/\\[)\]]$/, '')
+        .trim();
+    }).filter(function (f) { return !!f; }).slice(0, 8);
+    if (JSON.stringify(list) !== JSON.stringify(out.formula)) { out.formula = list; changes.push('formula 已去掉 $ 定界符/空项'); }
+  }
+
+  // ---- 参数：范围、步长、值、单位 ----
+  if (Array.isArray(out.parameters)) {
+    const seen = Object.create(null);
+    const list = [];
+    out.parameters.forEach(function (p, i) {
+      if (!_vizSpecIsObj(p)) { changes.push('parameters[' + i + '] 不是对象，已删除'); return; }
+      if (typeof p.label === 'string') p.label = p.label.trim();
+      if (typeof p.id !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(p.id)) {
+        changes.push('parameters[' + i + '].id 非法，已删除');
+        return;
+      }
+      if (seen[p.id]) { changes.push('参数 id 重复：' + p.id + '，已删除后一条'); return; }
+      seen[p.id] = true;
+      let min = _vizSpecNum(p.min), max = _vizSpecNum(p.max);
+      let step = _vizSpecNum(p.step), value = _vizSpecNum(p.value);
+      if (min != null && max != null && min >= max) {
+        const t = min; min = max; max = t;
+        p.min = min; p.max = max;
+        changes.push('parameters.' + p.id + ' 的 min/max 已交换');
+      }
+      if (step != null && step <= 0) {
+        step = _vizSpecNiceStep(min, max);
+        p.step = step;
+        changes.push('parameters.' + p.id + ' 的 step 非法，已改为 ' + step);
+      }
+      if (value != null && min != null && max != null) {
+        const clamped = Math.min(max, Math.max(min, value));
+        if (clamped !== value) {
+          value = clamped;
+          p.value = value;
+          changes.push('parameters.' + p.id + ' 的 value 超出范围，已夹到 ' + value);
+        }
+      }
+      if (out.template === 'oscillator') {
+        const expected = VIZ_SPEC_OSC_UNITS[p.id];
+        if (expected != null) {
+          if (typeof p.unit !== 'string' || p.unit.trim() === '') {
+            if (expected !== '') { p.unit = expected; changes.push('parameters.' + p.id + ' 补单位 ' + expected); }
+          } else if (_vizSpecUnitMismatch(expected, p.unit)) {
+            p.unit = expected;
+            changes.push('parameters.' + p.id + ' 单位改为 ' + expected);
+          }
+        }
+        const range = VIZ_SPEC_OSC_PHYS[p.id];
+        if (range) {
+          if (min != null && min < range[0]) { min = range[0]; p.min = min; changes.push('parameters.' + p.id + ' 的 min 夹到 ' + min); }
+          if (max != null && max > range[1]) { max = range[1]; p.max = max; changes.push('parameters.' + p.id + ' 的 max 夹到 ' + max); }
+          if (value != null) {
+            const clamped = Math.min(range[1], Math.max(range[0], value));
+            if (clamped !== value) { p.value = clamped; changes.push('parameters.' + p.id + ' 的 value 夹到 ' + clamped); }
+          }
+        }
+      } else {
+        const expected = _vizSpecExpectedUnitForParameter(p, out.template);
+        if (expected != null && expected !== '' && (typeof p.unit !== 'string' || p.unit.trim() === '')) {
+          p.unit = expected;
+          changes.push('parameters.' + p.id + ' 补单位 ' + expected);
+        }
+      }
+      if (typeof p.unit === 'string') p.unit = p.unit.trim();
+      list.push(p);
+    });
+    out.parameters = list;
+  }
+
+  // ---- derived / readouts：source、digits、单位、重复标签 ----
+  const repairValueList = function (list, name) {
+    if (!Array.isArray(list)) return;
+    const seen = Object.create(null);
+    const result = [];
+    list.forEach(function (item, i) {
+      if (!_vizSpecIsObj(item)) { changes.push(name + '[' + i + '] 不是对象，已删除'); return; }
+      if (typeof item.label === 'string') item.label = item.label.trim();
+      if (item.expr != null && item.value != null) {
+        delete item.value;
+        changes.push(name + '[' + i + '] 同时有 expr/value，已保留 expr');
+      }
+      if (item.expr == null && _vizSpecNum(item.value) == null) {
+        changes.push(name + '[' + i + '] 既没有 expr 也没有数值，已删除');
+        return;
+      }
+      if (item.expr != null) {
+        if (!item.source || VIZ_SPEC_SOURCES.indexOf(item.source) === -1) {
+          item.source = 'formula';
+          changes.push(name + '[' + i + '] 补 source=formula');
+        }
+      } else if (!item.source || VIZ_SPEC_SOURCES.indexOf(item.source) === -1) {
+        item.source = 'given';
+        changes.push(name + '[' + i + '] 补 source=given');
+      }
+      if (item.digits != null) {
+        const d = Number(item.digits);
+        if (!isFinite(d) || Math.floor(d) !== d || d < 0 || d > 6) {
+          item.digits = 3;
+          changes.push(name + '[' + i + '].digits 非法，已改为 3');
+        }
+      }
+      const key = _vizSpecLabelKey(item.label);
+      if (key && VIZ_SPEC_LABEL_UNITS[key] != null && VIZ_SPEC_LABEL_UNITS[key] !== '' &&
+          (typeof item.unit !== 'string' || item.unit.trim() === '')) {
+        item.unit = VIZ_SPEC_LABEL_UNITS[key];
+        changes.push(name + '[' + i + '] 补单位 ' + item.unit);
+      }
+      if (typeof item.unit === 'string') item.unit = item.unit.trim();
+      const label = String(item.label || '').trim();
+      if (label && seen[label]) { changes.push(name + ' 重复读数“' + label + '”，已删除后一条'); return; }
+      if (label) seen[label] = true;
+      result.push(item);
+    });
+    out[name] = result;
+  };
+  repairValueList(out.derived, 'derived');
+  if (Array.isArray(out.derived)) {
+    const taken = Object.create(null);
+    (out.parameters || []).forEach(function (p) { if (p && p.id) taken[p.id] = true; });
+    const kept = [];
+    out.derived.forEach(function (d) {
+      if (!d || !d.id) { kept.push(d); return; }
+      if (taken[d.id]) { changes.push('derived.id 与参数/其它派生量重复：' + d.id + '，已删除'); return; }
+      taken[d.id] = true;
+      kept.push(d);
+    });
+    if (kept.length !== out.derived.length) out.derived = kept;
+  }
+  out.derived = _vizSpecOrderDerived(out.derived, changes);
+  repairValueList(out.readouts, 'readouts');
+
+  // 振动模板自带读数：重复填写的自定义读数会让同一读数出现两次。
+  if (out.template === 'oscillator' && Array.isArray(out.readouts)) {
+    const builtin = Object.create(null);
+    VIZ_SPEC_OSC_BUILTIN_READOUTS.forEach(function (w) { builtin[w] = true; });
+    const kept = out.readouts.filter(function (r) {
+      const key = _vizSpecLabelKey(r && r.label);
+      if (builtin[key]) { changes.push('读数“' + r.label + '”由模板自带，已删除重复项'); return false; }
+      return true;
+    });
+    if (kept.length !== out.readouts.length) out.readouts = kept;
+  }
+
+  // ---- symbols：去重、用参数单位作事实源 ----
+  if (Array.isArray(out.symbols)) {
+    const paramByTex = Object.create(null);
+    (out.parameters || []).forEach(function (p) {
+      if (p && typeof p.id === 'string') paramByTex[_vizSpecTexKey(p.id)] = p;
+    });
+    const seenTex = Object.create(null);
+    const list = [];
+    out.symbols.forEach(function (s, i) {
+      if (!_vizSpecIsObj(s)) { changes.push('symbols[' + i + '] 不是对象，已删除'); return; }
+      if (typeof s.tex === 'string') s.tex = s.tex.trim();
+      if (typeof s.name === 'string') s.name = s.name.trim();
+      if (typeof s.unit === 'string') s.unit = s.unit.trim();
+      const key = _vizSpecTexKey(s.tex);
+      if (!key) { changes.push('symbols[' + i + '] 缺 tex，已删除'); return; }
+      if (seenTex[key]) { changes.push('符号重复：' + s.tex + '，已删除后一条'); return; }
+      seenTex[key] = true;
+      const param = paramByTex[key];
+      if (param) {
+        if (typeof s.unit !== 'string' || s.unit.trim() === '') {
+          if (typeof param.unit === 'string' && param.unit !== '') { s.unit = param.unit; changes.push('符号 ' + s.tex + ' 补单位 ' + param.unit); }
+        } else if (typeof param.unit === 'string' && _vizSpecUnitMismatch(param.unit, s.unit)) {
+          s.unit = param.unit;
+          changes.push('符号 ' + s.tex + ' 单位改为与参数一致：' + param.unit);
+        }
+      }
+      list.push(s);
+    });
+    out.symbols = list;
+  }
+
+  // ---- terms：同名术语只留第一条 ----
+  if (Array.isArray(out.terms)) {
+    const seen = Object.create(null);
+    const list = [];
+    out.terms.forEach(function (t, i) {
+      if (!_vizSpecIsObj(t)) { changes.push('terms[' + i + '] 不是对象，已删除'); return; }
+      if (typeof t.term === 'string') t.term = t.term.trim();
+      if (typeof t.def === 'string') t.def = t.def.trim();
+      const key = String(t.term || '').trim();
+      if (!key) { changes.push('terms[' + i + '] 缺 term，已删除'); return; }
+      if (seen[key]) { changes.push('术语重复：' + key + '，已删除后一条'); return; }
+      seen[key] = true;
+      list.push(t);
+    });
+    out.terms = list;
+  }
+
+  // ---- 数据 ----
+  const data = out.data;
+  if (_vizSpecIsObj(data)) {
+    if (out.template === 'line' && Array.isArray(data.series)) {
+      data.series.forEach(function (s, i) {
+        if (!_vizSpecIsObj(s)) return;
+        if (typeof s.label === 'string') s.label = s.label.trim();
+        if (s.expr != null && s.points != null) {
+          delete s.points;
+          changes.push('data.series[' + i + '] 同时有 expr/points，已保留 expr');
+        }
+        if (s.color != null && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(s.color))) {
+          delete s.color;
+          changes.push('data.series[' + i + '].color 非法，已改用调色板');
+        }
+        if (_vizSpecIsObj(s.x)) {
+          let min = _vizSpecNum(s.x.min), max = _vizSpecNum(s.x.max);
+          if (min != null && max != null && min >= max) {
+            s.x.min = max; s.x.max = min;
+            changes.push('data.series[' + i + '].x 的 min/max 已交换');
+          }
+          let samples = _vizSpecNum(s.x.samples);
+          if (samples != null) {
+            const fixed = Math.max(2, Math.min(VIZ_SPEC_MAX_POINTS, Math.round(samples)));
+            if (fixed !== s.x.samples) { s.x.samples = fixed; changes.push('data.series[' + i + '].x.samples 已夹到 ' + fixed); }
+          }
+        }
+      });
+    }
+    if (Array.isArray(data.annotations)) {
+      const okCoord = function (v) {
+        if (_vizSpecIsNum(v)) return true;
+        return out.template === 'vector' && typeof v === 'string' && !!v.trim() && v.length <= 400;
+      };
+      const list = data.annotations.filter(function (a) {
+        return _vizSpecIsObj(a) && okCoord(a.x) && okCoord(a.y) && _vizSpecIsStr(a.text, 120);
+      }).slice(0, out.template === 'line' ? 12 : 16);
+      if (list.length !== data.annotations.length) { data.annotations = list; changes.push('data.annotations 去除无效项/超出上限'); }
+    }
+    if (out.template === 'vector') {
+      if (Array.isArray(data.vectors)) {
+        data.vectors.forEach(function (v, i) {
+          if (!_vizSpecIsObj(v)) return;
+          if (v.from == null) v.from = [0, 0];
+          if (typeof v.label === 'string') v.label = v.label.trim();
+          if (v.color != null && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(v.color))) {
+            delete v.color;
+            changes.push('data.vectors[' + i + '].color 非法，已改用调色板');
+          }
+        });
+      }
+      if (Array.isArray(data.guides)) {
+        const seen = Object.create(null);
+        const guides = data.guides.filter(function (g) {
+          if (['x', 'y', 'grid'].indexOf(g) === -1 || seen[g]) return false;
+          seen[g] = true;
+          return true;
+        }).slice(0, 3);
+        if (JSON.stringify(guides) !== JSON.stringify(data.guides)) { data.guides = guides; changes.push('data.guides 已去重/去非法项'); }
+      }
+      if (_vizSpecIsObj(data.field)) {
+        const f = data.field;
+        ['x', 'y'].forEach(function (axis) {
+          const a = f[axis];
+          if (!_vizSpecIsObj(a)) return;
+          let min = _vizSpecNum(a.min), max = _vizSpecNum(a.max), step = _vizSpecNum(a.step);
+          if (min != null && max != null && min >= max) { a.min = max; a.max = min; changes.push('data.field.' + axis + ' 的 min/max 已交换'); }
+          if (step != null && step <= 0) { a.step = _vizSpecNiceStep(a.min, a.max); changes.push('data.field.' + axis + '.step 非法，已改为 ' + a.step); }
+        });
+        let guard = 0;
+        const count = function () {
+          const nx = Math.floor((f.x.max - f.x.min) / f.x.step) + 1;
+          const ny = Math.floor((f.y.max - f.y.min) / f.y.step) + 1;
+          return nx * ny;
+        };
+        while (count() > VIZ_SPEC_MAX_FIELD_ARROWS && guard < 20) {
+          f.x.step = _vizSpecRound(Math.max(f.x.step, Math.min(f.x.max - f.x.min, f.x.step * 1.15)), 6);
+          f.y.step = _vizSpecRound(Math.max(f.y.step, Math.min(f.y.max - f.y.min, f.y.step * 1.15)), 6);
+          guard++;
+        }
+        if (guard) changes.push('data.field 网格过密，step 已调大到 ≤' + VIZ_SPEC_MAX_FIELD_ARROWS + ' 支箭头');
+      }
+    }
+  }
+
+  return { spec: out, changes: changes };
+}
+
+// ====== 第 3 步：一致性检查（渲染前交叉核对） ======
+// 返回 errors（阻断，错误卡）与 warnings（不阻断，卡片底部“内容自检”）。
+// 修复在 vizSpecCheck 里先跑一次；这里只判“修完后仍然明显矛盾”的单。
+function vizSpecConsistency(spec) {
+  const errors = [];
+  const warnings = [];
+  if (!_vizSpecIsObj(spec)) return { errors: ['内容单顶层必须是 JSON 对象'], warnings: warnings };
+  const probe = _vizSpecProbeVars(spec);
+  const params = Array.isArray(spec.parameters) ? spec.parameters : [];
+  const paramIds = Object.create(null);
+  params.forEach(function (p) { if (p && typeof p.id === 'string') paramIds[p.id] = p; });
+  const derivedIds = Object.create(null);
+  (Array.isArray(spec.derived) ? spec.derived : []).forEach(function (d) {
+    if (d && typeof d.id === 'string') {
+      if (derivedIds[d.id]) errors.push('derived.id 重复：' + d.id);
+      derivedIds[d.id] = d;
+    }
+  });
+  Object.keys(derivedIds).forEach(function (id) {
+    if (paramIds[id]) errors.push('derived.id 与参数 id 重复：' + id);
+  });
+
+  const checkUnit = function (item, at, expected) {
+    if (!item) return;
+    const msg = _vizSpecUnitSyntaxError(item.unit);
+    if (msg) { errors.push(at + ' 的' + msg); return; }
+    if (expected != null && _vizSpecUnitMismatch(expected, item.unit)) {
+      errors.push(at + ' 的单位与物理量不匹配（应为 “' + (expected || '无量纲') + '”，现在是 “' + (item.unit || '空') + '”）');
+    }
+  };
+
+  params.forEach(function (p, i) {
+    const at = 'parameters[' + i + ']' + (p && p.id ? '(' + p.id + ')' : '');
+    if (!p) return;
+    const expected = _vizSpecExpectedUnitForParameter(p, spec.template);
+    if (expected != null) checkUnit(p, at, expected);
+    else checkUnit(p, at, null);
+    if (p.min != null && p.max != null && p.min >= p.max) errors.push(at + ' 的 min 必须小于 max');
+    if (p.step != null && p.step <= 0) errors.push(at + ' 的 step 必须大于 0');
+    if (p.value != null && p.min != null && p.max != null && (p.value < p.min - 1e-9 || p.value > p.max + 1e-9)) {
+      errors.push(at + ' 的 value 超出 [min,max]');
+    }
+  });
+
+  // 符号与参数同符号必须同单位（自动修复会把符号改成参数单位，这里兜底）。
+  (Array.isArray(spec.symbols) ? spec.symbols : []).forEach(function (s, i) {
+    if (!s) return;
+    checkUnit(s, 'symbols[' + i + '](' + (s.tex || '') + ')', null);
+    const key = _vizSpecTexKey(s.tex);
+    let match = null;
+    params.forEach(function (item) { if (_vizSpecTexKey(item && item.id) === key) match = item; });
+    if (match && _vizSpecUnitMismatch(match.unit, s.unit)) {
+      errors.push('符号 ' + s.tex + ' 与参数 ' + match.id + ' 的单位不一致（' + (s.unit || '空') + ' vs ' + (match.unit || '空') + '）');
+    }
+  });
+
+  ['derived', 'readouts'].forEach(function (name) {
+    const list = Array.isArray(spec[name]) ? spec[name] : [];
+    list.forEach(function (item, i) {
+      if (!item) return;
+      const expected = _vizSpecLabelKey(item.label) && VIZ_SPEC_LABEL_UNITS[_vizSpecLabelKey(item.label)] != null
+        ? VIZ_SPEC_LABEL_UNITS[_vizSpecLabelKey(item.label)] : null;
+      checkUnit(item, name + '[' + i + '](' + (item.label || '') + ')', expected);
+      if (item.expr != null) {
+        let value = NaN;
+        try { value = _vizSpecEvalExpr(item.expr, probe); } catch (e) { value = NaN; }
+        if (!isFinite(value)) {
+          warnings.push(name + '[' + i + '](' + (item.label || '') + ') 在默认参数下算不出有限值，卡片会显示“—”；可把参数范围调开奇点');
+        }
+      }
+      if (item.source === 'parameter' && item.expr != null) {
+        const names = _vizSpecDerivedDeps(item.expr);
+        if (!names.some(function (n) { return !!paramIds[n]; })) {
+          warnings.push(name + '[' + i + '] 标了 source=parameter，但表达式没有直接引用任何参数');
+        }
+      }
+    });
+  });
+
+  // 重复/冲突：修完后仍重复就报错（例如模型把两个不同量起了同一个标签）。
+  const seenReadout = Object.create(null);
+  (Array.isArray(spec.readouts) ? spec.readouts : []).forEach(function (r, i) {
+    if (!r || !r.label) return;
+    const key = String(r.label).trim();
+    if (seenReadout[key]) errors.push('readouts 标签重复：' + key);
+    seenReadout[key] = true;
+    if (spec.template === 'oscillator' && VIZ_SPEC_OSC_BUILTIN_READOUTS.indexOf(_vizSpecLabelKey(key)) !== -1) {
+      errors.push('readouts 重复了振动模板自带读数：' + key + '（模板已提供，不要在内容单里再填）');
+    }
+    // 同名量在参数与读数里单位必须一致（例如参数“质量” kg，读数不能写成 g 而不换算）。
+    const readoutKey = _vizSpecLabelKey(key);
+    params.forEach(function (p) {
+      const paramKey = p && p.label ? _vizSpecLabelKey(p.label) : '';
+      if (!readoutKey || !paramKey || paramKey !== readoutKey) return;
+      if (typeof p.unit === 'string' && typeof r.unit === 'string' &&
+          p.unit !== '' && r.unit !== '' && _vizSpecUnitMismatch(p.unit, r.unit)) {
+        errors.push('readouts[' + i + '](' + key + ') 与参数 ' + p.id + ' 的单位不一致');
+      }
+    });
+  });
+
+  const seenSymbol = Object.create(null);
+  (Array.isArray(spec.symbols) ? spec.symbols : []).forEach(function (s) {
+    if (!s) return;
+    const key = _vizSpecTexKey(s.tex);
+    if (seenSymbol[key]) errors.push('symbols.tex 重复：' + s.tex);
+    seenSymbol[key] = true;
+  });
+  const seenTerm = Object.create(null);
+  (Array.isArray(spec.terms) ? spec.terms : []).forEach(function (t) {
+    if (!t || !t.term) return;
+    const key = String(t.term).trim();
+    if (seenTerm[key]) errors.push('terms 重复：' + key);
+    seenTerm[key] = true;
+  });
+
+  (Array.isArray(spec.formula) ? spec.formula : []).forEach(function (f, i) {
+    if (/\$/.test(String(f || ''))) errors.push('formula[' + i + '] 不要带 $ 定界符');
+  });
+
+  // 表达式在默认参数下是否至少有一个有限采样点（能挡住 sqrt 负数/除零曲线）。
+  if (spec.template === 'line' && spec.data && Array.isArray(spec.data.series)) {
+    spec.data.series.forEach(function (s, i) {
+      if (!s) return;
+      if (s.expr != null && _vizSpecIsObj(s.x)) {
+        const x0 = _vizSpecNum(s.x.min), x1 = _vizSpecNum(s.x.max);
+        if (x0 != null && x1 != null) {
+          let finite = 0;
+          for (let k = 0; k < 5; k++) {
+            const xv = x0 + (x1 - x0) * k / 4;
+            const local = {};
+            Object.keys(probe).forEach(function (key) { local[key] = probe[key]; });
+            local.x = xv;
+            try { if (isFinite(_vizSpecEvalExpr(s.expr, local))) finite++; } catch (e) { /* 非有限 */ }
+          }
+          if (!finite) errors.push('data.series[' + i + '] 的表达式在 x 范围内没有任何有限值');
+        }
+        const anns = Array.isArray(spec.data.annotations) ? spec.data.annotations : [];
+        anns.forEach(function (a, j) {
+          if (!a) return;
+          if (a.x < x0 - 1e-9 || a.x > x1 + 1e-9) {
+            warnings.push('data.annotations[' + j + '] 的 x=' + a.x + ' 落在曲线横轴 [' + x0 + ',' + x1 + '] 之外，可能看不见');
+          }
+        });
+      }
+    });
+  }
+
+  if (spec.template === 'vector' && spec.data) {
+    const vprobe = { x: 0.5, y: 0.5 };
+    Object.keys(probe).forEach(function (k) { vprobe[k] = probe[k]; });
+    (Array.isArray(spec.data.vectors) ? spec.data.vectors : []).forEach(function (v, i) {
+      if (!v || !Array.isArray(v.to)) return;
+      const finite = [0, 1].some(function (j) {
+        if (_vizSpecIsNum(v.to[j])) return true;
+        try { return isFinite(_vizSpecEvalExpr(v.to[j], vprobe)); } catch (e) { return false; }
+      });
+      if (!finite) errors.push('data.vectors[' + i + '] 的分量在默认参数下都不是有限数');
+    });
+    if (_vizSpecIsObj(spec.data.field) && Array.isArray(spec.data.field.expr)) {
+      const f = spec.data.field;
+      const cx = (Number(f.x.min) + Number(f.x.max)) / 2;
+      const cy = (Number(f.y.min) + Number(f.y.max)) / 2;
+      const local = {};
+      Object.keys(vprobe).forEach(function (k) { local[k] = vprobe[k]; });
+      local.x = cx; local.y = cy;
+      const finite = f.expr.some(function (expr) {
+        if (_vizSpecIsNum(expr)) return true;
+        try { return isFinite(_vizSpecEvalExpr(expr, local)); } catch (e) { return false; }
+      });
+      if (!finite) errors.push('data.field 的表达式在网格中心没有任何有限值');
+    }
+  }
+
+  return { errors: errors, warnings: warnings };
+}
+
+// 外部统一入口：先确定性修复一次，再严格校验 + 一致性检查。
+// repaired 里的 spec 是修复后的单，调用方应使用它（message 内容单也写回修复版）。
+function vizSpecCheck(spec, opts) {
+  const repaired = vizSpecRepair(spec);
+  const strict = vizSpecValidate(repaired.spec);
+  if (!strict.ok) {
+    return { ok: false, spec: repaired.spec, errors: strict.errors, warnings: [], changes: repaired.changes, template: strict.template || '' };
+  }
+  const consistency = vizSpecConsistency(repaired.spec);
+  const warnings = consistency.warnings.slice();
+  if (opts && opts.includeChanges) {
+    repaired.changes.forEach(function (c) { warnings.push('已自动校正：' + c); });
+  }
+  return {
+    ok: !consistency.errors.length,
+    spec: repaired.spec,
+    errors: consistency.errors,
+    warnings: warnings,
+    changes: repaired.changes,
+    template: repaired.spec.template || ''
+  };
+}
 
 function vizSpecEnabled() {
   try {
@@ -116,7 +804,8 @@ function vizSpecHas(text) {
   const ex = vizSpecExtract(text);
   if (!ex.ok) return false;
   // 必须过完整校验：只解析成功不算「有可视化」，否则坏内容单会挡住旧 HTML 兜底。
-  return vizSpecValidate(ex.spec).ok;
+  // 第 3 步起先走一次确定性修复；能救回的常见笔误不触发旧 HTML 重生成。
+  return vizSpecCheck(ex.spec).ok;
 }
 
 function _vizSpecProbeVars(spec) {
@@ -129,8 +818,19 @@ function _vizSpecProbeVars(spec) {
   }
   const derived = (spec && spec.derived) || [];
   if (Array.isArray(derived)) {
+    // 派生量按声明顺序真算一遍：readout/后续 derived 引用它时才能得到有限值，
+    // 不能一律填 0（那会把 2*pi/omega 误判成 Infinity）。
     derived.forEach(function (d) {
-      if (d && typeof d.id === 'string') vars[d.id] = 0;
+      if (!d || typeof d.id !== 'string') return;
+      if (d.expr) {
+        try { vars[d.id] = _vizSpecEvalExpr(d.expr, vars); } catch (e) { vars[d.id] = 0; }
+      } else {
+        vars[d.id] = Number(d.value) || 0;
+      }
+      // 校验用的探针值只要求可解析：默认参数落在奇点上（如 1/gamma、γ=0）时
+      // 给后续表达式一个有限占位，避免把“运行期显示 —”误判成坏单；
+      // 奇点本身由一致性检查的提醒项负责。
+      if (!isFinite(vars[d.id])) vars[d.id] = 1;
     });
   }
   return vars;
@@ -491,9 +1191,10 @@ function vizSpecValidate(spec) {
 function vizSpecNormalizeReply(content) {
   const ex = vizSpecExtract(content);
   if (!ex.ok) return '';
-  const v = vizSpecValidate(ex.spec);
-  if (!v.ok) return '';
-  return '<viz-spec>\n' + JSON.stringify(ex.spec) + '\n</viz-spec>';
+  const check = vizSpecCheck(ex.spec);
+  if (!check.ok) return '';
+  // 写回修复后的单：下一轮渲染、Φ 改内容单和一致性检查都以这份为准。
+  return '<viz-spec>\n' + JSON.stringify(check.spec) + '\n</viz-spec>';
 }
 
 // 自动回落用：合法内容单原样保留，坏内容单整段删掉（随后由旧 HTML 通道补图）。
@@ -868,22 +1569,23 @@ function _vizSpecRuntime() {
       ctx.globalAlpha = 1;
     }
     if (legend) {
-      legend.innerHTML = series.map(function (s) {
-        return '<span class="vz-legend-item"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
+      legend.innerHTML = series.map(function (s, i) {
+        return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
       }).join('');
     }
   }
   function updateReadouts() {
     if (!readouts) return;
     var vars = derivedValues();
-    readouts.innerHTML = (SPEC.readouts || []).map(function (r) {
+    readouts.innerHTML = (SPEC.readouts || []).map(function (r, i) {
       var value;
       if (r.expr) {
         try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; }
       } else {
         value = Number(r.value);
       }
-      return '<div class="vz-readout"><span>' + esc(r.label) + '</span><b>' + fmt(value, r.digits) +
+      return '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + fmt(value, r.digits) +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
   }
@@ -920,7 +1622,8 @@ function _vizSpecRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b>' + esc(p.label) + '</b>' + (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
         ' <code>' + esc(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
@@ -931,6 +1634,7 @@ function _vizSpecRuntime() {
       input.step = String(p.step);
       input.value = String(params[p.id]);
       input.setAttribute('aria-label', p.label);
+      input.setAttribute('data-vz-field', 'parameters.' + p.id + '.value');
       input.addEventListener('input', function () {
         params[p.id] = Number(input.value);
         out.textContent = fmt(params[p.id], 3);
@@ -1308,7 +2012,8 @@ function _vizSpecOscRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b>' + esc(p.label) + '</b>' + (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
         ' <code>' + esc(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
@@ -1319,6 +2024,7 @@ function _vizSpecOscRuntime() {
       input.step = String(p.step);
       input.value = String(params[p.id]);
       input.setAttribute('aria-label', p.label);
+      input.setAttribute('data-vz-field', 'parameters.' + p.id + '.value');
       input.addEventListener('input', function () {
         params[p.id] = Number(input.value);
         out.textContent = fmt(params[p.id], 3);
@@ -1351,7 +2057,8 @@ function _vizSpecOscRuntime() {
     html += readoutHtml('potential', WORDS.potential || '当前势能', 'J', 0);
     html += readoutHtml('totalEnergy', WORDS.totalEnergy || '当前机械能', 'J', 0);
     (SPEC.readouts || []).forEach(function (r, i) {
-      html += '<div class="vz-readout"><span>' + esc(r.label) + '</span><b data-ro-custom="' + i + '">—</b><em>' +
+      html += '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i + '">—</b><em>' +
         esc(r.unit || '') + '</em></div>';
     });
     readouts.innerHTML = html;
@@ -1530,12 +2237,40 @@ function _vizSpecOscRuntime() {
     var w0 = omega0();
     return Math.max(4, Math.min(20, (2 * Math.PI / w0) * 3));
   }
+  // 校验桥（第 3 步）：标准模型由模板自己声明，不再靠模型在 HTML 里手挂。
+  // 无阻尼弹簧振子/小角单摆才开校验；阻尼或大摆角时 sample 返回 null，
+  // 宿主采样不到点就静默撤角标——不会把能量耗散误判成“守恒漂移”。
+  var checkClock = 0;
+  function checkAllowed() {
+    if (zeta() > 1e-9) return false;
+    if (kind === 'pendulum' && Math.abs(num('theta0', 20)) > 20) return false;
+    return true;
+  }
+  function installCheckBridge() {
+    try {
+      window.__PHYMATHIA_VIZ__ = {
+        get model() { return kind === 'spring' ? 'spring-mass' : 'pendulum'; },
+        get params() {
+          return kind === 'spring'
+            ? { m: num('m', 1), k: num('k', 4) }
+            : { L: num('L', 1), g: num('g', 9.8) };
+        },
+        sample: function () {
+          if (!checkAllowed() || checkClock <= 1e-6) return null;
+          var s = currentState();
+          var e = energyOf(s);
+          return { t: checkClock, energy: { kinetic: e.kinetic, potential: e.potential } };
+        }
+      };
+    } catch (e) { /* 校验桥只是增益，失败不影响模板 */ }
+  }
   function tick(now) {
     if (!playing) return;
     if (!last) last = now;
     var dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
     last = now;
     state.t += dt;
+    checkClock += dt;
     var d = Number(SPEC.model && SPEC.model.duration);
     if (!(d >= 2)) d = autoDuration();
     if (state.t > d) resetSim();
@@ -1570,6 +2305,7 @@ function _vizSpecOscRuntime() {
   draw();
   updateReadouts(currentState(), true);
   updatePlayBtn();
+  installCheckBridge();
   if (!reduceMotion) play();
   window.addEventListener('resize', draw);
   if (window.ResizeObserver) {
@@ -1938,22 +2674,24 @@ function _vizSpecVectorRuntime() {
       }
     }
     if (legend) {
-      var items = vectors.map(function (v) { return { label: v.label, color: v.color }; })
+      var items = vectors.map(function (v, i) { return { label: v.label, color: v.color, field: 'data.vectors.' + i + '.label' }; })
         .concat(paths.filter(function (p) { return !!p.label; }).map(function (p) {
-          return { label: p.label, color: p.color };
+          return { label: p.label, color: p.color, field: '' };
         }));
       legend.innerHTML = items.map(function (it) {
-        return '<span class="vz-legend-item"><i style="background:' + it.color + '"></i>' + esc(it.label) + '</span>';
+        return '<span class="vz-legend-item"' + (it.field ? ' data-vz-field="' + it.field + '"' : '') +
+          '><i style="background:' + it.color + '"></i>' + esc(it.label) + '</span>';
       }).join('');
     }
   }
   function updateReadouts(vars) {
     if (!readouts) return;
-    readouts.innerHTML = (SPEC.readouts || []).map(function (r) {
+    readouts.innerHTML = (SPEC.readouts || []).map(function (r, i) {
       var value;
       if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
       else value = Number(r.value);
-      return '<div class="vz-readout"><span>' + esc(r.label) + '</span><b>' + fmt(value, r.digits) +
+      return '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + fmt(value, r.digits) +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
   }
@@ -1965,7 +2703,8 @@ function _vizSpecVectorRuntime() {
       row.className = 'vz-control';
       var head = document.createElement('span');
       head.className = 'vz-control-head';
-      head.innerHTML = '<b>' + esc(p.label) + '</b>' + (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
         ' <code>' + esc(p.id) + '</code>';
       var out = document.createElement('output');
       out.textContent = fmt(params[p.id], 3);
@@ -1976,6 +2715,7 @@ function _vizSpecVectorRuntime() {
       input.step = String(p.step);
       input.value = String(params[p.id]);
       input.setAttribute('aria-label', p.label);
+      input.setAttribute('data-vz-field', 'parameters.' + p.id + '.value');
       input.addEventListener('input', function () {
         params[p.id] = Number(input.value);
         out.textContent = fmt(params[p.id], 3);
@@ -2156,6 +2896,77 @@ function _vizSpecLayoutOf(spec) {
   return (tpl && tpl.defaultLayout) || 'stack';
 }
 
+// DOM ↔ 内容单字段映射（第 3 步）：模板把每个可点选元素标上 data-vz-field，
+// 这里再输出一份「字段 → 选择器」表，Φ 的点选元素标签才能定位到该改哪一项。
+// 字段路径用 id 而不是数组下标（parameters.m.value），改参数顺序时不会指错。
+function vizSpecFieldMap(spec) {
+  const entries = [];
+  const push = function (field, selector, label) {
+    entries.push({ field: field, selector: selector, label: String(label == null ? '' : label) });
+  };
+  push('title', '.vz-head h1', '标题');
+  push('figure.what', '.vz-figure .vz-block:nth-child(1) p', '这张图在讲什么');
+  push('figure.how', '.vz-figure .vz-block:nth-child(2) ol', '怎么看这张图');
+  push('figure.formula_link', '.vz-figure .vz-block:nth-child(3) p', '和公式的联系');
+  push('figure.quiz', '.vz-figure .vz-block:nth-child(4) p', '自测');
+  (spec.formula || []).forEach(function (f, i) {
+    push('formula[' + i + ']', '.vz-formulas .vz-formula:nth-of-type(' + (i + 1) + ')', '公式 ' + (i + 1));
+  });
+  (spec.symbols || []).forEach(function (s, i) {
+    push('symbols[' + i + ']', '.vz-symbols tbody tr:nth-child(' + (i + 1) + ')', s.name || s.tex || ('符号 ' + (i + 1)));
+  });
+  (spec.terms || []).forEach(function (t, i) {
+    push('terms[' + i + ']', '.vz-terms .vz-term:nth-child(' + (i + 1) + ')', t.term || ('术语 ' + (i + 1)));
+  });
+  (spec.parameters || []).forEach(function (p) {
+    if (!p || !p.id) return;
+    const base = 'parameters.' + p.id;
+    push(base + '.label', '[data-vz-field="' + base + '.label"]', p.label || p.id);
+    push(base + '.value', '[data-vz-field="' + base + '.value"]', (p.label || p.id) + ' 的数值');
+  });
+  (spec.readouts || []).forEach(function (r, i) {
+    push('readouts[' + i + '].label', '[data-vz-field="readouts.' + i + '.label"]', r.label || ('读数 ' + (i + 1)));
+    push('readouts[' + i + '].value', '[data-vz-field="readouts.' + i + '.value"]', r.label || ('读数 ' + (i + 1)));
+  });
+  if (spec.template === 'line' && spec.data) {
+    (spec.data.series || []).forEach(function (s, i) {
+      push('data.series[' + i + '].label', '[data-vz-field="data.series.' + i + '.label"]', s.label || ('曲线 ' + (i + 1)));
+      push('data.series[' + i + ']', '.vz-chartbox canvas', (s.label || ('曲线 ' + (i + 1))) + ' 的数据/表达式');
+    });
+    (spec.data.annotations || []).forEach(function (a, i) {
+      push('data.annotations[' + i + '].text', '.vz-chartbox canvas', a.text || ('标注 ' + (i + 1)));
+    });
+  }
+  if (spec.template === 'vector' && spec.data) {
+    (spec.data.vectors || []).forEach(function (v, i) {
+      push('data.vectors[' + i + '].label', '[data-vz-field="data.vectors.' + i + '.label"]', v.label || ('矢量 ' + (i + 1)));
+    });
+    (spec.data.annotations || []).forEach(function (a, i) {
+      push('data.annotations[' + i + '].text', '.vz-chartbox canvas', a.text || ('标注 ' + (i + 1)));
+    });
+  }
+  return entries;
+}
+
+function vizSpecFieldMapFor(vizId) {
+  const meta = vizSpecCardMetaFor(vizId);
+  return meta && meta.spec ? vizSpecFieldMap(meta.spec) : [];
+}
+
+function _vizSpecRepairNoteHtml(changes) {
+  if (!changes || !changes.length) return '';
+  const head = changes.slice(0, 3).join('；');
+  return '<p class="vz-repair-note">已自动校正 ' + changes.length + ' 处' +
+    (head ? '：' + _vizSpecEsc(head) + (changes.length > 3 ? '…' : '') : '') + '</p>';
+}
+
+function _vizSpecSelfCheckHtml(warnings) {
+  const list = (warnings || []).slice(0, 12);
+  if (!list.length) return '';
+  return '<details class="vz-selfcheck"><summary>内容自检 · ' + list.length + ' 条提醒</summary><ul>' +
+    list.map(function (w) { return '<li>' + _vizSpecEsc(w) + '</li>'; }).join('') + '</ul></details>';
+}
+
 function _vizSpecBaseCss() {
   return [
     '*{box-sizing:border-box}',
@@ -2163,6 +2974,10 @@ function _vizSpecBaseCss() {
     '.vz-wrap{max-width:1080px;margin:0 auto}',
     '.vz-head h1{margin:0 0 2px;font:600 20px/1.3 var(--vz-font-display);letter-spacing:.01em}',
     '.vz-sub{margin:0 0 12px;color:var(--vz-muted);font-size:12px}',
+    '.vz-repair-note{margin:0 0 9px;color:var(--vz-muted);font-size:11.5px}',
+    '.vz-selfcheck{margin-top:10px;background:var(--vz-panel);border:1px dashed var(--vz-border);border-radius:var(--vz-radius-sm);padding:7px 10px;font-size:12px;color:var(--vz-muted)}',
+    '.vz-selfcheck summary{cursor:pointer}',
+    '.vz-selfcheck ul{margin:4px 0 0;padding-left:18px}',
     '.vz-main{display:grid;gap:10px;align-items:start;margin-bottom:10px}',
     '.vz-layout-split .vz-main{grid-template-columns:minmax(0,1.62fr) minmax(250px,.92fr)}',
     '.vz-layout-focus .vz-main,.vz-layout-stack .vz-main{grid-template-columns:1fr}',
@@ -2245,37 +3060,49 @@ function _vizSpecSideHtml(spec, tpl) {
   return _vizSpecControlsHtml(spec, tpl) + _vizSpecReadoutsHtml(spec, tpl) + _vizSpecRefsHtml(spec);
 }
 
-function vizSpecRenderHtml(spec) {
-  const check = vizSpecValidate(spec);
-  if (!check.ok) return vizSpecRenderErrorHtml(check.errors.join('；'), JSON.stringify(spec));
+function _vizSpecRenderPrepared(spec, check) {
   const tpl = VIZ_SPEC_TEMPLATES[spec.template] || { label: spec.template, defaultLayout: 'stack' };
   const layout = _vizSpecLayoutOf(spec);
   const attrs = _vizSpecThemeAttrsSafe();
   const title = _vizSpecEsc(spec.title);
   const json = _vizSpecJsonForScript(spec);
+  const fieldMapJson = _vizSpecJsonForScript(vizSpecFieldMap(spec));
   const words = _vizSpecJsonForScript(
     (typeof VIZ_UI_WORDS === 'object' && VIZ_UI_WORDS) ? VIZ_UI_WORDS : {}
   );
   const runtime = spec.template === 'oscillator' ? String(_vizSpecOscRuntime)
     : (spec.template === 'vector' ? String(_vizSpecVectorRuntime) : String(_vizSpecRuntime));
   const evaluator = String(_vizSpecEvalExpr);
+  const tplVersion = VIZ_SPEC_TEMPLATE_VERSIONS[spec.template] || 1;
   return '<!DOCTYPE html>\n<html lang="zh-CN" data-theme="' + attrs.theme + '" data-vz-skin="' + attrs.skin + '">\n<head>\n'
     + '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     + '<title>' + title + '</title>\n<style>\n'
     + _vizSpecThemeCssSafe() + '\n' + _vizSpecBaseCss() + '\n'
-    + '</style>\n</head>\n<body>\n'
+    + '</style>\n</head>\n<body data-vz-spec-version="' + VIZ_SPEC_SCHEMA_VERSION +
+      '" data-vz-template-version="' + tplVersion + '">\n'
     + '<div class="vz-wrap vz-layout-' + layout + '">'
-    + '<header class="vz-head"><h1>' + title + '</h1><p class="vz-sub">交互式图表 · ' +
-      _vizSpecEsc(tpl.label) + ' · schema v' + VIZ_SPEC_SCHEMA_VERSION + '</p></header>'
+    + '<header class="vz-head"><h1 data-vz-field="title">' + title + '</h1><p class="vz-sub">交互式图表 · ' +
+      _vizSpecEsc(tpl.label) + ' · schema v' + VIZ_SPEC_SCHEMA_VERSION + ' · 模板 v' + tplVersion + '</p>'
+    + _vizSpecRepairNoteHtml(check && check.changes) + '</header>'
     + '<div class="vz-main">' + _vizSpecStageHtml(spec, tpl)
     + '<aside class="vz-side">' + _vizSpecSideHtml(spec, tpl) + '</aside></div>'
     + _vizSpecFigureHtml(spec)
-    + '</div>\n<script>(function(){\n'
+    + _vizSpecSelfCheckHtml(check && check.warnings)
+    + '</div>\n'
+    + '<script type="application/json" id="vzSpecSource">' + json + '</script>\n'
+    + '<script type="application/json" id="vzFieldMap">' + fieldMapJson + '</script>\n'
+    + '<script>(function(){\n'
     + 'var SPEC=' + json + ';\n'
     + 'var VZ_WORDS=' + words + ';\n'
     + 'var evalExpr=' + evaluator + ';\n'
     + '(' + runtime + ')();\n'
     + '})();</script>\n</body>\n</html>';
+}
+
+function vizSpecRenderHtml(spec) {
+  const check = vizSpecCheck(spec);
+  if (!check.ok) return vizSpecRenderErrorHtml(check.errors.join('；'), JSON.stringify(spec));
+  return _vizSpecRenderPrepared(check.spec, check);
 }
 
 function vizSpecRenderErrorHtml(error, raw) {
@@ -2299,13 +3126,19 @@ function vizSpecRenderErrorHtml(error, raw) {
 function vizSpecCardHtml(text) {
   var ex = vizSpecExtract(text);
   if (!ex.ok) {
-    return { ok: false, html: vizSpecRenderErrorHtml(ex.error, ex.raw || text) };
+    return { ok: false, html: vizSpecRenderErrorHtml(ex.error, ex.raw || text), errors: [ex.error] };
   }
-  var check = vizSpecValidate(ex.spec);
+  var check = vizSpecCheck(ex.spec);
   if (!check.ok) {
-    return { ok: false, html: vizSpecRenderErrorHtml(check.errors.join('；'), ex.raw) };
+    return { ok: false, html: vizSpecRenderErrorHtml(check.errors.join('；'), ex.raw), errors: check.errors };
   }
-  return { ok: true, html: vizSpecRenderHtml(ex.spec) };
+  return {
+    ok: true,
+    html: _vizSpecRenderPrepared(check.spec, check),
+    spec: check.spec,
+    warnings: check.warnings,
+    changes: check.changes
+  };
 }
 
 // 便于控制台/真机排障（不参与业务逻辑）
@@ -2319,4 +3152,11 @@ if (typeof window !== 'undefined') {
   window.vizSpecStripInvalid = vizSpecStripInvalid;
   window.vizSpecRenderHtml = vizSpecRenderHtml;
   window.vizSpecCardHtml = vizSpecCardHtml;
+  window.vizSpecCheck = vizSpecCheck;
+  window.vizSpecRepair = vizSpecRepair;
+  window.vizSpecConsistency = vizSpecConsistency;
+  window.vizSpecFieldMap = vizSpecFieldMap;
+  window.vizSpecFieldMapFor = vizSpecFieldMapFor;
+  window.vizSpecCardMetaFor = vizSpecCardMetaFor;
+  window.vizSpecRegisterCard = vizSpecRegisterCard;
 }

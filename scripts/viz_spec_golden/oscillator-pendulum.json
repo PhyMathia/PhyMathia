@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "template": "oscillator",
+  "layout": "split",
+  "title": "单摆：摆角、周期与能量交换",
+  "figure": {
+    "what": "摆球在最低点两侧来回摆动；经过最低点时动能最大、势能最小。",
+    "how": [
+      "点播放 → 看摆球摆动与能量条交换。",
+      "拖动摆长 L → 周期变长或变短。"
+    ],
+    "formula_link": "小角近似下 T=2π√(L/g)；摆长越长，周期越大。",
+    "quiz": "把摆长变成原来的 4 倍，周期会变成原来的几倍？"
+  },
+  "formula": [
+    "T=2\\pi\\sqrt{L/g}"
+  ],
+  "symbols": [
+    {
+      "tex": "L",
+      "name": "摆长",
+      "unit": "m"
+    },
+    {
+      "tex": "g",
+      "name": "重力加速度",
+      "unit": "m/s²"
+    },
+    {
+      "tex": "\\theta",
+      "name": "摆角",
+      "unit": "°"
+    }
+  ],
+  "terms": [
+    {
+      "term": "小角近似",
+      "def": "摆角很小时 sinθ≈θ，单摆近似简谐振动。"
+    }
+  ],
+  "model": {
+    "kind": "pendulum",
+    "duration": 12
+  },
+  "parameters": [
+    {
+      "id": "m",
+      "label": "摆球质量",
+      "unit": "kg",
+      "min": 0.2,
+      "max": 5,
+      "step": 0.1,
+      "value": 1
+    },
+    {
+      "id": "L",
+      "label": "摆长",
+      "unit": "m",
+      "min": 0.3,
+      "max": 3,
+      "step": 0.05,
+      "value": 1
+    },
+    {
+      "id": "g",
+      "label": "重力加速度",
+      "unit": "m/s²",
+      "min": 1,
+      "max": 20,
+      "step": 0.1,
+      "value": 9.8
+    },
+    {
+      "id": "theta0",
+      "label": "初始角",
+      "unit": "°",
+      "min": -15,
+      "max": 15,
+      "step": 1,
+      "value": 10
+    },
+    {
+      "id": "zeta",
+      "label": "阻尼比",
+      "unit": "",
+      "min": 0,
+      "max": 0.3,
+      "step": 0.01,
+      "value": 0
+    }
+  ],
+  "derived": [
+    {
+      "id": "T0",
+      "label": "理论小角周期",
+      "unit": "s",
+      "expr": "2*pi*sqrt(L/g)",
+      "source": "formula"
+    }
+  ],
+  "readouts": []
+}

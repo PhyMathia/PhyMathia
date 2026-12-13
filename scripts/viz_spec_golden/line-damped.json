@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "template": "line",
+  "title": "阻尼振动：振幅在衰减，周期只轻微变长",
+  "figure": {
+    "what": "振幅按指数包络衰减；阻尼不大时，振动周期几乎不变。",
+    "how": [
+      "拖动阻尼 γ → 包络衰减变快，峰顶连线更陡。",
+      "拖动固有频率 ω₀ → 振动变密，峰与峰之间更近。"
+    ],
+    "formula_link": "x(t)=A e^{-γt} cos(ω_d t)，ω_d=√(ω₀²−γ²)；包络线就是 A e^{-γt}。",
+    "quiz": "γ 增大时，包络线到达 A/e 的时刻变早还是变晚？"
+  },
+  "formula": [
+    "x(t)=A e^{-\\gamma t}\\cos(\\omega_d t)",
+    "\\omega_d=\\sqrt{\\omega_0^2-\\gamma^2}"
+  ],
+  "symbols": [
+    {
+      "tex": "A",
+      "name": "初始振幅",
+      "unit": "m"
+    },
+    {
+      "tex": "\\gamma",
+      "name": "阻尼系数",
+      "unit": "s^{-1}"
+    },
+    {
+      "tex": "\\omega_0",
+      "name": "固有角频率",
+      "unit": "rad/s"
+    }
+  ],
+  "terms": [
+    {
+      "term": "包络线",
+      "def": "每个振动峰顶连成的衰减曲线。"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "A",
+      "label": "初始振幅 A",
+      "unit": "m",
+      "min": 0.1,
+      "max": 2,
+      "step": 0.05,
+      "value": 1
+    },
+    {
+      "id": "gamma",
+      "label": "阻尼 γ",
+      "unit": "s^-1",
+      "min": 0,
+      "max": 0.4,
+      "step": 0.01,
+      "value": 0.1
+    },
+    {
+      "id": "omega0",
+      "label": "固有角频率 ω₀",
+      "unit": "rad/s",
+      "min": 1,
+      "max": 4,
+      "step": 0.1,
+      "value": 2
+    }
+  ],
+  "derived": [
+    {
+      "id": "omega_d",
+      "label": "阻尼角频率",
+      "unit": "rad/s",
+      "expr": "sqrt(omega0^2-gamma^2)",
+      "source": "formula",
+      "digits": 3
+    }
+  ],
+  "readouts": [
+    {
+      "label": "衰减时间常数",
+      "unit": "s",
+      "expr": "1/gamma",
+      "source": "formula",
+      "digits": 2
+    },
+    {
+      "label": "振动周期",
+      "unit": "s",
+      "expr": "2*pi/omega_d",
+      "source": "formula",
+      "digits": 3
+    }
+  ],
+  "data": {
+    "series": [
+      {
+        "label": "x(t)",
+        "color": "#e0563f",
+        "x": {
+          "label": "t",
+          "unit": "s",
+          "min": 0,
+          "max": 12,
+          "samples": 361
+        },
+        "y": {
+          "label": "位移",
+          "unit": "m"
+        },
+        "expr": "A*exp(-gamma*x)*cos(omega_d*x)"
+      }
+    ],
+    "annotations": []
+  }
+}

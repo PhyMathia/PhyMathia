@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "template": "line",
+  "title": "正态分布密度曲线：μ 管位置，σ 管胖瘦",
+  "figure": {
+    "what": "固定 σ、改 μ，曲线只左右平移；固定 μ、改 σ，峰值变高变矮，但曲线下总面积始终是 1。",
+    "how": [
+      "拖动 μ → 整条曲线左右平移，峰顶高度不变。",
+      "拖动 σ → 曲线变胖或变瘦，峰顶随之变矮或变高。"
+    ],
+    "formula_link": "f(x)=1/(σ√(2π)) e^{-(x-μ)²/(2σ²)}：μ 是峰的位置，σ 同时决定峰高与宽度。",
+    "quiz": "σ 从 1 减到 0.5，峰高会变成原来的几倍？"
+  },
+  "formula": [
+    "f(x)=\\frac{1}{\\sigma\\sqrt{2\\pi}}e^{-\\frac{(x-\\mu)^2}{2\\sigma^2}}"
+  ],
+  "symbols": [
+    {
+      "tex": "\\mu",
+      "name": "均值",
+      "unit": ""
+    },
+    {
+      "tex": "\\sigma",
+      "name": "标准差",
+      "unit": ""
+    }
+  ],
+  "terms": [
+    {
+      "term": "概率密度",
+      "def": "曲线下面积给出概率；单点高度不是概率。"
+    }
+  ],
+  "parameters": [
+    {
+      "id": "mu",
+      "label": "均值 μ",
+      "unit": "",
+      "min": -3,
+      "max": 3,
+      "step": 0.1,
+      "value": 0
+    },
+    {
+      "id": "sigma",
+      "label": "标准差 σ",
+      "unit": "",
+      "min": 0.3,
+      "max": 2,
+      "step": 0.05,
+      "value": 1
+    }
+  ],
+  "derived": [
+    {
+      "id": "peak",
+      "label": "峰值",
+      "unit": "",
+      "expr": "1/(sigma*sqrt(2*pi))",
+      "source": "formula",
+      "digits": 3
+    }
+  ],
+  "readouts": [
+    {
+      "label": "峰值高度",
+      "unit": "",
+      "expr": "peak",
+      "source": "formula",
+      "digits": 3
+    }
+  ],
+  "data": {
+    "series": [
+      {
+        "label": "f(x)",
+        "color": "#2f6fed",
+        "x": {
+          "label": "x",
+          "unit": "",
+          "min": -6,
+          "max": 6,
+          "samples": 241
+        },
+        "y": {
+          "label": "概率密度",
+          "unit": ""
+        },
+        "expr": "1/(sigma*sqrt(2*pi))*exp(-((x-mu)^2)/(2*sigma^2))"
+      }
+    ],
+    "annotations": []
+  }
+}
