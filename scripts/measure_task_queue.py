@@ -5,6 +5,8 @@
     python3 scripts/measure_task_queue.py                 # 全部账号
     python3 scripts/measure_task_queue.py --account default
     python3 scripts/measure_task_queue.py --json          # 机器可读
+    python3 scripts/measure_task_queue.py --since 2026-11-22
+    python3 scripts/measure_task_queue.py --min-wait 1    # 真排队阈值（秒）
 
 为什么要有这支脚本：`docs/任务并行化方案-v2-2026-11-18.md` §1 的第 0 步原本
 要求「跑一轮真实任务 → 控制台贴 __wfLogs 片段」，只能拿到**当前这一轮**的数。
@@ -17,6 +19,10 @@
   Q3 并行度        = 该任务所有节点耗时之和 ÷ 任务墙钟（>1 才是真并行）
   Q4 同画布        = 排队对上那条任务与本条是否同一 sessionId
   Q5 排队时长      = startedAt − createdAt（只有「上一条还在跑时提交」才 > 0）
+     注意：2026-12-13 起把「重叠提交」与「真排队」分开——后台 viz 不占前台闸，
+     同刻提交的 wait≈0（0–1ms）不是排队。默认 wait ≥ 1s 才算真排队（--min-wait 可调），
+     并单独报「挡路的是非 viz 任务」的等待，这是并行化第 4 步的触发口径。
+     注意：--since 先过滤任务再算重叠，跨窗口的旧任务不会作为 blocker 参与。
   Q2（viz 是否自动重试）与 Q6（并行下的额度争抢）**算不出来**——前者是浏览器
   控制台信号，后者要有并行实现后的对照跑，本脚本对这两项只打印占位说明。
 """
@@ -109,27 +115,40 @@ def _p(v, nd=1):
     return "-" if v is None else f"{v:.{nd}f}"
 
 
-def report(account, rows, as_json=False):
+def report(account, rows, as_json=False, min_wait=1.0):
     if not rows:
         print(f"[{account}] 无任务记录")
         return None
 
-    # Q5 / Q4：谁是在别人还在跑的时候提交的（真排队场景）
+    # Q5 / Q4：谁是在别人还在跑的时候提交的。2026-12-13 分两档：
+    #   「重叠提交」= 提交时上一条任务窗口还没关（含后台 viz 不占前台闸、同刻提交）
+    #   「真排队」  = waiter 的 startedAt − createdAt ≥ min_wait
     busy_pairs = []
     for i, r in enumerate(rows):
         if not r["created"]:
             continue
-        for prev in rows[:i]:
-            if prev["started"] and prev["ended"] and prev["started"] <= r["created"] < prev["ended"]:
-                busy_pairs.append({
-                    "waiter": r,
-                    "blocker": prev,
-                    "sameSession": bool(r["sessionId"]) and r["sessionId"] == prev["sessionId"],
-                    "wait": r["delay"],
-                })
-                break
+        blockers = [
+            prev for prev in rows[:i]
+            if prev["started"] and prev["ended"]
+            and prev["started"] <= r["created"] < prev["ended"]
+        ]
+        if not blockers:
+            continue
+        # 同时有多条「在跑」旧行时，取最近开跑的那条作为挡在前面的任务。
+        prev = max(blockers, key=lambda p: p["started"])
+        busy_pairs.append({
+            "waiter": r,
+            "blocker": prev,
+            "sameSession": bool(r["sessionId"]) and r["sessionId"] == prev["sessionId"],
+            "wait": r["delay"],
+            "blockerKind": "viz" if _is_viz_label(prev["title"]) else "non-viz",
+            "blockerBackground": "（后台）" in (prev["title"] or ""),
+        })
 
     waits = [p["wait"] for p in busy_pairs if p["wait"] is not None]
+    real = [p for p in busy_pairs if (p["wait"] or 0) >= min_wait]
+    real_waits = [p["wait"] for p in real]
+    nonviz_real = [p for p in real if p["blockerKind"] == "non-viz"]
     summary = {
         "account": account,
         "tasks": len(rows),
@@ -138,16 +157,24 @@ def report(account, rows, as_json=False):
         "vizShareMedian": _median([r["vizShare"] for r in rows]),
         "vizTasks": sum(1 for r in rows if r["viz"]),
         "vizOnly": sum(1 for r in rows if r["viz"] and r["wall"] and abs(r["viz"] - r["wall"]) < 1),
-        "queued": len(busy_pairs),
+        "queued": len(busy_pairs),  # 兼容旧口径：提交时上一条窗口未关
+        "realQueued": len(real),
         "waitMedian": _median(waits),
         "waitMax": max(waits) if waits else None,
-        "sameSessionQueued": sum(1 for p in busy_pairs if p["sameSession"]),
+        "realWaitMedian": _median(real_waits),
+        "realWaitMax": max(real_waits) if real_waits else None,
+        "sameSessionQueued": sum(1 for p in real if p["sameSession"]),
+        "nonVizRealQueued": len(nonviz_real),
+        "nonVizRealWaitMax": max((p["wait"] for p in nonviz_real), default=None),
+        "minWait": min_wait,
     }
 
     if as_json:
         print(json.dumps({"summary": summary, "rows": rows, "busyPairs": [
             {"waiter": p["waiter"]["id"], "blocker": p["blocker"]["id"],
-             "sameSession": p["sameSession"], "wait": p["wait"]} for p in busy_pairs]},
+             "sameSession": p["sameSession"], "wait": p["wait"],
+             "blockerKind": p["blockerKind"],
+             "blockerBackground": p["blockerBackground"]} for p in busy_pairs]},
             ensure_ascii=False, indent=1))
         return summary
 
@@ -164,14 +191,21 @@ def report(account, rows, as_json=False):
           f"并行度中位数 {_p(summary['parMedian'], 2)} · viz 占比中位数 "
           f"{_p((summary['vizShareMedian'] or 0)*100, 0)}%（{summary['vizTasks']} 条含 viz，"
           f"其中 {summary['vizOnly']} 条 viz 独占整轮）")
-    print(f"真排队场景 {summary['queued']} 次 · 其中同画布 {summary['sameSessionQueued']} 次 · "
-          f"排队中位数 {_p(summary['waitMedian'])}s · 最长 {_p(summary['waitMax'])}s")
-    if busy_pairs:
-        print("  排队明细：")
-        for p in busy_pairs:
+    print(f"重叠提交 {summary['queued']} 次（提交时上一条窗口未关，含 wait≈0/后台 viz）· "
+          f"真排队 {summary['realQueued']} 次（wait ≥ {min_wait:g}s）· "
+          f"其中同画布 {summary['sameSessionQueued']} 次 · "
+          f"中位 {_p(summary['realWaitMedian'])}s · 最长 {_p(summary['realWaitMax'])}s")
+    print(f"真排队里挡路的是非 viz 任务：{summary['nonVizRealQueued']} 次 · "
+          f"最长 {_p(summary['nonVizRealWaitMax'])}s（第 4 步触发口径）")
+    if real:
+        print("  真排队明细：")
+        for p in real:
             print(f"    {_fmt(p['waiter']['created'])} 提交 → 等 {_p(p['wait'])}s 才开跑"
-                  f"（挡在前面的是 {p['blocker']['id']}，"
+                  f"（挡在前面的是 {p['blocker']['id']} · {p['blockerKind']}"
+                  f"{'·后台' if p['blockerBackground'] else ''}，"
                   f"{'同画布' if p['sameSession'] else '不同画布'}）")
+    else:
+        print("  真排队明细：无（全部是 wait≈0 的同刻提交或后台 viz 不占前台闸）")
     print("Q2（viz 自动重试）/ Q6（并行额度争抢）本脚本算不出：Q2 看浏览器控制台 "
           "`Viz module automatic retry failed`，Q6 要有并行实现后的开关对照跑。")
     return summary
@@ -181,7 +215,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--account", help="只统计某个账号目录名（默认全部）")
     ap.add_argument("--json", action="store_true", help="输出 JSON")
+    ap.add_argument("--since", help="只看该日期（YYYY-MM-DD）及之后创建的任务")
+    ap.add_argument("--min-wait", type=float, default=1.0,
+                    help="真排队阈值（秒），默认 1；wait < 阈值的同刻提交换算「重叠提交」")
     args = ap.parse_args()
+    since_ms = None
+    if args.since:
+        try:
+            since_ms = int(datetime.strptime(args.since, "%Y-%m-%d").timestamp() * 1000)
+        except ValueError:
+            sys.exit(f"--since 需要 YYYY-MM-DD：{args.since}")
 
     if not USERS_DIR.exists():
         sys.exit(f"未找到 {USERS_DIR}（请在项目根目录运行）")
@@ -194,9 +237,11 @@ def main():
     all_summary = []
     for d in dirs:
         tasks = _load_tasks(d)
+        if since_ms is not None:
+            tasks = [t for t in tasks if int(t.get("createdAt") or 0) >= since_ms]
         if not tasks:
             continue
-        s = report(d.name, analyse(tasks), as_json=args.json)
+        s = report(d.name, analyse(tasks), as_json=args.json, min_wait=args.min_wait)
         if s:
             all_summary.append(s)
 
@@ -205,7 +250,10 @@ def main():
         tot = sum(s["tasks"] for s in all_summary)
         viz = sum(s["vizTasks"] for s in all_summary)
         q = sum(s["queued"] for s in all_summary)
-        print(f"任务 {tot} 条 · 含 viz {viz} 条 · 真排队 {q} 次")
+        rq = sum(s["realQueued"] for s in all_summary)
+        nvq = sum(s["nonVizRealQueued"] for s in all_summary)
+        print(f"任务 {tot} 条 · 含 viz {viz} 条 · 重叠提交 {q} 次 · "
+              f"真排队 {rq} 次（其中非 viz {nvq} 次）")
     if not all_summary:
         print("没有任何任务镜像（kv_store.json 的 tasks:global 为空）")
 
