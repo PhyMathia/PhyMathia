@@ -600,4 +600,15 @@ check('技能工坊（2026-11-17）：造技能模式可选、相位直通、不
   if (sandbox.window._harnessMode() !== 'edit') throw new Error('切回后应为 edit');
   return true;
 });
+
+check('主页面 Φ 桌宠加载顺序：phi-pet.js 必须先于 app.js（否则只剩空壳）', () => {
+  const html = fs.readFileSync('src/static/index.html', 'utf8');
+  const petIdx = html.indexOf('/phi/phi-pet.js');
+  const appIdx = html.indexOf('/dist/app.js');
+  if (petIdx < 0 || appIdx < 0) throw new Error('index.html 找不到 phi-pet.js 或 app.js');
+  if (petIdx > appIdx) {
+    throw new Error('phi-pet.js 必须排在 app.js 前：harness.js 建桌宠时要取 PhiPet.html()，否则只剩空壳');
+  }
+  return true;
+});
 }
