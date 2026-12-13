@@ -324,6 +324,7 @@ var BASE=` + JSON.stringify(_VIZ_ASSET_BASE) + String.raw`;
 var TYPE="phymathia-viz-phi",CMD="phymathia-viz-phi-cmd";
 var selectOn=false,hoverEl=null,hoverBox=null,hoverLabel=null,pickStyle=null;
 var boxes={},boxTimer=0,selBound=false,errors=[],seenErr={},swallowClickUntil=0;
+var snapQueue=null,shotBusy=false,MAX_SHOT_EDGE=1600,SHOT_QUALITY=.82;
 function post(p){try{p.type=TYPE;window["parent"].postMessage(p,"*");}catch(e){}}
 function clamp(s,n){s=String(s==null?"":s);return s.length>n?s.slice(0,n)+"…":s;}
 function cssEscape(v){
@@ -607,6 +608,49 @@ if(typeof origConsoleError==="function"){
     return origConsoleError.apply(console,arguments);
   };
 }
+// ===== 截图（第 4 期）：沙箱内动态加载 SnapDOM classic，栅格化后压到 ≤1600px JPEG q0.82 =====
+// 桥本身在 iframe 里跑，读自己的 DOM 不受 opaque origin 限制；截图仍全部在 iframe 内完成，
+// 只把 dataURL 回传父页面。exclude 是硬闸：密码框与桥自己的高亮框永远不进图。
+function ensureSnapdom(ok,fail){
+  if(window.snapdom&&typeof window.snapdom==="function"){ok();return;}
+  if(!snapQueue){
+    snapQueue=[];
+    var s=document.createElement("script");
+    s.src=BASE+"/vendor/snapdom/snapdom.js";
+    s.onload=function(){var q=snapQueue;snapQueue=null;for(var i=0;i<q.length;i++){try{q[i]();}catch(e){}}};
+    s.onerror=function(){var q=snapQueue;snapQueue=null;for(var i=0;i<q.length;i++){try{q[i](new Error("截图组件加载失败"));}catch(e){}}};
+    (document.head||document.documentElement).appendChild(s);
+  }
+  snapQueue.push(function(err){if(err)fail(err);else ok();});
+}
+function fitShot(w,h){
+  var s=Math.min(1,MAX_SHOT_EDGE/Math.max(Number(w)||1,Number(h)||1));
+  return {w:Math.max(1,Math.round((Number(w)||1)*s)),h:Math.max(1,Math.round((Number(h)||1)*s))};
+}
+function captureShot(){
+  if(shotBusy)return Promise.reject(new Error("正在截图，请稍候"));
+  shotBusy=true;
+  return new Promise(function(resolve,reject){
+    ensureSnapdom(function(){
+      (async function(){
+        try{
+          var cap=await window.snapdom(document.body,{scale:1,dpr:1,exclude:['input[type="password"]','[data-pm-phi-ignore]']});
+          var src=await cap.toCanvas();
+          var box=fitShot(src.width,src.height);
+          var out=document.createElement("canvas");
+          out.width=box.w;out.height=box.h;
+          var g=out.getContext("2d");
+          g.fillStyle="#ffffff";g.fillRect(0,0,box.w,box.h);
+          g.drawImage(src,0,0,box.w,box.h);
+          var data=out.toDataURL("image/jpeg",SHOT_QUALITY);
+          if(!/^data:image\/jpeg;base64,/.test(data))throw new Error("截图编码失败");
+          resolve({dataUrl:data,width:box.w,height:box.h,source:"auto"});
+        }catch(e){reject(e);}
+        finally{shotBusy=false;}
+      })();
+    },function(err){shotBusy=false;reject(err);});
+  });
+}
 function ready(){
   post({op:"ready",title:String(document.title||""),url:(function(){try{return String(location.href||"");}catch(e){return"";}})()});
 }
@@ -633,6 +677,10 @@ window.addEventListener("message",function(ev){
     clearHighlights();
   }else if(op==="get-errors"){
     post({op:"errors",errors:errors.slice(-20)});
+  }else if(op==="shot"){
+    captureShot().then(function(shot){post({op:"shot",shot:shot});},function(err){
+      post({op:"shot-error",message:clamp((err&&(err.message||err))||"截图失败",300)});
+    });
   }else if(op==="ping"){
     ready();
   }

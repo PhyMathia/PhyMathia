@@ -412,6 +412,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   margin-top: 7px;
 }
 .viz-phi-pick,
+.viz-phi-shot,
 .viz-phi-undo,
 .viz-phi-stop,
 .viz-phi-send {
@@ -437,6 +438,16 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   border-color: var(--accent);
   color: var(--accent);
 }
+/* 截图（第 4 期）：与「选择元素」同为采集工具，样式同源；右侧是发送簇。 */
+.viz-phi-shot {
+  border: 1px solid var(--viz-btn-border);
+  background: transparent;
+  color: var(--text-secondary);
+}
+.viz-phi-shot svg { width: 13px; height: 13px; display: block; }
+.viz-phi-shot:hover { background: var(--viz-btn-bg); color: var(--text-primary); }
+.viz-phi-shot.busy { opacity: 0.6; }
+.viz-phi-shot:disabled { opacity: 0.5; cursor: default; }
 .viz-phi-undo {
   border: 1px solid var(--viz-btn-border);
   background: transparent;
@@ -458,6 +469,113 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 }
 .viz-phi-send:hover { filter: brightness(1.08); }
 .viz-phi-send:disabled { opacity: 0.55; cursor: default; }
+
+/* 截图附件缩略图条（第 4 期）：输入框上方，点击缩略图可重新标注。 */
+.viz-phi-shots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 10px 0;
+  flex: none;
+}
+.viz-phi-shots[hidden] { display: none; }
+.viz-phi-shot-item { position: relative; }
+.viz-phi-shot-thumb {
+  display: block;
+  width: 72px;
+  height: 48px;
+  padding: 0;
+  border: 1px solid var(--viz-btn-border);
+  border-radius: var(--r-sm);
+  overflow: hidden;
+  background: #0b1220;
+  cursor: pointer;
+}
+.viz-phi-shot-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.viz-phi-shot-thumb:hover { border-color: var(--accent); }
+.viz-phi-shot-x {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--viz-btn-border);
+  background: var(--surface-1);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.viz-phi-shot-x:hover { background: var(--danger-bg); color: var(--danger-fg); }
+
+/* 截图标注层（第 4 期）：Painterro 挂在 ".viz-phi-annot-host" 里，工具条只留
+   框/箭头/文字/画笔/撤销/保存（hiddenTools 在 viz-phi.js）；这里只负责窗口与
+   整站视觉收口，不改 Painterro 自己的工具栏结构。 */
+.viz-phi-annot-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 100050;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(2, 6, 23, 0.66);
+  backdrop-filter: blur(2px);
+}
+.viz-phi-annot-window {
+  display: flex;
+  flex-direction: column;
+  width: min(1180px, 96vw);
+  height: min(820px, 90vh);
+  border-radius: var(--r-xl);
+  border: 1px solid var(--viz-btn-border);
+  background: var(--surface-1);
+  overflow: hidden;
+  box-shadow: 0 24px 64px rgba(2, 6, 23, 0.5);
+}
+.viz-phi-annot-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--viz-toolbar-border);
+  flex: none;
+}
+.viz-phi-annot-title { color: var(--text-primary); font-size: var(--fs-md); font-weight: 600; }
+.viz-phi-annot-hint {
+  color: var(--text-secondary);
+  font-size: var(--fs-xs);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viz-phi-annot-cancel {
+  margin-left: auto;
+  border: 1px solid var(--viz-btn-border);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  padding: 4px 12px;
+  cursor: pointer;
+  flex: none;
+}
+.viz-phi-annot-cancel:hover { background: var(--viz-btn-bg); color: var(--text-primary); }
+.viz-phi-annot-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: #ffffff;
+}
+/* 只收口字族，不覆盖 Painterro 自己的 wrapper 定位/尺寸：它把画布区与底部
+   工具条做成同一容器里的两块，强制 inset:0 会让画布盖住工具条、保存按钮点不到
+   （第 4 期真机踩到）。 */
+.viz-phi-annot-host .ptro-wrapper {
+  font-family: var(--font-ui, system-ui, sans-serif);
+}
 
 /* 窄屏：对话窗吸到底部；Φ 在展开时浮在窗口上方、折叠时回右下角。
    viz-phi.js 在窄屏清掉窗口内联坐标，只保留拖动过的 Φ 位置。 */

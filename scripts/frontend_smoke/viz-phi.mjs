@@ -237,6 +237,58 @@ export function run() {
       return true;
     });
 
+    check('viz-phi：截图标注（1600 压图/附图白名单/上下文说明/桥与 Painterro 契约）', () => {
+      const a = sandbox.vizPhiFitShot(3200, 1600);
+      if (a.w !== 1600 || a.h !== 800) throw new Error('长边 1600 压图不符：' + JSON.stringify(a));
+      const b = sandbox.vizPhiFitShot(800, 600);
+      if (b.w !== 800 || b.h !== 600) throw new Error('小图不该放大：' + JSON.stringify(b));
+      const c = sandbox.vizPhiFitShot(0, 0);
+      if (c.w < 1 || c.h < 1) throw new Error('空尺寸应兜底为 1px：' + JSON.stringify(c));
+
+      const shot = { dataUrl: 'data:image/jpeg;base64,AAAA', width: 1280, height: 720, source: 'auto' };
+      const urls = sandbox.vizPhiShotDataUrls([
+        shot,
+        { dataUrl: 'data:text/html;base64,AAAA' },
+        { dataUrl: 'javascript:alert(1)' },
+        { dataUrl: 'data:image/png;base64,BBBB', width: 1, height: 1 },
+      ]);
+      if (urls.length !== 2) throw new Error('附图白名单未过滤非法 data URL：' + urls.length);
+      if (urls[0] !== shot.dataUrl) throw new Error('附图顺序不符');
+
+      const ctx = sandbox.vizPhiBuildContext('<html></html>', [], '这个按钮不对', [shot]);
+      if (!ctx.includes('【用户附上的截图】')) throw new Error('答疑上下文缺截图节');
+      if (!ctx.includes('自动截图 1280×720')) throw new Error('截图尺寸/来源未写进上下文');
+      if (!ctx.includes('请结合图片判断')) throw new Error('缺“看标注”约束');
+      const fixCtx = sandbox.vizPhiBuildFixContext('<html></html>', [], '把这里改成橙色', [],
+        [{ width: 800, height: 600, source: 'paste' }]);
+      if (!fixCtx.includes('粘贴的截图 800×600')) throw new Error('改图上下文缺粘贴截图说明');
+      if (sandbox.vizPhiBuildContext('<html></html>', [], '问', []).includes('【用户附上的截图】')) {
+        throw new Error('无截图时不该出现截图节');
+      }
+
+      const render = read('render.js');
+      const start = render.indexOf('const _VIZ_PHI_BRIDGE');
+      const end = render.indexOf('// 父页面主题切换时', start);
+      const bridge = render.slice(start, end);
+      for (const needle of [
+        'op:"shot"', 'op:"shot-error"', '/vendor/snapdom/snapdom.js', 'window.snapdom',
+        'exclude', 'input[type="password"]', '[data-pm-phi-ignore]', 'toCanvas',
+        'image/jpeg', 'MAX_SHOT_EDGE=1600', 'SHOT_QUALITY=.82', 'captureShot',
+      ]) {
+        if (!bridge.includes(needle)) throw new Error('桥缺截图契约：' + needle);
+      }
+      const viz = read('viz-phi.js');
+      for (const needle of [
+        'viz-phi-shot', 'viz-phi-shots', '_vizPhiRequestShot', '_vizPhiOpenEditor',
+        'src = \'/vendor/painterro/painterro.min.js\'', '/vendor/painterro/css/styles.css',
+        'hiddenTools', "defaultTool: 'rect'", 'asDataURL(\'image/jpeg\'',
+        'payload.images = images', 'st.attachments = []', 'vizPhiShotsSection',
+      ]) {
+        if (!viz.includes(needle)) throw new Error('截图标注缺契约片段：' + needle);
+      }
+      return true;
+    });
+
     check('viz-phi：常驻位置夹紧（视口内、最小边距、窄视口不丢）', () => {
       const a = sandbox.vizPhiClampPlacement(-100, -50, 340, 420, 1280, 800, 8);
       if (a.x !== 8 || a.y !== 8) throw new Error('左上越界未夹紧：' + JSON.stringify(a));

@@ -504,6 +504,8 @@ const UI_ICON_SVG = {
   external: makeLineIcon('<path d="M14 3h7v7M21 3l-9 9"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>'),
   arrowRight: makeLineIcon('<path d="M5 12h14M13 5l7 7-7 7"></path>'),
   pointer: makeLineIcon('<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>'),
+  // 可视化助手「截图」按钮（第 4 期）：镜头+取景框，与 pick 的箭头区分
+  camera: makeLineIcon('<path d="M4 8h3l1.6-2.2h6.8L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"></path><circle cx="12" cy="13" r="3.2"></circle>'),
   sparkles: makeLineIcon('<path d="M12 3l1.9 4.6 4.6 1.9-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9z"></path><path d="M19 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"></path>'),
   // 探索网右键菜单一族（M2 视觉细化）：菜单项按键名取图标，纯线性风格与上面一致
   target: makeLineIcon('<circle cx="12" cy="12" r="7.5"></circle><circle cx="12" cy="12" r="2.2"></circle><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"></path>'),

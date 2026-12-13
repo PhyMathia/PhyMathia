@@ -13,7 +13,10 @@
 //
 // 第 3 期（2026-12-13）：改图写回已接——严格只走 html 槽（未配置直接提示、不回落），
 // 改完写回归属消息的 ```html 块 + saveCurrentSession + 重渲染；撤销栈只存在内存
-// （整页 HTML 太大，不落 localStorage）。第 4 期（截图标注）尚未接。
+// （整页 HTML 太大，不落 localStorage）。
+// 第 4 期（2026-12-13）：截图标注已接——桥内按需加载 SnapDOM 栅格化（沙箱内完成，
+// 密码框/高亮框排除），父页面按需加载 Painterro 画框/箭头/文字，保存后变成附图
+// 缩略图随消息走现有 images 通道。截图数据只存内存，不落 localStorage。
 // 新标签页：写回经 window.vizPhiWriteBack（预览入口实现）→ postMessage 交回主页面。
 
 const VIZ_PHI_MSG_TYPE = 'phymathia-viz-phi';
@@ -29,6 +32,13 @@ const VIZ_PHI_WIN_H = 420;          // 对话窗默认高（未测量时的兜�
 const VIZ_PHI_SCOPES = ['card', 'nodefs', 'fullscreen'];
 const VIZ_PHI_MAX_FIX_HTML = 120000; // 改图必须拿完整源码（截断就没法整体返回），超了明说
 const VIZ_PHI_MAX_UNDO = 8;         // 撤销栈上限（内存态；每项是一整页 HTML）
+const VIZ_PHI_MAX_SHOTS = 3;        // 一张卡同时挂的截图附件上限（缩略图条）
+const VIZ_PHI_SHOT_MAX_EDGE = 1600; // 截图长边上限（与服务端附图口径一致）
+const VIZ_PHI_SHOT_QUALITY = 0.82;  // JPEG 质量（同 _sourceBlobDataUrl）
+const VIZ_PHI_SHOT_DATAURL_MAX = 8000000; // 服务端单图 b64 上限 8M，超了不塞进请求
+// Painterro 只留框/箭头/文字/画笔/撤销/保存；默认工具不参与 hiddenTools，显式给 rect。
+const VIZ_PHI_PAINTERRO_HIDDEN = ['select', 'crop', 'line', 'ellipse', 'rotate', 'resize',
+  'open', 'close', 'zoomin', 'zoomout', 'bucket', 'pixelize', 'eraser', 'clear', 'settings', 'redo'];
 
 const _vizPhiStates = new Map();    // vizId -> state
 const _vizPhiMounts = new Map();    // `${scope}:${vizId}` -> mount
@@ -50,6 +60,56 @@ function vizPhiClamp(s, n) {
 
 function _vizPhiScopeKey(vizId, scope) {
   return String(scope || 'card') + ':' + String(vizId || '');
+}
+
+// ===== 截图（纯函数，冒烟直测） =====
+// 长边压到上限内（只缩不放）；父侧粘贴图与桥内自动截图用同一口径。
+function vizPhiFitShot(w, h, maxEdge) {
+  const width = Math.max(1, Number(w) || 1);
+  const height = Math.max(1, Number(h) || 1);
+  const cap = Number(maxEdge) || VIZ_PHI_SHOT_MAX_EDGE;
+  const scale = Math.min(1, cap / Math.max(width, height));
+  return {
+    w: Math.max(1, Math.round(width * scale)),
+    h: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+// 附图只挑合法 data URL（服务端 whitelist 同款正则），最多 6 张（服务端上限）。
+function vizPhiShotDataUrls(shots) {
+  const out = [];
+  (Array.isArray(shots) ? shots : []).forEach((shot) => {
+    const url = String((shot && shot.dataUrl) || '');
+    if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(url)) return;
+    if (url.length > VIZ_PHI_SHOT_DATAURL_MAX) return;
+    if (out.length >= 6) return;
+    out.push(url);
+  });
+  return out;
+}
+
+// 送进对话的截图节（图片本身走 images 通道，文字只描述来源与“看标注”）。
+function vizPhiShotsSection(shots) {
+  const list = (Array.isArray(shots) ? shots : []).filter(Boolean);
+  if (!list.length) return '';
+  const lines = ['【用户附上的截图】'];
+  list.forEach((shot, i) => {
+    const w = Math.max(0, Math.round(Number(shot.width) || 0));
+    const h = Math.max(0, Math.round(Number(shot.height) || 0));
+    const src = shot.source === 'paste' ? '粘贴的截图' : '自动截图';
+    lines.push((i + 1) + '. ' + src + (w && h ? (' ' + w + '×' + h) : '') + '（图片已随本条消息发送）');
+  });
+  lines.push('截图上可能画了框/箭头/文字标注，用来指出问题位置；请结合图片判断，不要只凭文字猜。');
+  return lines.join('\n');
+}
+
+// 消息里只留截图元信息（dataURL 太大，不落 localStorage）。
+function vizPhiShotMeta(shots) {
+  return (Array.isArray(shots) ? shots : []).slice(0, VIZ_PHI_MAX_SHOTS).map((shot) => ({
+    width: Math.max(0, Math.round(Number(shot && shot.width) || 0)),
+    height: Math.max(0, Math.round(Number(shot && shot.height) || 0)),
+    source: (shot && shot.source === 'paste') ? 'paste' : 'auto',
+  }));
 }
 
 // 剥掉四座桥：_vizStore 存的是注入桥之后的成品 iframe 源，送给模型的必须是原文。
@@ -165,8 +225,8 @@ function vizPhiHtmlForViz(vizId) {
   return vizPhiStripBridges(stored);
 }
 
-// 拼给模型的上下文（纯函数，冒烟直测）：源码 + 元素标签（选择器/摘要/文本/位置）+ 问题。
-function vizPhiBuildContext(html, chips, question) {
+// 拼给模型的上下文（纯函数，冒烟直测）：源码 + 元素标签（选择器/摘要/文本/位置）+ 截图 + 问题。
+function vizPhiBuildContext(html, chips, question, shots) {
   const parts = [];
   let source = vizPhiStripBridges(html);
   let truncated = false;
@@ -195,13 +255,15 @@ function vizPhiBuildContext(html, chips, question) {
     lines.push('定位以选择器与 HTML 摘要为准；位置只作参考，不要猜位置。');
     parts.push(lines.join('\n'));
   }
+  const shotsSection = vizPhiShotsSection(shots);
+  if (shotsSection) parts.push(shotsSection);
   parts.push('【用户问题】\n' + String(question || '').trim());
   return parts.join('\n\n');
 }
 
-// 改图上下文（纯函数，冒烟直测）：完整源码 + 元素标签 + 运行错误 + 修改要求。
+// 改图上下文（纯函数，冒烟直测）：完整源码 + 元素标签 + 运行错误 + 截图 + 修改要求。
 // 与答疑上下文分开：改图要求模型整体返回页面，所以源码不截断（超限在调用前就拒）。
-function vizPhiBuildFixContext(html, chips, instruction, errors) {
+function vizPhiBuildFixContext(html, chips, instruction, errors, shots) {
   const parts = [];
   let source = vizPhiStripBridges(html);
   let truncated = false;
@@ -242,6 +304,8 @@ function vizPhiBuildFixContext(html, chips, instruction, errors) {
     lines.push('先修掉这些错误，再落实下面的修改要求；不要只把报错吞掉。');
     parts.push(lines.join('\n'));
   }
+  const shotsSection = vizPhiShotsSection(shots);
+  if (shotsSection) parts.push(shotsSection);
   parts.push('【修改要求】\n' + String(instruction || '').trim());
   parts.push('返回要求：只输出一个 ```html 代码块，内含从 <!DOCTYPE html> 到 </html> 的完整页面；'
     + '只改与要求相关的部分，其余结构与脚本原样保留；不要输出解释、diff 或省略号。');
@@ -452,6 +516,11 @@ function _vizPhiState(vizId) {
     undoStack: [],
     errors: [],
     errorKeys: new Set(),
+    // 截图附件（第 4 期）：只存内存，不落盘——一张 1600px JPEG 的 dataURL 就有几百 KB，
+    // 写 localStorage 会撞配额（与 undoStack 同一口径）。
+    attachments: [],
+    shotPending: false,
+    shotTimer: 0,
     ui: _vizPhiDefaultUi(),
     ready: false,
     selectOn: false,
@@ -665,10 +734,12 @@ function _vizPhiCreateMount(st, anchor) {
     + '<div class="viz-phi-error-list" hidden></div>'
     + '<div class="viz-phi-msgs" aria-live="polite"></div>'
     + '<div class="viz-phi-chips" hidden></div>'
+    + '<div class="viz-phi-shots" hidden></div>'
     + '<div class="viz-phi-compose">'
     + '<textarea class="viz-phi-input" rows="2" placeholder="问这张图，或让它改点什么…"></textarea>'
     + '<div class="viz-phi-actions">'
     + '<button type="button" class="viz-phi-pick" title="选择元素">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.pointer) || '◎') + '<span>选择元素</span></button>'
+    + '<button type="button" class="viz-phi-shot" title="截图并标注">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.camera) || '▣') + '<span>截图</span></button>'
     + '<button type="button" class="viz-phi-undo" hidden title="撤销上一次修改">撤销</button>'
     + '<button type="button" class="viz-phi-stop" hidden>停止</button>'
     + '<button type="button" class="viz-phi-send">发送</button>'
@@ -690,6 +761,7 @@ function _vizPhiCreateMount(st, anchor) {
     window: root.querySelector('.viz-phi-panel'),
     msgs: root.querySelector('.viz-phi-msgs'),
     chips: root.querySelector('.viz-phi-chips'),
+    shots: root.querySelector('.viz-phi-shots'),
     errorBanner: root.querySelector('.viz-phi-error'),
     errorText: root.querySelector('.viz-phi-error-text'),
     errorList: root.querySelector('.viz-phi-error-list'),
@@ -698,6 +770,7 @@ function _vizPhiCreateMount(st, anchor) {
     stop: root.querySelector('.viz-phi-stop'),
     undo: root.querySelector('.viz-phi-undo'),
     pick: root.querySelector('.viz-phi-pick'),
+    shotBtn: root.querySelector('.viz-phi-shot'),
     errorFix: root.querySelector('.viz-phi-error-fix'),
     fold: root.querySelector('.viz-phi-fold'),
     petDestroy: null,
@@ -760,6 +833,7 @@ function _vizPhiBindMount(mount) {
     if (target.closest('.viz-phi-send')) { _vizPhiSubmit(mount); return; }
     if (target.closest('.viz-phi-stop')) { _vizPhiStop(); return; }
     if (target.closest('.viz-phi-pick')) { _vizPhiTogglePick(mount); return; }
+    if (target.closest('.viz-phi-shot')) { _vizPhiRequestShot(mount); return; }
     if (target.closest('.viz-phi-undo')) { _vizPhiUndo(mount); return; }
     if (target.closest('.viz-phi-error-fix')) { _vizPhiAskFix(mount); return; }
     if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(mount); return; }
@@ -767,6 +841,10 @@ function _vizPhiBindMount(mount) {
     if (chipMain) { _vizPhiHighlightChip(mount, Number(chipMain.dataset.idx)); return; }
     const chipX = target.closest('.viz-phi-chip-x');
     if (chipX) { _vizPhiRemoveChip(mount, Number(chipX.dataset.idx)); return; }
+    const thumb = target.closest('.viz-phi-shot-thumb');
+    if (thumb) { _vizPhiEditShot(mount, Number(thumb.dataset.idx)); return; }
+    const shotX = target.closest('.viz-phi-shot-x');
+    if (shotX) { _vizPhiRemoveShot(mount, Number(shotX.dataset.idx)); return; }
   });
   if (mount.input) {
     mount.input.addEventListener('keydown', (ev) => {
@@ -778,6 +856,9 @@ function _vizPhiBindMount(mount) {
   }
   _vizPhiBindPetDrag(mount);
   _vizPhiBindHeadDrag(mount);
+  // 自动截图失败/被 CSP 挡时的保底路线：直接把截图 Ctrl+V 贴进对话窗（任意位置
+  // 都收，粘贴文字不受影响——只认剪贴板里的 image/*）。
+  root.addEventListener('paste', (ev) => { _vizPhiPasteShot(mount, ev); });
 }
 
 function _vizPhiBindPetDrag(mount) {
@@ -1136,6 +1217,7 @@ function _vizPhiRenderMount(mount, st) {
   if (!mount || !st) return;
   _vizPhiRenderMessages(mount, st);
   _vizPhiRenderChips(mount, st);
+  _vizPhiRenderShots(mount, st);
   _vizPhiRenderErrors(mount, st);
   _vizPhiRenderComposer(mount, st);
   _vizPhiSetPetMode(st, st.petMode || 'idle');
@@ -1177,6 +1259,15 @@ function _vizPhiRenderMessages(mount, st) {
         tag.textContent = (c.tagName || 'ELEMENT') + (c.text ? ' · ' + c.text : '');
         tags.appendChild(tag);
       });
+      row.appendChild(tags);
+    }
+    if (msg.role === 'user' && Array.isArray(msg.shots) && msg.shots.length) {
+      const tags = document.createElement('div');
+      tags.className = 'viz-phi-msg-chips';
+      const tag = document.createElement('span');
+      tag.className = 'viz-phi-msg-chip viz-phi-msg-shot';
+      tag.textContent = '截图 ×' + msg.shots.length;
+      tags.appendChild(tag);
       row.appendChild(tags);
     }
     list.appendChild(row);
@@ -1230,6 +1321,38 @@ function _vizPhiRenderChips(mount, st) {
   });
 }
 
+function _vizPhiRenderShots(mount, st) {
+  const wrap = mount && mount.shots;
+  if (!wrap) return;
+  const list = Array.isArray(st.attachments) ? st.attachments : [];
+  wrap.innerHTML = '';
+  wrap.hidden = !list.length;
+  list.forEach((shot, idx) => {
+    const item = document.createElement('div');
+    item.className = 'viz-phi-shot-item';
+    const thumb = document.createElement('button');
+    thumb.type = 'button';
+    thumb.className = 'viz-phi-shot-thumb';
+    thumb.dataset.idx = String(idx);
+    thumb.title = '点击重新标注这张截图';
+    const img = document.createElement('img');
+    img.src = shot.dataUrl;
+    img.alt = '截图附件';
+    img.loading = 'lazy';
+    thumb.appendChild(img);
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'viz-phi-shot-x';
+    x.dataset.idx = String(idx);
+    x.title = '移除截图';
+    x.setAttribute('aria-label', '移除截图');
+    x.textContent = '×';
+    item.appendChild(thumb);
+    item.appendChild(x);
+    wrap.appendChild(item);
+  });
+}
+
 function _vizPhiRenderErrors(mount, st) {
   const banner = mount.errorBanner;
   const bannerText = mount.errorText;
@@ -1268,6 +1391,11 @@ function _vizPhiRenderComposer(mount, st) {
   if (mount.undo) mount.undo.hidden = st.pending || !st.undoStack.length;
   if (mount.input) mount.input.disabled = st.pending;
   if (mount.pick) mount.pick.classList.toggle('active', !!st.selectOn);
+  if (mount.shotBtn) {
+    mount.shotBtn.disabled = st.pending || st.shotPending;
+    mount.shotBtn.classList.toggle('busy', !!st.shotPending);
+    mount.shotBtn.title = st.shotPending ? '正在截图…' : '截图并标注';
+  }
 }
 
 function _vizPhiToggleErrorList(mount) {
@@ -1341,6 +1469,262 @@ function _vizPhiAddChip(st, raw) {
   return chip;
 }
 
+// ===== 截图 + 标注（第 4 期）=====
+// 自动截图：父侧发 `{op:'shot'}`，桥内 SnapDOM 栅格化后回传 dataURL；
+// 编辑用 Painterro（父页面按需注入 classic 脚本 + CSS），保存后变成附图缩略图。
+// 自动截图不可用时（CSP/组件加载失败）仍可直接 Ctrl+V 粘贴截图，走同一个编辑器。
+let _vizPhiPtroState = 'idle';      // idle | loading | ready
+let _vizPhiPtroWaiters = [];
+let _vizPhiEditor = null;            // 同一时刻只开一个标注窗
+
+function _vizPhiShotFromRaw(raw) {
+  if (!raw) return null;
+  const dataUrl = String(raw.dataUrl || '');
+  if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(dataUrl)) return null;
+  if (dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) return null;
+  return {
+    id: 'shot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
+    dataUrl,
+    width: Math.max(0, Math.round(Number(raw.width) || 0)),
+    height: Math.max(0, Math.round(Number(raw.height) || 0)),
+    source: raw.source === 'paste' ? 'paste' : 'auto',
+    at: Number(raw.at) || Date.now(),
+  };
+}
+
+function _vizPhiAddShot(st, raw, replaceIdx) {
+  const shot = _vizPhiShotFromRaw(raw);
+  if (!shot || !st) return null;
+  const idx = Number(replaceIdx);
+  if (Number.isInteger(idx) && idx >= 0 && st.attachments[idx]) {
+    st.attachments[idx] = shot;
+  } else {
+    st.attachments.push(shot);
+    while (st.attachments.length > VIZ_PHI_MAX_SHOTS) st.attachments.shift();
+  }
+  _vizPhiRenderAll(st);
+  return shot;
+}
+
+function _vizPhiRemoveShot(mount, idx) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  if (!Number.isFinite(idx)) return;
+  st.attachments.splice(idx, 1);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiRestoreShots(st, shots) {
+  if (!st || !Array.isArray(shots) || !shots.length) return;
+  if (st.attachments.length) return;
+  st.attachments = shots.slice(0, VIZ_PHI_MAX_SHOTS);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiRequestShot(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  if (st.pending) return;
+  const ctx = _vizPhiResolveMount(mount);
+  if (!ctx || !ctx.iframe) {
+    if (typeof showToast === 'function') showToast('可视化还没加载好，稍后再试');
+    return;
+  }
+  if (st.shotPending) {
+    if (typeof showToast === 'function') showToast('正在截图…');
+    return;
+  }
+  _vizPhiActiveMount = mount;
+  st.shotPending = true;
+  _vizPhiRenderAll(st);
+  const ok = _vizPhiPostMount(mount, { op: 'shot' });
+  if (!ok) {
+    st.shotPending = false;
+    _vizPhiRenderAll(st);
+    if (typeof showToast === 'function') showToast('可视化还没加载好，稍后再试');
+    return;
+  }
+  window.clearTimeout(st.shotTimer);
+  st.shotTimer = window.setTimeout(() => {
+    if (!st.shotPending) return;
+    st.shotPending = false;
+    _vizPhiRenderAll(st);
+    _vizPhiAssistantNotice(st, '截图超时。可以直接按 Ctrl+V 把截图粘贴到对话窗，再标注发送。', 'notice');
+  }, 20000);
+}
+
+function _vizPhiEditShot(mount, idx) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const shot = st.attachments[idx];
+  if (!shot) return;
+  _vizPhiOpenEditor(mount, shot, idx);
+}
+
+function _vizPhiPasteShot(mount, ev) {
+  const cd = ev && ev.clipboardData;
+  if (!cd) return;
+  let file = null;
+  const items = cd.items || [];
+  for (let i = 0; i < items.length; i++) {
+    if (items[i] && /^image\//i.test(String(items[i].type || ''))) {
+      try { file = items[i].getAsFile(); } catch (e) { file = null; }
+      if (file) break;
+    }
+  }
+  if (!file) return;
+  ev.preventDefault();
+  _vizPhiShotFromFile(file).then((raw) => {
+    if (!raw) {
+      if (typeof showToast === 'function') showToast('这张剪贴板图片读不出来，换一张试试');
+      return;
+    }
+    const shot = _vizPhiShotFromRaw(raw);
+    if (!shot) {
+      if (typeof showToast === 'function') showToast('这张图片太大，换一张小一点的');
+      return;
+    }
+    _vizPhiOpenEditor(mount, shot, -1);
+  });
+}
+
+async function _vizPhiShotFromFile(file) {
+  try {
+    const bitmap = await createImageBitmap(file);
+    const box = vizPhiFitShot(bitmap.width, bitmap.height, VIZ_PHI_SHOT_MAX_EDGE);
+    const canvas = document.createElement('canvas');
+    canvas.width = box.w;
+    canvas.height = box.h;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, box.w, box.h);
+    ctx.drawImage(bitmap, 0, 0, box.w, box.h);
+    bitmap.close();
+    return {
+      dataUrl: canvas.toDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY),
+      width: box.w,
+      height: box.h,
+      source: 'paste',
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+function _vizPhiEnsurePainterro(next, fail) {
+  if (typeof window !== 'undefined' && typeof window.Painterro === 'function') { next(); return; }
+  _vizPhiPtroWaiters.push({ next, fail });
+  if (_vizPhiPtroState !== 'idle') return;
+  _vizPhiPtroState = 'loading';
+  const addCss = (href) => {
+    if (document.querySelector('link[href="' + href + '"]')) return;
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.appendChild(link);
+  };
+  addCss('/vendor/painterro/css/styles.css');
+  addCss('/vendor/painterro/css/icons/ptroiconfont.css');
+  const script = document.createElement('script');
+  script.src = '/vendor/painterro/painterro.min.js';
+  const flush = (err) => {
+    const waiters = _vizPhiPtroWaiters.slice();
+    _vizPhiPtroWaiters = [];
+    _vizPhiPtroState = err ? 'idle' : 'ready';
+    waiters.forEach((item) => {
+      try { if (err) item.fail(err); else item.next(); } catch (e) { /* 单个回调失败不连带 */ }
+    });
+  };
+  script.onload = () => flush(null);
+  script.onerror = () => flush(new Error('标注组件加载失败'));
+  document.head.appendChild(script);
+}
+
+function _vizPhiCloseEditor() {
+  const ed = _vizPhiEditor;
+  if (!ed) return;
+  _vizPhiEditor = null;
+  try { if (ed.ptro && typeof ed.ptro.hide === 'function') ed.ptro.hide(); } catch (e) { /* 已收 */ }
+  try { if (ed.overlay && ed.overlay.parentNode) ed.overlay.parentNode.removeChild(ed.overlay); } catch (e) { /* 已移 */ }
+  if (ed.onKey) document.removeEventListener('keydown', ed.onKey, true);
+}
+
+function _vizPhiOpenEditor(mount, shot, replaceIdx) {
+  if (!mount || !shot) return;
+  const st = _vizPhiState(mount.vizId);
+  _vizPhiActiveMount = mount;
+  _vizPhiCloseEditor();
+  const overlay = document.createElement('div');
+  overlay.className = 'viz-phi-annot-overlay';
+  overlay.innerHTML = ''
+    + '<div class="viz-phi-annot-window" role="dialog" aria-label="截图标注">'
+    + '<div class="viz-phi-annot-head">'
+    + '<span class="viz-phi-annot-title">截图标注</span>'
+    + '<span class="viz-phi-annot-hint">画框 / 箭头 / 文字后点右上保存</span>'
+    + '<button type="button" class="viz-phi-annot-cancel">取消</button>'
+    + '</div>'
+    + '<div class="viz-phi-annot-host"></div>'
+    + '</div>';
+  document.body.appendChild(overlay);
+  const host = overlay.querySelector('.viz-phi-annot-host');
+  host.id = 'vizPhiAnnotHost_' + Date.now().toString(36);
+  const onKey = (ev) => {
+    if (ev.key !== 'Escape') return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    _vizPhiCloseEditor();
+  };
+  document.addEventListener('keydown', onKey, true);
+  overlay.querySelector('.viz-phi-annot-cancel').addEventListener('click', () => _vizPhiCloseEditor());
+  const ed = { overlay, host, ptro: null, onKey };
+  _vizPhiEditor = ed;
+  _vizPhiEnsurePainterro(() => {
+    if (_vizPhiEditor !== ed) return;
+    let ptro = null;
+    try {
+      ptro = window.Painterro({
+        id: host.id,
+        hiddenTools: VIZ_PHI_PAINTERRO_HIDDEN,
+        defaultTool: 'rect',
+        saveHandler: (image, done) => {
+          let dataUrl = '';
+          try { dataUrl = image.asDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY); } catch (e) { dataUrl = ''; }
+          try { done(true); } catch (e) { /* 关闭失败也要收尾 */ }
+          // 不能在这里同步移除标注窗：saveHandler 还在 Painterro 的 save 工具栈上，
+          // 它随后会 closeActiveTool + setActiveTool(defaultTool) 回切到 rect，并往
+          // 工具条里重新绑控件；DOM 先被删掉就会 getElementById 拿到 null
+          // （第 4 期真机踩到：TypeError: Cannot set properties of null (setting 'onclick')）。
+          // 延到下一轮事件循环再收，done(true) 已经把编辑器隐藏了。
+          window.setTimeout(() => { if (_vizPhiEditor === ed) _vizPhiCloseEditor(); }, 0);
+          if (!dataUrl) {
+            _vizPhiAssistantNotice(st, '标注图导出失败，请重试。', 'notice');
+            return;
+          }
+          _vizPhiAddShot(st, {
+            dataUrl,
+            width: shot.width,
+            height: shot.height,
+            source: shot.source,
+          }, replaceIdx);
+        },
+      });
+    } catch (e) {
+      ptro = null;
+    }
+    if (!ptro) {
+      if (_vizPhiEditor === ed) _vizPhiCloseEditor();
+      _vizPhiAssistantNotice(st, '标注组件启动失败，可以直接把截图粘贴到对话窗再试。', 'notice');
+      return;
+    }
+    ed.ptro = ptro;
+    try { ptro.show(String(shot.dataUrl)); } catch (e) { _vizPhiCloseEditor(); }
+  }, (err) => {
+    if (_vizPhiEditor === ed) _vizPhiCloseEditor();
+    _vizPhiAssistantNotice(st, '截图标注组件加载失败（' + vizPhiClamp((err && err.message) || err, 120)
+      + '），可以直接按 Ctrl+V 把截图粘贴到对话窗。', 'notice');
+  });
+}
+
 // ===== 运行错误 =====
 function _vizPhiAddError(st, raw) {
   if (!st || !raw || !raw.message) return;
@@ -1410,6 +1794,39 @@ function _vizPhiOnMessage(ev) {
     }
     return;
   }
+  if (d.op === 'shot') {
+    window.clearTimeout(st.shotTimer);
+    st.shotPending = false;
+    const shot = _vizPhiShotFromRaw(d.shot);
+    if (!shot) {
+      _vizPhiRenderAll(st);
+      _vizPhiAssistantNotice(st, '截图返回的数据无效。可以直接按 Ctrl+V 把截图粘贴到对话窗。', 'notice');
+      return;
+    }
+    _vizPhiRenderAll(st);
+    const target = mount || (_vizPhiActiveMount && _vizPhiActiveMount.vizId === st.vizId ? _vizPhiActiveMount : null)
+      || _vizPhiMountsOf(st.vizId)[0];
+    if (!target) {
+      _vizPhiAssistantNotice(st, '截图已生成，但对话窗已关闭；请重新打开这张卡再试。', 'notice');
+      return;
+    }
+    // 截图回来时正在答疑/改图：不再弹标注窗打断流式输出，先列为附件（点缩略图可再标注）。
+    if (st.pending) {
+      _vizPhiAddShot(st, shot, -1);
+      _vizPhiAssistantNotice(st, '截图已附加，可点缩略图再标注。', 'notice');
+      return;
+    }
+    _vizPhiOpenEditor(target, shot, -1);
+    return;
+  }
+  if (d.op === 'shot-error') {
+    window.clearTimeout(st.shotTimer);
+    st.shotPending = false;
+    _vizPhiRenderAll(st);
+    _vizPhiAssistantNotice(st, '自动截图失败（' + vizPhiClamp(d.message, 120)
+      + '）。可以直接按 Ctrl+V 把截图粘贴到对话窗，再标注发送。', 'notice');
+    return;
+  }
   if (d.op === 'highlight-result') {
     const sel = String(d.selector || '');
     const chip = st.chips.find((c) => c.selector === sel);
@@ -1427,9 +1844,16 @@ window.addEventListener('message', _vizPhiOnMessage);
 window.addEventListener('message', _vizPhiOnExternalWriteBack);
 
 // ===== 答疑 / 意图 =====
-function _vizPhiUserMessage(st, text, kind) {
+function _vizPhiUserMessage(st, text, kind, shots) {
   const chips = st.chips.map((c) => ({ tagName: c.tagName, text: c.text, selector: c.selector, alive: c.alive }));
-  return { role: 'user', text: String(text || ''), chips, kind: kind || 'qa', at: Date.now() };
+  return {
+    role: 'user',
+    text: String(text || ''),
+    chips,
+    shots: vizPhiShotMeta(shots),
+    kind: kind || 'qa',
+    at: Date.now(),
+  };
 }
 
 function _vizPhiAssistantNotice(st, text, kind) {
@@ -1543,15 +1967,17 @@ async function _vizPhiSubmit(mount) {
   const text = mount.input ? String(mount.input.value || '').trim() : '';
   if (!text) return;
   if (mount.input) mount.input.value = '';
-  st.messages.push(_vizPhiUserMessage(st, text));
+  const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
+  st.attachments = [];
+  st.messages.push(_vizPhiUserMessage(st, text, 'qa', shots));
   while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  await _vizPhiRun(st, text);
+  await _vizPhiRun(st, text, shots);
 }
 
-// 意图分发：fix → 严格 html 槽改图；qa → agent 槽答疑。
-async function _vizPhiRun(st, text) {
+// 意图分发：fix → 严格 html 槽改图；qa → agent 槽答疑。截图附件由 run 下传给两条链。
+async function _vizPhiRun(st, text, shots) {
   if (!st || st.pending) return;
   st.pending = true;
   _vizPhiSetPetMode(st, 'working');
@@ -1560,16 +1986,17 @@ async function _vizPhiRun(st, text) {
     let intent = vizPhiIntent(text);
     if (!intent) intent = await _vizPhiClassifyIntent(text);
     if (intent === 'fix') {
-      await _vizPhiFix(st, text);
+      await _vizPhiFix(st, text, shots);
       return;
     }
     let model = null;
     try { model = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('agent') : null; } catch (e) { model = null; }
     if (!model) {
+      _vizPhiRestoreShots(st, shots);
       _vizPhiAssistantNotice(st, '未配置主模型，请先在模型设置中配置后再问。', 'notice');
       return;
     }
-    await _vizPhiAnswer(st, model, text);
+    await _vizPhiAnswer(st, model, text, shots);
   } finally {
     st.pending = false;
     st.abort = null;
@@ -1587,29 +2014,34 @@ async function _vizPhiAskFix(mount) {
     if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('让 Φ 修可视化报错');
     return;
   }
-  st.messages.push(_vizPhiUserMessage(st, '帮我修一下这些报错', 'fix'));
+  st.messages.push(_vizPhiUserMessage(st, '帮我修一下这些报错', 'fix', st.attachments));
   while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
+  st.attachments = [];
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。');
+  await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。', shots);
 }
 
 // 改图：严格只用 html 槽（用户 2026-12-12 拍板，不回落 agent/主模型）。
-async function _vizPhiFix(st, instruction) {
+async function _vizPhiFix(st, instruction, shots) {
   let htmlModel = null;
   try { htmlModel = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('html') : null; } catch (e) { htmlModel = null; }
   if (!htmlModel) {
+    _vizPhiRestoreShots(st, shots);
     _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice');
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   const html = vizPhiHtmlForViz(st.vizId);
   if (!html) {
+    _vizPhiRestoreShots(st, shots);
     _vizPhiAssistantNotice(st, '取不到这张可视化的源码（可能来自节点手动改动），这次没法改。', 'notice');
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   if (html.length > VIZ_PHI_MAX_FIX_HTML) {
+    _vizPhiRestoreShots(st, shots);
     _vizPhiAssistantNotice(st, '这张图源码太长（' + html.length + ' 字符，上限 ' + VIZ_PHI_MAX_FIX_HTML
       + '），模型无法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice');
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
@@ -1628,8 +2060,9 @@ async function _vizPhiFix(st, instruction) {
       const retryHint = attempt
         ? '\n\n上一次没有返回完整 HTML 页面。这次必须从 <!DOCTYPE html> 开始，到 </html> 结束，整页放在一个 ```html 代码块里。'
         : '';
-      const context = vizPhiBuildFixContext(html, st.chips, String(instruction || '') + retryHint, st.errors);
-      const resp = await proxyChatWithModel(htmlModel, {
+      const context = vizPhiBuildFixContext(html, st.chips, String(instruction || '') + retryHint, st.errors, shots);
+      const images = vizPhiShotDataUrls(shots);
+      const payload = {
         messages: [
           { role: 'system', content: _vizPhiFixSystem() },
           { role: 'user', content: context },
@@ -1637,7 +2070,9 @@ async function _vizPhiFix(st, instruction) {
         stream: true,
         session_bucket: 'phymathia-viz-phi',
         thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('html') : undefined,
-      }, signal);
+      };
+      if (images.length) payload.images = images;
+      const resp = await proxyChatWithModel(htmlModel, payload, signal);
       const reply = await _vizPhiCollectStream(resp, (partial) => {
         msg.text = '正在改图…（已接收 ' + String(partial || '').length + ' 字符）';
         const now = Date.now();
@@ -1671,6 +2106,7 @@ async function _vizPhiFix(st, instruction) {
       msg.kind = 'error';
       msg.text = '改图失败：' + vizPhiClamp((err && (err.message || err)) || '未知错误', 300);
       _vizPhiSetPetMode(st, 'error');
+      _vizPhiRestoreShots(st, shots);
     }
   }
   _vizPhiSaveState(st);
@@ -1704,9 +2140,9 @@ async function _vizPhiUndo(mount) {
   }
 }
 
-async function _vizPhiAnswer(st, model, question) {
+async function _vizPhiAnswer(st, model, question, shots) {
   const html = vizPhiHtmlForViz(st.vizId);
-  const context = vizPhiBuildContext(html, st.chips, question);
+  const context = vizPhiBuildContext(html, st.chips, question, shots);
   st.abort = (typeof AbortController === 'function') ? new AbortController() : null;
   const signal = st.abort ? st.abort.signal : undefined;
   const msg = { role: 'assistant', text: '', kind: 'qa', at: Date.now(), streaming: true };
@@ -1715,15 +2151,20 @@ async function _vizPhiAnswer(st, model, question) {
   _vizPhiRenderAll(st);
   let lastPaint = 0;
   try {
-    const resp = await proxyChatWithModel(model, {
-      messages: [
-        { role: 'system', content: _vizPhiQaSystem() },
-        { role: 'user', content: context },
-      ],
-      stream: true,
-      session_bucket: 'phymathia-viz-phi',
-      thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('agent') : undefined,
-    }, signal);
+    const resp = await proxyChatWithModel(model, (() => {
+      const payload = {
+        messages: [
+          { role: 'system', content: _vizPhiQaSystem() },
+          { role: 'user', content: context },
+        ],
+        stream: true,
+        session_bucket: 'phymathia-viz-phi',
+        thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('agent') : undefined,
+      };
+      const images = vizPhiShotDataUrls(shots);
+      if (images.length) payload.images = images;
+      return payload;
+    })(), signal);
     const reply = await _vizPhiCollectStream(resp, (partial) => {
       msg.text = partial;
       const now = Date.now();
@@ -1742,8 +2183,9 @@ async function _vizPhiAnswer(st, model, question) {
     } else {
       msg.kind = 'error';
       msg.text = '回答失败：' + vizPhiClamp((err && (err.message || err)) || '未知错误', 300);
+      _vizPhiSetPetMode(st, 'error');
+      _vizPhiRestoreShots(st, shots);
     }
-    _vizPhiSetPetMode(st, 'error');
   }
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
