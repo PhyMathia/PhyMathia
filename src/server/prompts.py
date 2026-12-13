@@ -183,7 +183,7 @@ VIZ_SPEC_SYSTEM_ADDENDUM = """# 本次请求的可视化格式（覆盖上文 <v
 - "vector"（几何与矢量）：力/速度/位移的分解与合成、几何关系、轨迹、网格矢量场。必须给 data.vectors。
 layout 可省，只能取 "focus"（一张大图）/ "split"（左图右读数）/ "stack"（上下堆叠）；图大且只有一组读数用 split，想看细节用 focus，图多或手机阅读用 stack。
 各模板的硬规则：
-1. line：x 是横轴自变量。每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。
+1. line：x 是横轴自变量。每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。x 要写在每条 series 里，几条曲线共用同一横轴也要各自写一份，不要只放在 data.x：{"series":[{"label":"x(t)","x":{"label":"t","unit":"s","min":0,"max":8,"samples":240},"expr":"A*cos(omega*x)"}]}。
 2. oscillator：model.kind 只能是 "spring" 或 "pendulum"；duration 可省（2~60 秒）。参数 id 只能用：spring 的 m/k/x0/v0/zeta，pendulum 的 m/L/g/theta0/omega0/zeta；可省略任意几条，模板有默认值。周期、频率、阻尼状态、初始机械能、当前动能/势能/机械能由模板算，不要重复填 readouts；readouts 只放模板算不出的量。
 3. vector：data.vectors 1~24 条，每条给 label 与 to（[x,y]，数字或表达式），from 可省（默认 [0,0]）；可选 data.paths（≤8 条，points 2~500 点）、data.annotations（≤16 条，x/y + text）、data.guides（"x"/"y"/"grid" 子集）、data.field（网格矢量场：x/y 的 min/max/step，expr 为 [Fx,Fy]，箭头总数 ≤400）。矢量分量是数字或表达式，可引用参数、derived 与场坐标 x/y。
 4. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。

@@ -356,6 +356,41 @@ export function run() {
     return true;
   });
 
+  check('viz-spec：共享横轴 x 提到 data.x / 只写首条时自动补齐（真机回归 2026-12-13）', () => {
+    const makeTwoSeries = () => {
+      const s = clone(VALID_SPEC);
+      const second = clone(s.data.series[0]);
+      second.label = 'v(t)';
+      second.expr = '-A*exp(-gamma*x)*sin(omega*x)';
+      s.data.series.push(second);
+      return s;
+    };
+    // 真机现场：模型把横轴提到 data.x，两条 series 都没写 x
+    const hoisted = makeTwoSeries();
+    const shared = hoisted.data.series[0].x;
+    delete hoisted.data.series[0].x;
+    delete hoisted.data.series[1].x;
+    hoisted.data.x = clone(shared);
+    const v = sandbox.vizSpecCheck(hoisted);
+    if (!v.ok) throw new Error('data.x 共享横轴未补齐：' + v.errors.join('；'));
+    if (!v.spec.data.series.every((s) => s.x && s.x.min === shared.min && s.x.max === shared.max)) {
+      throw new Error('补出来的 x 与原共享横轴不一致');
+    }
+    if (!v.changes.some((c) => c.includes('已补共享横轴'))) throw new Error('修复记录缺共享横轴说明');
+    if (!sandbox.vizSpecRenderHtml(hoisted).includes('vz-chartbox')) throw new Error('补齐后未渲染成线图');
+    // 只写在第一条 series 上时，也应向后补齐
+    const sibling = makeTwoSeries();
+    delete sibling.data.series[1].x;
+    if (!sandbox.vizSpecCheck(sibling).ok) throw new Error('首条曲线 x 未向后补齐');
+    // 来源 x 本身无效时不乱补（仍交给严格校验报错）
+    const bad = makeTwoSeries();
+    bad.data.x = { min: 5, max: 5 };
+    delete bad.data.series[0].x;
+    delete bad.data.series[1].x;
+    if (sandbox.vizSpecCheck(bad).ok) throw new Error('越界共享横轴不应被补成合法单');
+    return true;
+  });
+
   check('viz-spec：第 3 步一致性——单位与物理量不匹配会被拦住', () => {
     const s = clone(VALID_SPEC);
     s.parameters.push({ id: 'len', label: '长度', unit: 'kg', min: 1, max: 2, step: 0.1, value: 1 });

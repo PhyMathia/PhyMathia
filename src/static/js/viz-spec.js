@@ -447,9 +447,27 @@ function vizSpecRepair(spec) {
   const data = out.data;
   if (_vizSpecIsObj(data)) {
     if (out.template === 'line' && Array.isArray(data.series)) {
+      // 横轴是各条曲线共享的同一个自变量（契约 3.5）：模型常把 x 提到 data.x
+      // 顶层、或只写在第一条曲线上。来源 x 自身合法时确定性地补到缺 x 的曲线，
+      // 免得整张单因「series[0].x 缺失」被拒、再花一整页 HTML 的时间兜底。
+      const sharedXUsable = function (x) {
+        if (!_vizSpecIsObj(x)) return false;
+        const lo = _vizSpecNum(x.min), hi = _vizSpecNum(x.max);
+        return lo != null && hi != null && lo < hi;
+      };
+      let sharedX = null;
+      if (sharedXUsable(data.x)) sharedX = data.x;
+      else {
+        const donor = data.series.find(function (s) { return s && sharedXUsable(s.x); });
+        if (donor) sharedX = donor.x;
+      }
       data.series.forEach(function (s, i) {
         if (!_vizSpecIsObj(s)) return;
         if (typeof s.label === 'string') s.label = s.label.trim();
+        if (!_vizSpecIsObj(s.x) && sharedX) {
+          s.x = _vizSpecClone(sharedX);
+          changes.push('data.series[' + i + '].x 缺失，已补共享横轴');
+        }
         if (s.expr != null && s.points != null) {
           delete s.points;
           changes.push('data.series[' + i + '] 同时有 expr/points，已保留 expr');
