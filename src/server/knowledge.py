@@ -605,10 +605,11 @@ def _strip_formula_scan_noise(content: str) -> str:
     $${x}、shell $HOME），不是公式标注——实测曾把「${r.p}</b> 和$」当公式提走。
     标记优先哲学：<formula> 才是权威标注，回退只为没按约定标注的旧模型兜底，宁缺勿滥。
     与前端 chat-features.js _stripFormulaScanNoise 同口径。"""
-    s = re.sub(r"<viz>[\s\S]*?</viz>", " ", str(content or ""), flags=re.I)
+    s = re.sub(r"<viz-spec(?:\s[^>]*)?>[\s\S]*?</viz-spec>", " ", str(content or ""), flags=re.I)
+    s = re.sub(r"<viz>[\s\S]*?</viz>", " ", s)
     s = re.sub(r"```[\s\S]*?```", " ", s)
-    # 未闭合围栏/<viz>（流截断）：其后是代码尾，同样不参与扫描
-    m = re.search(r"```|<viz>", s, re.I)
+    # 未闭合围栏/<viz>/<viz-spec>（流截断）：其后是代码尾，同样不参与扫描
+    m = re.search(r"```|<viz[>\s]|<viz-spec", s, re.I)
     if m:
         s = s[:m.start()]
     return s

@@ -225,6 +225,17 @@ def test_history_text_normalization():
     assert "\\frac{a}{b}" not in out and out.endswith("结尾")
 
 
+def test_history_text_viz_spec_note():
+    """内容单（2026-12-13）：JSON 不进归档/导出，只留「交互可视化：标题」一句。"""
+    spec = '{"schema_version":1,"template":"line","title":"阻尼振动位移曲线"}'
+    out = storage._history_text(f"前文<viz-spec>{spec}</viz-spec>后文")
+    assert "前文" in out and "后文" in out
+    assert "schema_version" not in out
+    assert "（交互可视化：阻尼振动位移曲线，正文见画布）" in out
+    broken = storage._history_text("<viz-spec>{坏 JSON</viz-spec>")
+    assert "（交互可视化，正文见画布）" in broken
+
+
 def test_archive_truncates_long_entry():
     md = storage.message_archive_markdown("sess_y", [], "长文", [{"kind": "module", "content": "字" * 9000, "timestamp": 1}])
     body = md.split("\n\n…（已截断")[0]

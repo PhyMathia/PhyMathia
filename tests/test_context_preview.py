@@ -39,7 +39,7 @@ import main as main_mod  # noqa: E402
 from server import context_preview as cp  # noqa: E402
 from server import http_client as http_client_mod  # noqa: E402  出网口补丁单点（T163）
 from server.config import LEVEL_PROMPTS, STYLE_PROMPTS, build_pedagogy_suffix  # noqa: E402
-from server.prompts import BRANCH_SYSTEM_PROMPT, DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT  # noqa: E402
+from server.prompts import BRANCH_SYSTEM_PROMPT, DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT, VIZ_SPEC_SYSTEM_ADDENDUM  # noqa: E402
 
 PREVIEW = "/api/context/preview"
 
@@ -170,6 +170,15 @@ class AssemblyTest(unittest.TestCase):
     def test_non_workflow_uses_branch_system_prompt(self):
         out = _run(_call(prompt="讲讲梯度", branch_id="br_1"))
         self.assertEqual(out["messages"][0]["content"], BRANCH_SYSTEM_PROMPT)
+
+    def test_viz_spec_addendum_only_for_viz_target(self):
+        """模板开关（2026-12-13）：只有 viz 目标节点追加内容单口径，其它节点逐字不变。"""
+        viz_out = _run(_call(prompt="画个图", workflow=1, node_kind="module", source_module="viz", viz_spec=1))
+        self.assertEqual(viz_out["messages"][0]["content"], MODULE_SYSTEM_PROMPT + "\n\n" + VIZ_SPEC_SYSTEM_ADDENDUM)
+        plain_out = _run(_call(prompt="讲讲梯度", workflow=1, node_kind="module", source_module="physics", viz_spec=1))
+        self.assertEqual(plain_out["messages"][0]["content"], MODULE_SYSTEM_PROMPT)
+        off_out = _run(_call(prompt="画个图", workflow=1, node_kind="module", source_module="viz"))
+        self.assertEqual(off_out["messages"][0]["content"], MODULE_SYSTEM_PROMPT)
 
     def test_level_suffix_lands_on_last_user_message(self):
         """讲解方式块挂在末条 user 消息尾部——前缀缓存要求易变部分一律不进 system。"""

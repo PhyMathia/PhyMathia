@@ -190,6 +190,12 @@ function _slotCallForWorkflowNode(node) {
 }
 
 function _normalizeWorkflowVizContent(content) {
+  // 模板化第 1 步（2026-12-13）：先认内容单。合法就归一成唯一写法直接落盘；
+  // 不合法返回空串，交给下面的完整 HTML 通道重试/兜底——模板只是快车道。
+  if (typeof vizSpecNormalizeReply === 'function') {
+    const spec = vizSpecNormalizeReply(content);
+    if (spec) return spec;
+  }
   const html = typeof extractHtmlFromModelReply === 'function' ? extractHtmlFromModelReply(content) : '';
   if (html && (typeof _looksLikeCompleteHtml === 'function' ? _looksLikeCompleteHtml(html) : html)) {
     return '```html\n' + html + '\n```';
@@ -371,6 +377,9 @@ async function _generateCustomNode(node, nodeSignal, opts) {
         graph_path: branchMeta.graphPath,
         workflow_context: branchMeta.workflowContext,
         wfStats: branchMeta.wfStats,
+        // 模板开关（2026-12-13）：服务端只对 viz 目标节点追加内容单口径；
+        // 其它节点拿到这个字段也不会改任何行为。
+        viz_spec: typeof vizSpecEnabled === 'function' && vizSpecEnabled(),
       };
       // 苏格拉底闭环口径不动（不带图，闭环状态机不掺视觉素材）；其余首问/模块
       // 生成走附图发送——上游素材篮的图片原图随消息给多模态模型

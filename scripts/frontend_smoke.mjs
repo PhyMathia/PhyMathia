@@ -124,6 +124,7 @@ import { run as _generation_resume } from './frontend_smoke/generation-resume.mj
 import { run as _viz_background } from './frontend_smoke/viz-background.mjs';
 import { run as _viz_phi } from './frontend_smoke/viz-phi.mjs';
 import { run as _viz_preview_theme } from './frontend_smoke/viz-preview-theme.mjs';
+import { run as _viz_spec } from './frontend_smoke/viz-spec.mjs';
 import { run as _tasks_panel } from './frontend_smoke/tasks-panel.mjs';
 import { run as _harness_health } from './frontend_smoke/harness-health.mjs';
 import { run as _workshop } from './frontend_smoke/workshop.mjs';
@@ -196,6 +197,7 @@ _generation_resume(); // 484 生成断点续跑（2026-11-19）：续跑接线�
 _viz_background(); // viz 后台通道（2026-11-22）：静态接线＋节点判定/开关/取消行为，纯同步
 _viz_phi(); // Φ 可视化助手第 1–2 期（2026-12-12）：意图/上下文/元素标签＋桥与接线静态契约，纯同步
 _viz_preview_theme(); // 预览页外壳深浅跟随可视化（2026-12-13 追加）：纯静态，接在 viz-phi 之后
+_viz_spec(); // 交互可视化内容单（2026-12-13，模板化第 1 步）：纯同步解析/校验/渲染/开关
 _tasks_panel(); // 任务面板转圈连续性（491，2026-11-25）：纯同步，自带 Date.now/document.getElementById 收口
 // Φ 主动体检芯片（2026-10-26）：自带收口线（行为链用例换 fetch/getElementById 桩、
 // 用毕即还原），紧挨 workshop 之前——workshop 也换全局桩，两域整体 await 不交叠。

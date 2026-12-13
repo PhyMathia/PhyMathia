@@ -169,6 +169,29 @@ BRANCH_SYSTEM_PROMPT = """# 角色定义
 """
 
 
+# 交互可视化内容单（2026-12-13，模板化第 1 步）：开关打开时追加在系统底座末尾，
+# 覆盖上文的 <viz>```html 规则。只对可视化输出生效，其它模块一个字不动。
+# 契约与样例见 docs/交互可视化模板契约-2026-12-13.md。
+VIZ_SPEC_SYSTEM_ADDENDUM = """# 本次请求的可视化格式（覆盖上文 <viz> 规则，只影响可视化）
+需要交互可视化时，改用 <viz-spec>…</viz-spec> 替代 <viz>…</viz>：标签内只放一个 JSON 对象，不要 ``` 围栏，不要输出 HTML。
+结构（缺字段会被本地校验拒绝并回落到完整网页）：
+{"schema_version":1,"template":"line","title":"标题","figure":{"what":"2~4 句大白话说明结论","how":["操作 → 会看到什么"],"formula_link":"现象与公式如何互相印证","quiz":"只提问不给答案的自测题"},"formula":["核心 LaTeX"],"symbols":[{"tex":"k","name":"劲度系数","unit":"N/m"}],"terms":[{"term":"术语","def":"一句话解释"}],"parameters":[{"id":"m","label":"质量","unit":"kg","min":0.1,"max":5,"step":0.1,"value":1}],"derived":[{"id":"omega","label":"角频率","unit":"rad/s","expr":"sqrt(k/m)","source":"formula","digits":3}],"readouts":[{"label":"周期","unit":"s","expr":"2*pi/omega","source":"formula","digits":3}],"data":{"series":[{"label":"x(t)","color":"#2f6fed","x":{"label":"t","unit":"s","min":0,"max":10,"samples":240},"y":{"label":"x","unit":"m"},"expr":"A*cos(omega*x)"}],"annotations":[{"x":1,"y":0,"text":"平衡位置"}]}}
+硬规则：
+1. template 目前只能是 "line"（函数与数据曲线）；x 是横轴自变量。
+2. 每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。
+3. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。
+4. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
+5. 不适合 line 模板（3D、机构动画、复杂场分布、需要多视图/动画）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签。
+6. 不要再输出 <viz> 或 ```html。"""
+
+
+def branch_system_prompt(viz_spec: bool = False) -> str:
+    """分支/完整探索的 system 底座；viz_spec=True 时追加内容单口径。"""
+    if not viz_spec:
+        return BRANCH_SYSTEM_PROMPT
+    return BRANCH_SYSTEM_PROMPT + "\n\n" + VIZ_SPEC_SYSTEM_ADDENDUM
+
+
 EXTRACT_PROMPT = """你是知识提取助手。请从下面这段对话中提取关键知识点（1-5 个），
 只输出 JSON，不要输出任何其他内容或解释：
 {"items": [{"title": "知识点名称", "category": "physics|math|other", "tags": ["标签1", "标签2"], "summary": "该知识点本身的摘要，不超过60字", "formulas": ["$F=ma$"]}]}
@@ -264,4 +287,4 @@ FIX_FORMULA_PROMPT = """你是 LaTeX 修复助手。用户给你一段无法被 
 任务：只修复语法错误（配对括号、补齐残缺的环境结尾、删掉截断残尾、替换 KaTeX 不支持的命令、转义非法字符），绝不改变公式的数学含义。
 - 修不好或没有把握时，原样返回输入的公式。
 - 只输出修复后的公式本体（LaTeX），不要代码块标记、不要 $ 定界符、不要任何解释。"""
-__all__ = ["BRANCH_SYSTEM_PROMPT", "MODULE_SYSTEM_PROMPT", "DIRECT_SYSTEM_PROMPT", "EXTRACT_PROMPT", "DESCRIBE_PROMPT", "FIX_FORMULA_PROMPT", "ROLLING_SUMMARY_PROMPT"]
+__all__ = ["BRANCH_SYSTEM_PROMPT", "VIZ_SPEC_SYSTEM_ADDENDUM", "branch_system_prompt", "MODULE_SYSTEM_PROMPT", "DIRECT_SYSTEM_PROMPT", "EXTRACT_PROMPT", "DESCRIBE_PROMPT", "FIX_FORMULA_PROMPT", "ROLLING_SUMMARY_PROMPT"]

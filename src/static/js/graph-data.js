@@ -287,7 +287,7 @@ function _graphModuleKeys(sections) {
   if (sections.physics) keys.push('physics');
   if (sections.math) keys.push('math');
   if (sections.graph) keys.push('graph');
-  if (sections.viz) keys.push('viz');
+  if (sections.viz || sections['viz-spec']) keys.push('viz');
   if (sections.socratic) keys.push('socratic');
   if (sections.learn) keys.push('learn');
   return keys;
@@ -1072,6 +1072,13 @@ function _nodeContent(message, node, stateArg) {
       const section = sections.viz ? _stripModuleHeading(sections.viz, 'viz') : '';
       if (section && (typeof _hasVisualizationHtml === 'function' ? _hasVisualizationHtml(section) : /```html[\s\S]*?```/i.test(section))) {
         return section;
+      }
+      // 内容单（2026-12-13）：<viz-spec> 是顶层标签，不在 <viz> 里；还原成整段标签
+      // 再交给 renderMarkdown，模板解析与流式占位都在那一层统一处理。
+      const specInner = sections['viz-spec'] ? String(sections['viz-spec']).trim() : '';
+      if (specInner) {
+        const wrapped = '<viz-spec>\n' + specInner + '\n</viz-spec>';
+        if (typeof vizSpecHas !== 'function' || vizSpecHas(wrapped)) return wrapped;
       }
       // 兼容旧消息：主模型生成/补齐的 HTML 可能不在 <viz> 内，画布节点回退显示完整 HTML 块。
       const fallback = typeof _findCompleteHtmlBlock === 'function' ? _findCompleteHtmlBlock(message.content || '') : '';

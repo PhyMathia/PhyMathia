@@ -178,7 +178,24 @@ def _trim_context_content(content: str, keep_viz: bool = False) -> str:
             return "[交互可视化摘要]" + "\n" + _viz_digest(match_obj.group(0))
         return VIZ_PLACEHOLDER
 
-    text = re.sub(r"<viz>[\s\S]*?</viz>", _viz_repl, content, flags=re.I)
+    # 内容单（2026-12-13）：大段 JSON 同样占上下文，压缩时先收成占位符。
+    # 标题/结论对后续追问有用，keep_viz 时保留标题与 figure.what 的前 120 字。
+    def _viz_spec_repl(match_obj):
+        if not keep_viz:
+            return VIZ_PLACEHOLDER
+        raw = match_obj.group(0)
+        title = ""
+        what = ""
+        try:
+            data = json.loads(re.sub(r"^<viz-spec[^>]*>|</viz-spec>$", "", raw, flags=re.I).strip())
+            title = str(data.get("title") or "")
+            what = str((data.get("figure") or {}).get("what") or "")
+        except Exception:
+            pass
+        digest = (title + ("：" if title and what else "") + what)[:120]
+        return "[交互可视化内容单]" + (" " + digest if digest else "")
+    text = re.sub(r"<viz-spec(?:\s[^>]*)?>[\s\S]*?</viz-spec>", _viz_spec_repl, content, flags=re.I)
+    text = re.sub(r"<viz>[\s\S]*?</viz>", _viz_repl, text, flags=re.I)
     # 独立 ```html 围栏代码块（无 <viz> 标签时的形态）：
     # 开始标记是 ```html + 换行，结束标记是单独一行 ```（原正则把开始写成
     # "```html```"，与真实模型输出永不匹配，压缩逻辑从未生效）
@@ -950,16 +967,20 @@ def workflow_targets_direct(workflow_context) -> bool:
     return isinstance(target, dict) and str(target.get("kind") or "") == "direct"
 
 
-def workflow_system_prompt(workflow_context) -> str:
+def workflow_system_prompt(workflow_context, viz_spec: bool = False) -> str:
     """工作流请求该用的系统底座（2026-11-03）：direct 独立成文，其余节点增量正文。
 
     选哪一份只由工作流上下文决定，models_routes 与 context_preview 共用这一个入口，
-    避免「预览里是增量底座、真机发的是独立底座」。
+    避免「预览里是增量底座、真机发的是独立底座」。viz_spec=True（2026-12-13 模板化）
+    只对 viz 目标节点追加内容单口径，其它节点逐字节不变。
     """
-    from .prompts import DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT
-    if workflow_targets_direct(workflow_context):
-        return DIRECT_SYSTEM_PROMPT
-    return MODULE_SYSTEM_PROMPT
+    from .prompts import DIRECT_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT, VIZ_SPEC_SYSTEM_ADDENDUM
+    base = DIRECT_SYSTEM_PROMPT if workflow_targets_direct(workflow_context) else MODULE_SYSTEM_PROMPT
+    target = workflow_context.get("target") if isinstance(workflow_context, dict) else None
+    target_module = target.get("module") if isinstance(target, dict) else ""
+    if viz_spec and str(target_module or "") == "viz":
+        return base + "\n\n" + VIZ_SPEC_SYSTEM_ADDENDUM
+    return base
 
 
 def _workflow_context_parts(workflow_context) -> tuple:

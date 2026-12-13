@@ -25,6 +25,9 @@ const entries = [
   'session.js',
   'send-queue.js',
   'tasks.js',
+  // 可视化内容单（2026-12-13，模板化第 1 步）：纯函数层，加载期只定义解析/校验/
+  // 渲染，不碰 DOM；render.js 在运行期调用。必须排在 render.js 之前。
+  'viz-spec.js',
   'render.js',
   // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。
   // 只运行期调用 render.js 的 _vizMountSrcdoc / parseXmlSections 与 models.js 的

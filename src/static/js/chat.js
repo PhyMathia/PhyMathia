@@ -64,6 +64,8 @@
       { key: 'math', weight: 12, label: '数学本质', open: /<math>/i, close: /<\/math>/i },
       { key: 'graph', weight: 8, label: '知识图谱', open: /<graph>/i, close: /<\/graph>/i },
       { key: 'viz', weight: 8, label: '交互可视化', open: /<viz>/i, close: /<\/viz>/i },
+      // 内容单通道（2026-12-13）：<viz-spec> 替代 <viz>；两条同时存在时进度只按命中的算。
+      { key: 'viz-spec', weight: 8, label: '交互可视化', open: /<viz-spec(?:\s[^>]*)?>/i, close: /<\/viz-spec>/i },
       { key: 'extend', weight: 7, label: '进阶学习', open: /<extend>/i, close: /<\/extend>/i },
       { key: 'summary', weight: 3, label: '摘要', open: /<summary>/i, close: /<\/summary>/i }
     ];
@@ -564,7 +566,11 @@
           streamMeter = _streamMeterBegin();
           // 寒暄快捷通道已随线性主聊天退役：分支/苏格拉底请求一律走完整回答路径，
           // 不再带 quick/max_tokens（此前这里引用了未定义的 isCasual，请求发出前即抛 ReferenceError）
-          resp = await proxyChat(text, currentLevel, sendSessionId, true, abortController.signal, branchMeta);
+          // 模板开关（2026-12-13）：viz_spec 随 branchMeta 透传（proxyChat 的 ...rest
+          // 会原样进请求体），不新增第 7 个参数——发送签名保持原样。
+          const vizSpecFlag = typeof vizSpecEnabled === 'function' && vizSpecEnabled();
+          const sendMeta = vizSpecFlag ? Object.assign({}, branchMeta, { viz_spec: true }) : branchMeta;
+          resp = await proxyChat(text, currentLevel, sendSessionId, true, abortController.signal, sendMeta);
           if (!resp) throw new Error('无法连接到 AI 服务');
         } else {
           if (typeof showToast === 'function') showToast('未配置 AI 模型，请在模型设置中配置');

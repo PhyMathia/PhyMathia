@@ -44,7 +44,7 @@ from .context import (
     normalize_workflow_context,
 )
 from .llm_common import resolve_api_key
-from .prompts import BRANCH_SYSTEM_PROMPT, FIX_FORMULA_PROMPT, MODULE_SYSTEM_PROMPT, ROLLING_SUMMARY_PROMPT
+from .prompts import FIX_FORMULA_PROMPT, MODULE_SYSTEM_PROMPT, ROLLING_SUMMARY_PROMPT, branch_system_prompt
 from .request_ctx import (
     _account_id,
     _account_paths,
@@ -357,13 +357,15 @@ async def api_models_chat(request: Request):
 
         # quick 寒暄提示词分支已随退役门禁删除（QUICK_SYSTEM_PROMPT 同步移除）：
         # 能走到这里的 prompt 请求必带锚，只剩工作流与分支两条路径
+        # 可视化模板开关（2026-12-13）：只改可视化提示词，其它模块零变化。
+        want_viz_spec = bool(payload.get("viz_spec"))
         if workflow_context:
             # 直接回答用「独立成文」底座，其余工作流节点用「增量正文」底座
             # （2026-11-03 拆分，判据与预览共用 context.workflow_system_prompt）。
-            system_content = context.workflow_system_prompt(workflow_context)
+            system_content = context.workflow_system_prompt(workflow_context, viz_spec=want_viz_spec)
         else:
-            # 2026-10-11 退役 src/system prompt.md：分支/支线通道改用代码内常量
-            system_content = BRANCH_SYSTEM_PROMPT
+            # 2026-10-11 退役 src/system prompt.md：支线通道改用代码内常量。
+            system_content = branch_system_prompt(viz_spec=want_viz_spec)
         # 前缀缓存拍板（2026-09-21）：system 只保留场景底座。逐轮易变的注入
         # （支线状态/分支/路径/工作流/会话记忆/概念地基/画像）原来追加在 system
         # 尾部——位于历史之前，任何一处变化都会把「system+全部历史」的 provider

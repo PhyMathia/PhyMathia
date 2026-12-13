@@ -313,6 +313,10 @@ function setNodeEditEngineMode(mode) {
     return true;
   } catch (e) { return false; }
 }
+// 交互可视化模板开关（2026-12-13，模板化第 1 步）：'1'＝提示词改走 <viz-spec>
+// 内容单，缺键/其他值＝原完整 HTML 路径。只决定「之后怎么让模型生成」，不影响
+// 渲染——两种格式的存量消息都能正常显示。读侧统一走 vizSpecEnabled()（viz-spec.js）。
+const STORAGE_KEY_VIZ_SPEC = 'phymathia_viz_spec';
 // Φ 可视化助手面板会话（按 vizId 追加后缀）：消息/元素标签/运行错误。
 // 2026-12-12 第 1–2 期：面板与元素选择器先落，改图与截图的会话同样住这个键。
 const STORAGE_KEY_VIZ_PHI = 'phymathia_viz_phi_';

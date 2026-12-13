@@ -1198,7 +1198,13 @@ function _vizNodeAlreadyGenerated(nodeId) {
     const message = (typeof _getChatHistory === 'function' ? _getChatHistory() : [])[node.messageIndex];
     if (!message) return false;
     const sections = typeof parseXmlSections === 'function' ? parseXmlSections(message.content || '') : {};
-    return typeof _hasVisualizationHtml === 'function' && _hasVisualizationHtml(sections.viz || '');
+    // 合法内容单与完整 HTML 都算成品（2026-12-13 模板化第 1 步）。
+    if (typeof _hasVisualizationHtml !== 'function') return false;
+    if (_hasVisualizationHtml(sections.viz || '')) return true;
+    // parseXmlSections 给的是 inner，校验器认带标签的整段：补回标签再判。
+    const specInner = String(sections['viz-spec'] || '').trim();
+    return !!specInner && typeof vizSpecHas === 'function'
+      && vizSpecHas('<viz-spec>\n' + specInner + '\n</viz-spec>');
   }
   if (!String(node.content || '').trim()) return false;
   if (node.humanDone) return true;

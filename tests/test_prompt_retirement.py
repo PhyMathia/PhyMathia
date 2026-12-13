@@ -70,6 +70,37 @@ class BranchPromptStaticTest(unittest.TestCase):
         self.assertNotIn("get_system_prompt", server_prompts.__all__)
 
 
+class VizSpecPromptTest(unittest.TestCase):
+    """可视化内容单提示词（2026-12-13，模板化第 1 步）。"""
+
+    def test_branch_prompt_default_unchanged(self):
+        self.assertEqual(server_prompts.branch_system_prompt(), server_prompts.BRANCH_SYSTEM_PROMPT)
+        self.assertEqual(server_prompts.branch_system_prompt(False), server_prompts.BRANCH_SYSTEM_PROMPT)
+
+    def test_branch_prompt_addendum_lands_at_tail(self):
+        out = server_prompts.branch_system_prompt(viz_spec=True)
+        self.assertTrue(out.startswith(server_prompts.BRANCH_SYSTEM_PROMPT))
+        tail = out[len(server_prompts.BRANCH_SYSTEM_PROMPT):]
+        self.assertIn("<viz-spec>", tail)
+        self.assertIn("schema_version", tail)
+        self.assertIn("template", tail)
+        self.assertIn("不适合 line 模板", tail)
+
+    def test_workflow_prompt_addendum_only_for_viz_target(self):
+        from server import context as context_mod
+        viz_ctx = {"target": {"kind": "module", "module": "viz"}}
+        plain_ctx = {"target": {"kind": "module", "module": "physics"}}
+        self.assertIn("schema_version", context_mod.workflow_system_prompt(viz_ctx, viz_spec=True))
+        self.assertEqual(
+            context_mod.workflow_system_prompt(plain_ctx, viz_spec=True),
+            server_prompts.MODULE_SYSTEM_PROMPT,
+        )
+        self.assertEqual(
+            context_mod.workflow_system_prompt(viz_ctx, viz_spec=False),
+            server_prompts.MODULE_SYSTEM_PROMPT,
+        )
+
+
 class PhiContextStaticTest(unittest.TestCase):
     """PHI_CONTEXT：Φ 专用，卡片渲染专属内容不得混入。"""
 

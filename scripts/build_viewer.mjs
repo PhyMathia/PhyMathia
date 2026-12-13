@@ -21,6 +21,9 @@ const entries = [
   'viewer-shims.js',
   'config.js',
   'utils.js',
+  // 可视化内容单（2026-12-13）：查看器也要能渲染快照里的 <viz-spec>；
+  // 与主包同序，排在 render.js 之前。
+  'viz-spec.js',
   'render.js',
   'graph-recipes.js',
   'graph.js',

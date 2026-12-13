@@ -10,7 +10,7 @@ from . import concept as concept_mod
 from . import context as context_mod
 from . import profile as profile_mod
 from .config import DEFAULT_LEVEL, DEFAULT_STYLE, build_pedagogy_suffix
-from .prompts import BRANCH_SYSTEM_PROMPT, MODULE_SYSTEM_PROMPT
+from .prompts import branch_system_prompt
 from .request_ctx import enforce_retired_linear_chat_gate, has_canvas_anchor
 
 router = APIRouter(prefix="/api/context", tags=["context-preview"])
@@ -30,6 +30,7 @@ async def preview_context(
     graph_path: str = "",
     workflow: int = 0,
     node_kind: str = "",
+    viz_spec: int = 0,
     model_name: str = "",
     device_id: str = "",
 ):
@@ -56,9 +57,14 @@ async def preview_context(
         # 2026-11-03 起工作流底座按节点类型分叉：预览要复现真机选的那一份，
         # 否则「预览里看到的是增量底座、真机发的是独立底座」。node_kind 缺省
         # 仍按局部节点——与拆分前一致，旧的 workflow=1 调用不受影响。
-        system_content = context_mod.workflow_system_prompt({"target": {"kind": node_kind}})
+        # module 取显式 source_module；旧调用把 node_kind 直接传成 viz 的也兼容。
+        target_module = source_module or (node_kind if node_kind == "viz" else "")
+        system_content = context_mod.workflow_system_prompt(
+            {"target": {"kind": node_kind, "module": target_module}},
+            viz_spec=bool(viz_spec),
+        )
     else:
-        system_content = BRANCH_SYSTEM_PROMPT
+        system_content = branch_system_prompt(viz_spec=bool(viz_spec))
     budget = context_mod.resolve_context_budget(model_name)
     # 概念地基（M4）：体检工具必须与真实 chat 路径同构，否则「预览里没有」会被当成没生效。
     # 2026-09-25 起与 chat 完全同位：概念地基进末条 user 消息的上下文块（此前

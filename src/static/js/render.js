@@ -67,10 +67,12 @@ function _sanitizeMarkdownHtml(html) {
   };
   protectPlaceholders('MATH_PLACEHOLDER', 'math');
   protectPlaceholders('MERMAID_PLACEHOLDER', 'mermaid');
+  // 内容单占位（2026-12-13）：注释在 DOMPurify 里会被剥掉，先换成可保留的空 span。
+  protectPlaceholders('VIZ_SPEC_PLACEHOLDER', 'vizspec');
 
   if (window.DOMPurify) {
     html = DOMPurify.sanitize(html, {
-      ADD_ATTR: ['target', 'data-phymathia-math', 'data-phymathia-mermaid'],
+      ADD_ATTR: ['target', 'data-phymathia-math', 'data-phymathia-mermaid', 'data-phymathia-vizspec'],
     });
   } else {
     // DOMPurify vendor 404 时的正则降级：能力远弱于白名单过滤，至少拦掉
@@ -89,6 +91,7 @@ function _sanitizeMarkdownHtml(html) {
 
   html = html.replace(/<span data-phymathia-math="(\d+)"><\/span>/g, '<!--MATH_PLACEHOLDER_$1-->');
   html = html.replace(/<span data-phymathia-mermaid="(\d+)"><\/span>/g, '<!--MERMAID_PLACEHOLDER_$1-->');
+  html = html.replace(/<span data-phymathia-vizspec="(\d+)"><\/span>/g, '<!--VIZ_SPEC_PLACEHOLDER_$1-->');
   return html;
 }
 
@@ -146,6 +149,34 @@ function buildVizCard(htmlContent, vizId, owner) {
     + '</div></div>'
     + '<iframe class="viz-iframe' + heightClass + '" sandbox="allow-scripts" data-viz-id="' + vizId + '"></iframe>'
     + '</div>';
+}
+
+// 把一段「已经是完整 HTML 的可视化页」落到稳定 vizId 并生成卡片。
+// 旧 HTML 代码块与 <viz-spec> 本地模板共用这一条去重/流式覆盖链：
+// slotKey 保证流式期间同一位置复用同一 id，内容 hash 保证跨消息去重。
+function _vizCardForContent(decodedHtml, renderCtx, slotKey) {
+  const contentHash = _vizHash(decodedHtml);
+  let vizId = _vizSlotKeys[slotKey];
+  if (!vizId || !_vizStore[vizId]) {
+    const byHash = _vizContentIndex[contentHash];
+    if (byHash && _vizStore[byHash]) {
+      vizId = byHash;
+    } else {
+      vizId = 'viz_' + (++_vizSeq).toString(36) + Math.random().toString(36).slice(2, 6);
+      _vizContentIndex[contentHash] = vizId;
+    }
+    _vizSlotKeys[slotKey] = vizId;
+  }
+  const prevHash = _vizHashOfId[vizId];
+  if (prevHash && prevHash !== contentHash && _vizContentIndex[prevHash] === vizId) {
+    delete _vizContentIndex[prevHash];
+  }
+  _vizHashOfId[vizId] = contentHash;
+  _vizContentIndex[contentHash] = vizId;
+  return buildVizCard(decodedHtml, vizId, {
+    timestamp: renderCtx.parentId || '',
+    moduleKey: renderCtx.sourceModule || '',
+  });
 }
 
 // ====== 可视化 iframe 主题桥接 ======
@@ -1399,6 +1430,20 @@ function renderMarkdown(text, renderCtx = {}) {
   }
   // <summary> 摘要标签仅用于知识库/公式描述，不渲染给用户
   text = text.replace(/<summary>[\s\S]*?<\/summary>/gi, '');
+  // <viz-spec> 内容单（2026-12-13，模板化第 1 步）：必须在公式/围栏解析前整段拿走——
+  // JSON 里的 LaTeX 反斜杠和 $ 不能被 Markdown/公式占位器改写；渲染交给 buildVizCard。
+  const vizSpecBlocks = [];
+  text = text.replace(/<viz-spec(?:\s[^>]*)?>[\s\S]*?<\/viz-spec>/gi, (block) => {
+    const idx = vizSpecBlocks.length;
+    vizSpecBlocks.push(block);
+    return `<!--VIZ_SPEC_PLACEHOLDER_${idx}-->`;
+  });
+  // 流式期间内容单还没闭合：先整段藏起来，别让半截 JSON 当正文流过去。
+  // 已闭合的块上面已经换成占位符，这里命中的只可能是最后一个未闭合的开标签。
+  const _openVizSpec = text.search(/<viz-spec(?:\s[^>]*)?>/i);
+  if (_openVizSpec >= 0) text = text.slice(0, _openVizSpec);
+  // 内容单从 <viz> 里替换掉后，只剩空壳的 <viz></viz> 不留在正文里。
+  text = text.replace(/<viz>\s*<\/viz>/gi, '');
   const mermaidBlocks = [];
   let processed = text.replace(/```mermaid\s*\n([\s\S]*?)```/g, (match, code) => {
     const idx = mermaidBlocks.length;
@@ -1434,6 +1479,18 @@ function renderMarkdown(text, renderCtx = {}) {
     const id = 'mermaid_' + Math.random().toString(36).substr(2, 9);
     return `<div class="mermaid-container"><pre class="mermaid-source" data-mermaid-src="${encodeURIComponent(mermaidBlocks[parseInt(idx)])}" style="display:none"></pre><div class="mermaid" id="${id}"></div><div class="mermaid-scroll-hint">← 左右滑动查看完整图谱 →</div></div>`;
   });
+  // 内容单占位 → 本地模板生成的完整 HTML → 同一套 iframe 卡片。失败也出卡：
+  // 错误卡带错误原因和原文，比正文里露一坨 JSON 好排查。
+  if (vizSpecBlocks.length) {
+    html = html.replace(/<!--VIZ_SPEC_PLACEHOLDER_(\d+)-->/g, (match, idx) => {
+      const block = vizSpecBlocks[parseInt(idx, 10)] || '';
+      const card = typeof vizSpecCardHtml === 'function'
+        ? vizSpecCardHtml(block)
+        : { ok: false, html: '<pre>' + escapeHtml(block) + '</pre>' };
+      const slotKey = (renderCtx.parentId || 'anon') + ':' + (renderCtx.slotPrefix || '') + 'spec:' + idx;
+      return _vizCardForContent(card.html, renderCtx, slotKey);
+    });
+  }
   // 识别 HTML 代码块，替换为 iframe 可视化卡片
   let vizSlot = 0;
   html = html.replace(/<pre><code class="language-html">([\s\S]*?)<\/code><\/pre>/gi, function(match, codeContent) {
@@ -1450,29 +1507,8 @@ function renderMarkdown(text, renderCtx = {}) {
     // （含桥接脚本）反复塞进 _vizStore 只增不减；内容 hash 再做一层跨消息去重
     // slotPrefix：流式增量渲染按块拆开调 renderMarkdown，每块的序号都从 0 起，
     // 不加前缀会互相覆盖同一槽位（冻结块与尾块各有一张 viz 时必撞）
-    const contentHash = _vizHash(decodedHtml);
     const slotKey = (renderCtx.parentId || 'anon') + ':' + (renderCtx.slotPrefix || '') + vizSlot++;
-    let vizId = _vizSlotKeys[slotKey];
-    if (!vizId || !_vizStore[vizId]) {
-      const byHash = _vizContentIndex[contentHash];
-      if (byHash && _vizStore[byHash]) {
-        vizId = byHash;
-      } else {
-        vizId = 'viz_' + (++_vizSeq).toString(36) + Math.random().toString(36).slice(2, 6);
-        _vizContentIndex[contentHash] = vizId;
-      }
-      _vizSlotKeys[slotKey] = vizId;
-    }
-    const prevHash = _vizHashOfId[vizId];
-    if (prevHash && prevHash !== contentHash && _vizContentIndex[prevHash] === vizId) {
-      delete _vizContentIndex[prevHash];  // 流式增长覆盖后，旧前缀内容的 hash 映射作废
-    }
-    _vizHashOfId[vizId] = contentHash;
-    _vizContentIndex[contentHash] = vizId;
-    return buildVizCard(decodedHtml, vizId, {
-      timestamp: renderCtx.parentId || '',
-      moduleKey: renderCtx.sourceModule || '',
-    });
+    return _vizCardForContent(decodedHtml, renderCtx, slotKey);
   });
   pruneVizStore();
   // 为 .html 链接添加 target="_blank" 和 download 属性
@@ -1520,6 +1556,9 @@ function parseXmlSections(content) {
     var m = content.match(re);
     if (m) sections[tag] = m[1].trim();
   }
+  // 内容单（2026-12-13）：顶层标签，允许带属性；其它分节容错口径不变。
+  var spec = content.match(/<viz-spec(?:\s[^>]*)?>([\s\S]*?)<\/viz-spec>/i);
+  if (spec) sections['viz-spec'] = spec[1].trim();
   return sections;
 }
 

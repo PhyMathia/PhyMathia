@@ -362,6 +362,8 @@ const _HISTORY_THINK_OPEN_RE = /<(think|thinking|reasoning|thought)>/i;
 const _HISTORY_SOCRATIC_META_RE = /<socratic_meta\b[^>]*>[\s\S]*?<\/socratic_meta>|<socratic_meta\b[^>]*\/?>/gi;
 const _HISTORY_SUMMARY_RE = /<summary>[\s\S]*?<\/summary>/gi;
 const _HISTORY_VIZ_SECTION_RE = /<viz\b[^>]*>([\s\S]*?)<\/viz\s*>/gi;
+// 内容单（2026-12-13）：整段 JSON 是给本地模板的原料，导出时收成一句带标题的说明。
+const _HISTORY_VIZ_SPEC_RE = /<viz-spec\b[^>]*>([\s\S]*?)<\/viz-spec\s*>/gi;
 const _HISTORY_HTML_FENCE_RE = /```html\s*\n([\s\S]*?)```/gi;
 // 完整网页才算可视化（renderMarkdown 转可视化卡的同一道闸：太短的片段保留为代码块）
 const _HISTORY_PAGE_RE = /<!doctype|<html[\s>]|<body[\s>]/i;
@@ -378,6 +380,15 @@ function historyKindLabel(kind) {
 
 function _historyVizNote(code) {
   return '（交互可视化，' + String(code.length).replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' 字代码，正文见画布）';
+}
+
+function _historyVizSpecNote(inner) {
+  let title = '';
+  try {
+    const spec = JSON.parse(String(inner || '').replace(/^\s*```(?:json)?\s*|\s*```\s*$/gi, ''));
+    title = String((spec && spec.title) || '').trim();
+  } catch (e) { /* 坏单交给渲染侧出错误卡；导出只留通用说明 */ }
+  return '（交互可视化' + (title ? '：' + title.slice(0, 60) : '') + '，正文见画布）';
 }
 
 // <formula> → Markdown 数学定界符。独占一行的是 display（$$ 块），夹在句中的是 inline（$）：
@@ -408,6 +419,7 @@ function _historyText(text) {
   const thinkOpen = s.match(_HISTORY_THINK_OPEN_RE);
   if (thinkOpen) s = s.slice(0, thinkOpen.index);
   s = s.replace(_HISTORY_SOCRATIC_META_RE, '').replace(_HISTORY_SUMMARY_RE, '');
+  s = s.replace(_HISTORY_VIZ_SPEC_RE, (m, inner) => _historyVizSpecNote(inner));
   s = s.replace(_HISTORY_VIZ_SECTION_RE, (m, inner) => _historyVizNote(inner));
   s = s.replace(_HISTORY_HTML_FENCE_RE, (m, code) => (code.trim().length >= 100 && _HISTORY_PAGE_RE.test(code) ? _historyVizNote(code) : m));
   s = s.replace(_HISTORY_STRUCT_TAG_RE, '');

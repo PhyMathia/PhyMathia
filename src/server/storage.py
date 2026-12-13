@@ -164,6 +164,8 @@ _HISTORY_THINK_OPEN_RE = re.compile(r"<(think|thinking|reasoning|thought)>", re.
 _HISTORY_SOCRATIC_META_RE = re.compile(r"<socratic_meta\b[^>]*>[\s\S]*?</socratic_meta>|<socratic_meta\b[^>]*/?>", re.IGNORECASE)
 _HISTORY_SUMMARY_RE = re.compile(r"<summary>[\s\S]*?</summary>", re.IGNORECASE)
 _HISTORY_VIZ_SECTION_RE = re.compile(r"<viz\b[^>]*>([\s\S]*?)</viz\s*>", re.IGNORECASE)
+# 内容单（2026-12-13，可视化模板化）：整段 JSON 不写进归档/导出，只留标题一句。
+_HISTORY_VIZ_SPEC_RE = re.compile(r"<viz-spec\b[^>]*>([\s\S]*?)</viz-spec\s*>", re.IGNORECASE)
 _HISTORY_HTML_FENCE_RE = re.compile(r"```html\s*\n([\s\S]*?)```", re.IGNORECASE)
 # 完整网页才算可视化（renderMarkdown 转可视化卡的同一道闸：太短的片段保留为代码块）
 _HISTORY_PAGE_RE = re.compile(r"<!doctype|<html[\s>]|<body[\s>]", re.IGNORECASE)
@@ -229,6 +231,16 @@ def _history_viz_note(code) -> str:
     return f"（交互可视化，{len(code):,} 字代码，正文见画布）"
 
 
+def _history_viz_spec_note(inner) -> str:
+    title = ""
+    try:
+        data = json.loads(str(inner or "").strip())
+        title = str(data.get("title") or "").strip()
+    except Exception:
+        pass
+    return "（交互可视化" + (f"：{title[:60]}" if title else "") + "，正文见画布）"
+
+
 def _history_formula_clean(latex) -> str:
     s = _HISTORY_ENTITY_RE.sub(lambda m: _HISTORY_ENTITY_MAP[m.group(0).lower()], str(latex or "").strip())
     s = _HISTORY_LEADING_DOLLAR_RE.sub("", s).strip()
@@ -273,6 +285,7 @@ def _history_text(text) -> str:
         s = s[: think_open.start()]
     s = _HISTORY_SOCRATIC_META_RE.sub("", s)
     s = _HISTORY_SUMMARY_RE.sub("", s)
+    s = _HISTORY_VIZ_SPEC_RE.sub(lambda m: _history_viz_spec_note(m.group(1)), s)
     s = _HISTORY_VIZ_SECTION_RE.sub(lambda m: _history_viz_note(m.group(1)), s)
     s = _HISTORY_HTML_FENCE_RE.sub(_history_fence_sub, s)
     s = _HISTORY_STRUCT_TAG_RE.sub("", s)

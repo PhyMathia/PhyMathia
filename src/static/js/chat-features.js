@@ -9,10 +9,11 @@
     // 标记优先哲学：<formula> 才是权威标注，回退只为没按约定标注的旧模型兜底，宁缺勿滥。
     // 与后端 knowledge._strip_formula_scan_noise 同口径。
     function _stripFormulaScanNoise(content) {
-      let s = String(content || '').replace(/<viz>[\s\S]*?<\/viz>/gi, ' ');
+      let s = String(content || '').replace(/<viz-spec(?:\s[^>]*)?>[\s\S]*?<\/viz-spec>/gi, ' ');
+      s = s.replace(/<viz>[\s\S]*?<\/viz>/gi, ' ');
       s = s.replace(/```[\s\S]*?```/g, ' ');
-      // 未闭合围栏/<viz>（流截断）：其后是代码尾，同样不参与扫描
-      const openIdx = s.search(/```|<viz>/i);
+      // 未闭合围栏/<viz>/<viz-spec>（流截断）：其后是代码尾，同样不参与扫描
+      const openIdx = s.search(/```|<viz[>\s]|<viz-spec/i);
       if (openIdx >= 0) s = s.slice(0, openIdx);
       return s;
     }
@@ -585,8 +586,17 @@
       return '';
     }
 
+    // parseXmlSections 给的是 <viz-spec> 的 inner（无标签），校验器只认带标签的整段：
+    // 这里补回标签，避免「合法内容单被当成没有可视化」而多跑一轮 HTML 补生成。
+    function _vizSpecSectionHtml(sections) {
+      const inner = String((sections && sections['viz-spec']) || '').trim();
+      return inner ? '<viz-spec>\n' + inner + '\n</viz-spec>' : '';
+    }
+
     function _hasVisualizationHtml(text) {
-      return !!_findCompleteHtmlBlock(text);
+      if (_findCompleteHtmlBlock(text)) return true;
+      // 合法内容单同样算「已有可视化」：不再触发后台 HTML 补生成。
+      return typeof vizSpecHas === 'function' && vizSpecHas(text);
     }
 
     function extractHtmlFromModelReply(text) {
@@ -761,7 +771,12 @@
       try {
         const sections = parseXmlSections(content);
         if (Object.keys(sections).length === 0) return;
-        if (_hasVisualizationHtml(sections.viz || '')) return;
+        if (_hasVisualizationHtml((sections.viz || '') + '\n' + _vizSpecSectionHtml(sections))) return;
+        // 内容单格式坏了：先删掉坏块再走旧 HTML 补生成，避免用户同时看到错误卡和补好的图。
+        if (sections['viz-spec'] && typeof vizSpecStripInvalid === 'function') {
+          content = vizSpecStripInvalid(content);
+          if (Object.keys(parseXmlSections(content)).length === 0) return;
+        }
 
         // 旧版回答：HTML 补在 <viz> 之外，直接迁回，不发起模型请求。
         const strayRe = /```html\s*([\s\S]*?)```/gi;
@@ -802,7 +817,12 @@
       const pick = (key, fallback) => (Object.prototype.hasOwnProperty.call(opts, key) ? opts[key] : fallback);
       const sections = parseXmlSections(content);
       if (Object.keys(sections).length === 0) return content;
-      if (_hasVisualizationHtml(sections.viz || '')) return content;
+      if (_hasVisualizationHtml((sections.viz || '') + '\n' + _vizSpecSectionHtml(sections))) return content;
+      // 内容单格式坏了：先删掉坏块再走旧 HTML 补生成（同后台补生成口径）。
+      if (sections['viz-spec'] && typeof vizSpecStripInvalid === 'function') {
+        content = vizSpecStripInvalid(content);
+        if (Object.keys(parseXmlSections(content)).length === 0) return content;
+      }
 
       // 兼容旧版回答：HTML 曾补在 <viz> 之外。把它迁回 <viz>，让画布节点不再为空。
       const strayRe = /```html\s*([\s\S]*?)```/gi;

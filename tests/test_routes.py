@@ -1499,5 +1499,59 @@ class ClientLogRouteTest(RouteTestBase):
             self.assertEqual(resp.status_code, 400, body)
 
 
+class VizSpecPromptRouteTest(RouteTestBase):
+    """可视化模板开关（2026-12-13，模板化第 1 步）：payload.viz_spec 只改 viz 目标的底座。
+
+    这里守的是「前端字段 → 上游 system」这一段：单测 prompts.py 只能证明文案存在，
+    证明不了 chat 路由真的按开关换底座。
+    """
+
+    def _capture(self, payload):
+        seen = {}
+
+        def handler(request):
+            seen["body"] = json.loads(request.content)
+            return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
+
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        with mock.patch.object(http_client_mod, "get_http_client", return_value=client):
+            resp = self.client.post("/api/models/chat", json={
+                "provider": "deepseek", "api_key": "sk-test",
+                "model": "test-model", "stream": False, **payload})
+        self.assertEqual(resp.status_code, 200)
+        return seen["body"]
+
+    def test_branch_channel_gets_addendum(self):
+        body = self._capture({"prompt": "画个图", "branch_id": "br-viz", "viz_spec": True})
+        system = body["messages"][0]["content"]
+        self.assertIn("# 本次请求的可视化格式", system)
+        self.assertIn("<viz-spec>", system)
+
+    def test_branch_channel_unchanged_when_off(self):
+        body = self._capture({"prompt": "画个图", "branch_id": "br-viz"})
+        system = body["messages"][0]["content"]
+        self.assertNotIn("# 本次请求的可视化格式", system)
+        self.assertNotIn("<viz-spec>", system)
+        self.assertIn("<viz>", system)
+
+    def test_workflow_viz_node_gets_addendum(self):
+        body = self._capture({
+            "prompt": "画个图",
+            "viz_spec": True,
+            "workflow_context": {"mode": "workflow", "target": {"kind": "module", "module": "viz"}},
+        })
+        system = body["messages"][0]["content"]
+        self.assertIn("<viz-spec>", system)
+
+    def test_workflow_plain_node_unchanged(self):
+        body = self._capture({
+            "prompt": "讲讲梯度",
+            "viz_spec": True,
+            "workflow_context": {"mode": "workflow", "target": {"kind": "module", "module": "physics"}},
+        })
+        system = body["messages"][0]["content"]
+        self.assertNotIn("<viz-spec>", system)
+
+
 if __name__ == "__main__":
     unittest.main()

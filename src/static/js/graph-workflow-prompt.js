@@ -951,6 +951,21 @@ function _workflowPromptForNode(node, workflowContext) {
   return '请生成问题节点内容。';
 }
 
+// 内容单提示词（2026-12-13，模板化第 1 步开关打开时用）：只填一张 JSON，
+// 布局/坐标轴/缩放/主题全由本地 line 模板负责。契约见 docs/交互可视化模板契约-2026-12-13.md。
+function _vizSpecNodeInstruction() {
+  return '严格输出一个 <viz-spec>…</viz-spec> 内容单，不要输出完整 HTML，也不要输出 ```html：\n'
+    + '<viz-spec>{"schema_version":1,"template":"line","title":"图的标题","figure":{"what":"2~4 句大白话说明这张图的核心结论","how":["操作 → 会看到什么","操作 → 会看到什么"],"formula_link":"图中现象与公式如何互相印证","quiz":"1 个不实际操作就答不出的问题（只提问不给答案）"},"formula":["核心 LaTeX 公式"],"symbols":[{"tex":"k","name":"劲度系数","unit":"N/m"}],"terms":[{"term":"术语","def":"一句话解释"}],"parameters":[{"id":"m","label":"质量","unit":"kg","min":0.1,"max":5,"step":0.1,"value":1}],"derived":[{"id":"omega","label":"角频率","unit":"rad/s","expr":"sqrt(k/m)","source":"formula","digits":3}],"readouts":[{"label":"周期","unit":"s","expr":"2*pi/omega","source":"formula","digits":3}],"data":{"series":[{"label":"x(t)","color":"#2f6fed","x":{"label":"t","unit":"s","min":0,"max":10,"samples":240},"y":{"label":"x","unit":"m"},"expr":"A*cos(omega*x)"}],"annotations":[{"x":1,"y":0,"text":"平衡位置"}]}}</viz-spec>\n'
+    + '硬规则：\n'
+    + '1. template 目前只能是 "line"（函数与数据曲线）；x 是横轴自变量。\n'
+    + '2. 每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。\n'
+    + '3. 参数 id 用英文变量名；min<max，value 必须在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。\n'
+    + '4. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。\n'
+    + '5. 选题由上游内容决定：挑这条链上最具体、最适合画的一件事，不要默认画原始问题最标志性的图；上下文列出已有页面时必须换侧面。\n'
+    + '6. 不适合 line 模板（3D、机构动画、复杂场分布、需要多视图/动画）时，只输出一行“不适合模板”，宿主会改走完整网页。\n'
+    + '只输出内容单本身，不要输出其他模块、解释或 Markdown 标题。';
+}
+
 function _strictModuleOutputInstruction(moduleKey) {
   if (moduleKey === 'socratic') {
     return '严格按以下格式输出，不得增加前言、答案、解释或任何其他模块：\n'
@@ -994,6 +1009,8 @@ function _strictModuleOutputInstruction(moduleKey) {
       + '严谨/科研可补充前置概念、适用条件或相关定理节点，但必须有真实关系，不得编造。';
   }
   if (moduleKey === 'viz') {
+    // 开关只决定提示词；关掉后已生成的 <viz-spec> 仍能正常渲染（render.js 两条都认）。
+    if (typeof vizSpecEnabled === 'function' && vizSpecEnabled()) return _vizSpecNodeInstruction();
     return '严格输出 ```html ... ``` 完整 HTML 交互可视化页面，禁止只输出文字描述而不输出 HTML：\n'
       + '页面内顶部必须包含图说四段（用页面内可见标题/提示框呈现，缺一不可）：\n'
       + '**这张图在讲什么**：2~4 句大白话说明图的核心结论；\n'

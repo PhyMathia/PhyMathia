@@ -33,6 +33,7 @@ const SETTINGS_GROUPS = [
     { id: 'memory', label: '记忆与画像', icon: 'brain' },
     { id: 'phi', label: 'Φ 助手', icon: 'bot' },
     { id: 'quiz', label: '知识检测', icon: 'clipboardCheck' },
+    { id: 'viz', label: '交互可视化', icon: 'curve' },
     { id: 'canvas', label: '画布与追问', icon: 'layers' },
     { id: 'edit', label: '编辑方式', icon: 'pencil' },
     { id: 'selection', label: '划词助手', icon: 'selectAll' },
@@ -771,6 +772,27 @@ function settingsSetFollowupAutoRoute(on) {
   if (_settingsGuard()) return;
   _settingsLsSet(STORAGE_KEY_FOLLOWUP_AUTO_ROUTE, on ? '1' : '0');
   _settingsToast('追问自动判断：' + (on ? '开' : '关'));
+  renderSettingsPage();
+}
+
+// ====== 交互可视化（2026-12-13，模板化第 1 步）======
+// 开＝之后生成的图走 <viz-spec> 内容单 + 本地模板；关＝原完整 HTML。
+// 只影响生成提示词，不影响渲染：已生成的内容单关掉开关后照样能看。
+const _SETTINGS_VIZ_SPEC_KEY = 'phymathia_viz_spec';
+function _settingsPageViz() {
+  const on = _settingsLsGet(_SETTINGS_VIZ_SPEC_KEY, '0') === '1';
+  return _sHead('交互可视化', '回答里的交互图有两种生成方式：本地模板快、风格统一；完整网页自由度高。') +
+    _sSection('生成方式', _sSwitch(
+      '使用本地可视化模板',
+      '开启：模型改填内容单，由本地模板画图（目前支持函数与数据曲线）；不适合模板的题会自动回落到完整网页。关闭：全部按原来的完整网页生成',
+      on, 'settingsSetVizSpec(this.checked)'
+    )) +
+    '<div class="settings-note">默认关闭。只影响之后新生成的回答，旧回答和已经画好的图不受影响。</div>';
+}
+function settingsSetVizSpec(on) {
+  if (_settingsGuard()) return;
+  _settingsLsSet(_SETTINGS_VIZ_SPEC_KEY, on ? '1' : '0');
+  _settingsToast('可视化模板：' + (on ? '开' : '关'));
   renderSettingsPage();
 }
 
@@ -1910,7 +1932,7 @@ function settingsSkillDelete(id, isOverride) {
 
 const _SETTINGS_PAGES = {
   appearance: _settingsPageAppearance, display: _settingsPageDisplay, level: _settingsPageLevel, model: _settingsPageModel,
-  memory: _settingsPageMemory, phi: _settingsPagePhi, quiz: _settingsPageQuiz,
+  memory: _settingsPageMemory, phi: _settingsPagePhi, quiz: _settingsPageQuiz, viz: _settingsPageViz,
   canvas: _settingsPageCanvas, edit: _settingsPageEdit, selection: _settingsPageSelection, hotkeys: _settingsPageHotkeys, skills: _settingsPageSkills,
   data: _settingsPageData, account: _settingsPageAccount, trash: _settingsPageTrash,
   about: _settingsPageAbout, help: _settingsPageHelp
