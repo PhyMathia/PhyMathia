@@ -1,6 +1,7 @@
 // ===== Φ 可视化助手（2026-12-13，第 2.5 期：常驻形态） =====
 // 每张交互式可视化旁边常驻一只 Φ：形象/动画复用 phi-pet.js（与主页面桌宠同一份），
-// 对话窗默认展开，点 Φ 折叠成只剩形象，拖 Φ 移动整个助手，位置按「vizId + 场景」记住。
+// 默认折叠成只剩形象（2026-12-13 用户拍板：不再默认展开挡住可视化），点 Φ
+// 展开/收起对话窗，拖 Φ 移动整个助手，位置按「vizId + 场景」记住。
 // 采集仍全部在 iframe 内的 _VIZ_PHI_BRIDGE（render.js）完成——iframe 是
 // sandbox="allow-scripts" 无 allow-same-origin，父页面读不到里面；本文件只发指令、
 // 收 postMessage、把结果变成标签/上下文。
@@ -26,9 +27,12 @@ const VIZ_PHI_MAX_CHIPS = 5;        // 一张卡同时挂的元素标签上限
 const VIZ_PHI_MAX_MESSAGES = 40;    // 面板消息上限（只留最近）
 const VIZ_PHI_MAX_ERRORS = 20;      // 运行错误去重后上限
 const VIZ_PHI_STREAM_PAINT_MS = 90; // 流式文字刷新节流
-const VIZ_PHI_PET_SIZE = 56;        // 常驻 Φ 形象边长（px），折叠/展开共用
+const VIZ_PHI_PET_SIZE = 86;        // 常驻 Φ 形象边长（px）＝主页面桌宠 108 的 80%，折叠/展开共用
 const VIZ_PHI_WIN_W = 340;          // 对话窗默认宽（未测量时的兜底）
 const VIZ_PHI_WIN_H = 420;          // 对话窗默认高（未测量时的兜底）
+const VIZ_PHI_EDGE_MARGIN = 8;      // Φ 贴边/吸附后与锚点（卡片或视口）的边距
+const VIZ_PHI_PANEL_GAP = 8;        // 对话窗与 Φ 之间的间隙
+const VIZ_PHI_SNAP_PX = 28;         // 松手吸附阈值：边/角都在这个范围内吸齐
 const VIZ_PHI_SCOPES = ['card', 'nodefs', 'fullscreen'];
 const VIZ_PHI_MAX_FIX_HTML = 120000; // 改图必须拿完整源码（截断就没法整体返回），超了明说
 const VIZ_PHI_MAX_UNDO = 8;         // 撤销栈上限（内存态；每项是一整页 HTML）
@@ -480,7 +484,8 @@ function _vizPhiChipFromRaw(raw, vizId) {
 function _vizPhiDefaultUi() {
   const ui = {};
   VIZ_PHI_SCOPES.forEach((scope) => {
-    ui[scope] = { x: null, y: null, collapsed: false };
+    // 默认折叠：只露 Φ 形象，用户点一下才展开对话窗（不挡可视化内容）。
+    ui[scope] = { x: null, y: null, collapsed: true };
   });
   return ui;
 }
@@ -501,7 +506,7 @@ function _vizPhiNormalizeUi(raw) {
 function _vizPhiUiSlot(st, scope) {
   if (!st.ui) st.ui = _vizPhiDefaultUi();
   const key = VIZ_PHI_SCOPES.indexOf(scope) >= 0 ? scope : 'card';
-  if (!st.ui[key]) st.ui[key] = { x: null, y: null, collapsed: false };
+  if (!st.ui[key]) st.ui[key] = { x: null, y: null, collapsed: true };
   return st.ui[key];
 }
 
@@ -718,13 +723,16 @@ function _vizPhiCreateMount(st, anchor) {
   root.dataset.vizId = st.vizId;
   root.dataset.scope = anchor.scope;
   root.innerHTML = ''
-    + '<div class="viz-phi-pet" data-viz-phi-pet title="Φ 可视化助手：拖动移动，点击折叠/展开">'
+    + '<div class="viz-phi-pet" data-viz-phi-pet title="Φ 可视化助手">'
     + _vizPhiPetHtml()
     + '</div>'
-    + '<div class="viz-phi-panel" role="dialog" aria-label="Φ 可视化助手">'
+    // 磨砂玻璃档：对话窗是密集表单/长文本载体，必须用 --dialog（底更实）；
+    // 此前这里没挂 aurora-glass 类，面板整个是透明 div，真机上文字直接压在
+    // 可视化上读不清。
+    + '<div class="viz-phi-panel aurora-glass aurora-glass--dialog" role="dialog" aria-label="Φ 可视化助手">'
     + '<div class="viz-phi-head" data-viz-phi-drag>'
     + '<div class="viz-phi-head-main"><span class="viz-phi-mark" aria-hidden="true">Φ</span><span class="viz-phi-title">可视化助手</span></div>'
-    + '<button type="button" class="viz-phi-fold" title="折叠成只剩 Φ" aria-label="折叠">–</button>'
+    + '<button type="button" class="viz-phi-fold" title="折叠" aria-label="折叠">–</button>'
     + '</div>'
     + '<div class="viz-phi-error" hidden>'
     + '<span class="viz-phi-error-text"></span>'
@@ -736,13 +744,13 @@ function _vizPhiCreateMount(st, anchor) {
     + '<div class="viz-phi-chips" hidden></div>'
     + '<div class="viz-phi-shots" hidden></div>'
     + '<div class="viz-phi-compose">'
-    + '<textarea class="viz-phi-input" rows="2" placeholder="问这张图，或让它改点什么…"></textarea>'
+    + '<textarea class="viz-phi-input" rows="1" placeholder="提问或修改"></textarea>'
     + '<div class="viz-phi-actions">'
-    + '<button type="button" class="viz-phi-pick" title="选择元素">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.pointer) || '◎') + '<span>选择元素</span></button>'
-    + '<button type="button" class="viz-phi-shot" title="截图并标注">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.camera) || '▣') + '<span>截图</span></button>'
-    + '<button type="button" class="viz-phi-undo" hidden title="撤销上一次修改">撤销</button>'
-    + '<button type="button" class="viz-phi-stop" hidden>停止</button>'
-    + '<button type="button" class="viz-phi-send">发送</button>'
+    + '<button type="button" class="viz-phi-pick" title="选择元素" aria-label="选择元素">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.pointer) || '◎') + '</button>'
+    + '<button type="button" class="viz-phi-shot" title="截图" aria-label="截图">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.camera) || '▣') + '</button>'
+    + '<button type="button" class="viz-phi-undo" hidden title="撤销" aria-label="撤销">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.undo) || '↶') + '</button>'
+    + '<button type="button" class="viz-phi-stop" hidden title="停止" aria-label="停止">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.stop) || '■') + '</button>'
+    + '<button type="button" class="viz-phi-send" title="发送" aria-label="发送">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.send) || '➤') + '</button>'
     + '</div>'
     + '</div>'
     + '</div>';
@@ -775,8 +783,25 @@ function _vizPhiCreateMount(st, anchor) {
     fold: root.querySelector('.viz-phi-fold'),
     petDestroy: null,
     pos: null,
+    snapTimer: 0,
+    panelObserver: null,
     suppressClick: false,
   };
+
+  // 对话窗高度随消息增长：长高时重算贴边位置（只挪窗，不挪 Φ），
+  // 否则右下角往上开的窗口会一直按初始高度定位，内容一多就压到 Φ 上。
+  if (typeof ResizeObserver === 'function' && mount.window) {
+    try {
+      mount.panelObserver = new ResizeObserver(() => {
+        if (!mount.root || !mount.root.isConnected) return;
+        const liveUi = _vizPhiUiSlot(_vizPhiState(mount.vizId), mount.scope);
+        if (liveUi.collapsed) return;
+        const pet = mount.pos || _vizPhiMountPos(mount);
+        if (pet) _vizPhiApplyPanelPos(mount, pet, false);
+      });
+      mount.panelObserver.observe(mount.window);
+    } catch (e) { /* 旧环境：长高不追位 */ }
+  }
 
   if (mount.petEl && typeof window !== 'undefined' && window.PhiPet && typeof window.PhiPet.init === 'function') {
     try { mount.petDestroy = window.PhiPet.init(mount.petEl); } catch (e) { /* 形象降级 */ }
@@ -797,6 +822,8 @@ function _vizPhiCreateMount(st, anchor) {
 
 function _vizPhiDestroyMount(mount) {
   if (!mount) return;
+  _vizPhiCancelSnapAnim(mount);
+  try { if (mount.panelObserver) mount.panelObserver.disconnect(); } catch (e) { /* 已断开 */ }
   try { if (typeof mount.petDestroy === 'function') mount.petDestroy(); } catch (e) { /* 已销毁 */ }
   try { if (mount.root && mount.root.parentNode) mount.root.parentNode.removeChild(mount.root); } catch (e) { /* 已移除 */ }
   _vizPhiMounts.delete(mount.key);
@@ -853,6 +880,7 @@ function _vizPhiBindMount(mount) {
       ev.preventDefault();
       _vizPhiSubmit(mount);
     });
+    mount.input.addEventListener('input', () => _vizPhiGrowInput(mount.input));
   }
   _vizPhiBindPetDrag(mount);
   _vizPhiBindHeadDrag(mount);
@@ -868,29 +896,53 @@ function _vizPhiBindPetDrag(mount) {
   pet.addEventListener('pointerdown', (event) => {
     if (event.button != null && event.button !== 0) return;
     event.preventDefault();
+    _vizPhiCancelSnapAnim(mount);
     const startX = event.clientX;
     const startY = event.clientY;
     const pos = _vizPhiMountPos(mount);
+    const pointerId = event.pointerId;
     moved = false;
+    // 指针捕获：拖动会经过可视化 iframe，不捕获的话 pointermove 会被 iframe
+    // 吃掉，Φ 拖到画布上就“卡住”不跟手（真机踩到）。捕获后事件仍回这里。
+    const capture = () => {
+      try { if (pet.setPointerCapture && pointerId != null) pet.setPointerCapture(pointerId); } catch (e) { /* 合成事件 */ }
+    };
+    const release = () => {
+      try {
+        if (pet.releasePointerCapture && pet.hasPointerCapture && pet.hasPointerCapture(pointerId)) {
+          pet.releasePointerCapture(pointerId);
+        }
+      } catch (e) { /* 已释放 */ }
+    };
+    let finished = false;
+    const finish = (toggle) => {
+      if (finished) return;
+      finished = true;
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finishUp);
+      window.removeEventListener('pointercancel', finishCancel);
+      release();
+      if (moved) _vizPhiDropSnap(mount);
+      // 点击（没拖动）＝折叠/展开。放在 pointerup 而不是 click：pointerdown 的
+      // preventDefault 会抑制随后的兼容 click（真机验证时点 Φ 没反应）。
+      else if (toggle) _vizPhiToggleCollapse(mount);
+      moved = false;
+    };
+    const finishUp = () => finish(true);
+    const finishCancel = () => finish(false);
+    const finishLost = () => finish(false);
     const move = (ev) => {
       const dx = ev.clientX - startX;
       const dy = ev.clientY - startY;
-      if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      if (!moved && Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      if (!moved) return;
       _vizPhiSetMountPos(mount, pos.x + dx, pos.y + dy, false);
     };
-    const up = () => {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
-      if (moved) _vizPhiSaveState(_vizPhiState(mount.vizId));
-      // 点击（没拖动）＝折叠/展开。放在 pointerup 而不是 click：pointerdown 的
-      // preventDefault 会抑制随后的兼容 click（真机验证时点 Φ 没反应）。
-      else _vizPhiToggleCollapse(mount);
-      moved = false;
-    };
+    capture();
+    pet.addEventListener('lostpointercapture', finishLost, { once: true });
     window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up, { once: true });
-    window.addEventListener('pointercancel', up);
+    window.addEventListener('pointerup', finishUp, { once: true });
+    window.addEventListener('pointercancel', finishCancel);
   });
 }
 
@@ -900,21 +952,48 @@ function _vizPhiBindHeadDrag(mount) {
   head.addEventListener('pointerdown', (event) => {
     if (event.target.closest('button')) return;
     event.preventDefault();
+    _vizPhiCancelSnapAnim(mount);
     const startX = event.clientX;
     const startY = event.clientY;
     const pos = _vizPhiMountPos(mount);
-    const move = (ev) => {
-      _vizPhiSetMountPos(mount, pos.x + (ev.clientX - startX), pos.y + (ev.clientY - startY), false);
+    const pointerId = event.pointerId;
+    let moved = false;
+    const capture = () => {
+      try { if (head.setPointerCapture && pointerId != null) head.setPointerCapture(pointerId); } catch (e) { /* 合成事件 */ }
     };
-    const up = () => {
+    const release = () => {
+      try {
+        if (head.releasePointerCapture && head.hasPointerCapture && head.hasPointerCapture(pointerId)) {
+          head.releasePointerCapture(pointerId);
+        }
+      } catch (e) { /* 已释放 */ }
+    };
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
       window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
-      _vizPhiSaveState(_vizPhiState(mount.vizId));
+      window.removeEventListener('pointerup', finishUp);
+      window.removeEventListener('pointercancel', finishCancel);
+      release();
+      if (moved) _vizPhiDropSnap(mount);
+      moved = false;
     };
+    const finishUp = () => finish();
+    const finishCancel = () => finish();
+    const finishLost = () => finish();
+    const move = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      if (!moved) return;
+      _vizPhiSetMountPos(mount, pos.x + dx, pos.y + dy, false);
+    };
+    capture();
+    head.addEventListener('lostpointercapture', finishLost, { once: true });
     window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up, { once: true });
-    window.addEventListener('pointercancel', up);
+    window.addEventListener('pointerup', finishUp, { once: true });
+    window.addEventListener('pointercancel', finishCancel);
   });
 }
 
@@ -935,15 +1014,17 @@ function _vizPhiApplyCollapse(mount, ui) {
   mount.root.classList.toggle('is-collapsed', collapsed);
   mount.root.classList.toggle('is-expanded', !collapsed);
   if (mount.fold) {
-    mount.fold.title = collapsed ? '展开对话窗' : '折叠成只剩 Φ';
+    mount.fold.title = collapsed ? '展开' : '折叠';
     mount.fold.setAttribute('aria-label', collapsed ? '展开' : '折叠');
     mount.fold.textContent = collapsed ? '+' : '–';
   }
 }
 
-// ===== 位置：默认贴场景右下角；拖过就记绝对坐标（视口内夹紧） =====
+// ===== 位置：Φ 是锚点（默认贴场景右下角）；对话窗贴着 Φ 朝视口内侧打开 =====
+// 坐标统一记 Φ 的左上角（ui.x/ui.y）：展开/收起只改对话窗，不挪 Φ。
+// 吸附：松手时在阈值内吸到锚点（画布卡片 / 视口）的四边与四角。
 function vizPhiClampPlacement(x, y, w, h, vw, vh, margin) {
-  const m = Number.isFinite(Number(margin)) ? Number(margin) : 8;
+  const m = Number.isFinite(Number(margin)) ? Number(margin) : VIZ_PHI_EDGE_MARGIN;
   const width = Math.max(1, Number(w) || 1);
   const height = Math.max(1, Number(h) || 1);
   const viewW = Math.max(m * 2 + width, Number(vw) || width + m * 2);
@@ -975,65 +1056,222 @@ function _vizPhiAnchorRect(mount) {
   return null;
 }
 
-function _vizPhiMountPos(mount) {
-  const st = _vizPhiState(mount.vizId);
-  const ui = _vizPhiUiSlot(st, mount.scope);
-  if (mount.pos) return mount.pos;
-  if (ui.x != null && ui.y != null) return { x: ui.x, y: ui.y };
-  return _vizPhiDefaultPos(mount, ui.collapsed);
+// 默认位置只看 Φ 自己：画布卡片贴卡片右下角；节点全屏/可视化全屏/窄屏贴视口
+// 右下角。绝不能按对话窗尺寸算——那样展开时 Φ 会跟着窗口变大被推走。
+function vizPhiDefaultPetPlacement(cardRect, vw, vh, margin) {
+  const m = Number.isFinite(Number(margin)) ? Number(margin) : VIZ_PHI_EDGE_MARGIN;
+  const size = VIZ_PHI_PET_SIZE;
+  const viewW = Math.max(m * 2 + size, Number(vw) || size + m * 2);
+  const viewH = Math.max(m * 2 + size, Number(vh) || size + m * 2);
+  const rect = cardRect && cardRect.width > 0 && cardRect.height > 0 ? cardRect : null;
+  const x = rect ? Number(rect.right) - size - m : viewW - size - m;
+  const y = rect ? Number(rect.bottom) - size - m : viewH - size - m;
+  return vizPhiClampPlacement(x, y, size, size, viewW, viewH, m);
 }
 
-function _vizPhiDefaultPos(mount, collapsed) {
-  const { vw, vh } = _vizPhiViewport();
-  const measuredW = mount && mount.window && mount.window.offsetWidth;
-  const measuredH = mount && mount.window && mount.window.offsetHeight;
-  const w = collapsed ? VIZ_PHI_PET_SIZE : (measuredW || VIZ_PHI_WIN_W);
-  const h = collapsed ? VIZ_PHI_PET_SIZE : (measuredH || VIZ_PHI_WIN_H);
-  // 默认位置：只有画布卡片（card）贴自己的右下角；节点全屏/可视化全屏是整块版面，
-  // 贴视口右下角——否则内容较矮时窗口会被算到顶部，盖住卡片工具栏（第 3 期真机踩到：
-  // 全屏里的「新标签页打开」被 .viz-phi-msgs 挡住点不到）。
-  const rect = (mount && mount.scope === 'card') ? _vizPhiAnchorRect(mount) : null;
-  let x, y;
-  if (rect && rect.width > 0) {
-    x = rect.right - w - 12;
-    y = rect.bottom - h - 12;
-  } else {
-    x = vw - w - 16;
-    y = vh - h - 16;
+// 对话窗贴着 Φ 打开：优先选「朝锚点中心」的一侧（右下角就向左上开，形成
+// 气泡感），该侧放不下再换边，两侧都放不下选空间大的。与 Φ 同侧边对齐，
+// 上下留 VIZ_PHI_PANEL_GAP。最后只在视口内夹紧，永不反过来推 Φ。
+// preferRight/preferDown 不传时退回纯空间判断。
+function vizPhiPanelPlacement(petX, petY, panelW, panelH, vw, vh, margin, gap, preferRight, preferDown) {
+  const m = Number.isFinite(Number(margin)) ? Number(margin) : VIZ_PHI_EDGE_MARGIN;
+  const g = Number.isFinite(Number(gap)) ? Number(gap) : VIZ_PHI_PANEL_GAP;
+  const size = VIZ_PHI_PET_SIZE;
+  const width = Math.max(1, Number(panelW) || VIZ_PHI_WIN_W);
+  const height = Math.max(1, Number(panelH) || VIZ_PHI_WIN_H);
+  const viewW = Math.max(m * 2 + size, Number(vw) || width + m * 2);
+  const viewH = Math.max(m * 2 + size, Number(vh) || height + m * 2);
+  const x0 = Number.isFinite(Number(petX)) ? Number(petX) : 0;
+  const y0 = Number.isFinite(Number(petY)) ? Number(petY) : 0;
+  const spaceLeft = x0 - g - m;
+  const spaceRight = viewW - (x0 + size) - g - m;
+  const spaceTop = y0 - g - m;
+  const spaceBottom = viewH - (y0 + size) - g - m;
+  let openRight;
+  if (preferRight === true && spaceRight >= width) openRight = true;
+  else if (preferRight === false && spaceLeft >= width) openRight = false;
+  else if (spaceRight >= width) openRight = true;
+  else if (spaceLeft >= width) openRight = false;
+  else openRight = spaceRight >= spaceLeft;
+  let openDown;
+  if (preferDown === true && spaceBottom >= height) openDown = true;
+  else if (preferDown === false && spaceTop >= height) openDown = false;
+  else if (spaceBottom >= height) openDown = true;
+  else if (spaceTop >= height) openDown = false;
+  else openDown = spaceBottom >= spaceTop;
+  let x = openRight ? x0 : (x0 + size - width);
+  let y = openDown ? (y0 + size + g) : (y0 - g - height);
+  const maxX = Math.max(m, viewW - width - m);
+  const maxY = Math.max(m, viewH - height - m);
+  x = Math.min(Math.max(x, m), maxX);
+  y = Math.min(Math.max(y, m), maxY);
+  return { x: Math.round(x), y: Math.round(y), right: openRight, down: openDown };
+}
+
+// 松手吸附：视口四边永远参与；画布卡片（card 场景）的四边也参与。目标超出
+// 视口可放范围就跳过，避免把 Φ 吸到屏幕外。x/y 都是 Φ 的左上角。
+function vizPhiSnapPlacement(x, y, w, h, vw, vh, margin, threshold, rect) {
+  const m = Number.isFinite(Number(margin)) ? Number(margin) : VIZ_PHI_EDGE_MARGIN;
+  const t = Number.isFinite(Number(threshold)) ? Number(threshold) : VIZ_PHI_SNAP_PX;
+  const width = Math.max(1, Number(w) || 1);
+  const height = Math.max(1, Number(h) || 1);
+  const viewW = Math.max(m * 2 + width, Number(vw) || width + m * 2);
+  const viewH = Math.max(m * 2 + height, Number(vh) || height + m * 2);
+  const maxX = Math.max(m, viewW - width - m);
+  const maxY = Math.max(m, viewH - height - m);
+  const xs = [m, maxX];
+  const ys = [m, maxY];
+  if (rect && rect.width > 0 && rect.height > 0) {
+    xs.push(Number(rect.left) + m, Number(rect.right) - width - m);
+    ys.push(Number(rect.top) + m, Number(rect.bottom) - height - m);
   }
-  return vizPhiClampPlacement(x, y, w, h, vw, vh, 8);
+  const pick = (value, list, min, max) => {
+    let best = null;
+    let bestDist = t;
+    for (let i = 0; i < list.length; i++) {
+      const target = list[i];
+      if (!Number.isFinite(target)) continue;
+      if (target < min - 0.5 || target > max + 0.5) continue;
+      const dist = Math.abs(value - target);
+      if (dist <= bestDist) { best = target; bestDist = dist; }
+    }
+    return best;
+  };
+  const rawX = Number.isFinite(Number(x)) ? Number(x) : 0;
+  const rawY = Number.isFinite(Number(y)) ? Number(y) : 0;
+  const sx = pick(rawX, xs, m, maxX);
+  const sy = pick(rawY, ys, m, maxY);
+  return {
+    x: Math.round(sx == null ? rawX : sx),
+    y: Math.round(sy == null ? rawY : sy),
+    snappedX: sx != null,
+    snappedY: sy != null,
+  };
 }
 
-function _vizPhiSetMountPos(mount, x, y, persist) {
-  if (!mount) return;
+function _vizPhiDefaultPos(mount) {
+  const { vw, vh } = _vizPhiViewport();
+  // 窄屏不要按卡片算：对话窗吸底时卡片底边可能已在视口外，Φ 会被算到屏幕外。
+  const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
+  const rect = (mount && mount.scope === 'card') ? _vizPhiAnchorRect(mount) : null;
+  return vizPhiDefaultPetPlacement(narrow ? null : rect, vw, vh, VIZ_PHI_EDGE_MARGIN);
+}
+
+function _vizPhiMountPos(mount) {
+  if (!mount) return { x: 0, y: 0 };
   const st = _vizPhiState(mount.vizId);
   const ui = _vizPhiUiSlot(st, mount.scope);
-  const collapsed = !!ui.collapsed;
+  if (ui.x != null && ui.y != null) {
+    const { vw, vh } = _vizPhiViewport();
+    return vizPhiClampPlacement(ui.x, ui.y, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, VIZ_PHI_EDGE_MARGIN);
+  }
+  return _vizPhiDefaultPos(mount);
+}
+
+function _vizPhiSnapMountPos(mount, x, y) {
   const { vw, vh } = _vizPhiViewport();
-  const w = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetWidth || VIZ_PHI_WIN_W);
-  const h = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetHeight || VIZ_PHI_WIN_H);
-  const pos = vizPhiClampPlacement(x, y, w, h, vw, vh, 8);
+  const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
+  const rect = (!narrow && mount && mount.scope === 'card') ? _vizPhiAnchorRect(mount) : null;
+  const cardRect = (rect && rect.width > 0 && rect.height > 0) ? rect : null;
+  return vizPhiSnapPlacement(
+    x, y, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh,
+    VIZ_PHI_EDGE_MARGIN, VIZ_PHI_SNAP_PX, cardRect
+  );
+}
+
+function _vizPhiApplyPetPos(mount, pos) {
+  if (!mount || !mount.petWrap || !pos) return;
+  mount.petWrap.style.left = pos.x + 'px';
+  mount.petWrap.style.top = pos.y + 'px';
+}
+
+// 气泡朝向：往锚点（画布卡片 / 视口）中心那一侧开，右下角的 Φ 就向左上冒泡。
+// 该侧放不下时 vizPhiPanelPlacement 会自动换边，这里只是偏好。
+function _vizPhiPanelPreference(mount, petPos) {
+  const { vw, vh } = _vizPhiViewport();
+  const rect = _vizPhiAnchorRect(mount);
+  const useRect = !!(rect && rect.width > 0 && rect.height > 0);
+  const centerX = useRect ? (rect.left + rect.width / 2) : vw / 2;
+  const centerY = useRect ? (rect.top + rect.height / 2) : vh / 2;
+  return {
+    preferRight: (petPos.x + VIZ_PHI_PET_SIZE / 2) < centerX,
+    preferDown: (petPos.y + VIZ_PHI_PET_SIZE / 2) < centerY,
+  };
+}
+
+function _vizPhiApplyPanelPos(mount, petPos, collapsed) {
+  if (!mount || !mount.window) return;
+  // 窄屏对话窗走 CSS 底部浮层：不写内联坐标，拖动只挪 Φ。
+  const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
+  if (narrow) {
+    mount.window.style.left = '';
+    mount.window.style.top = '';
+    return;
+  }
+  if (collapsed) return;
+  const { vw, vh } = _vizPhiViewport();
+  const w = mount.window.offsetWidth || VIZ_PHI_WIN_W;
+  const h = mount.window.offsetHeight || VIZ_PHI_WIN_H;
+  const pref = _vizPhiPanelPreference(mount, petPos);
+  const pos = vizPhiPanelPlacement(
+    petPos.x, petPos.y, w, h, vw, vh,
+    VIZ_PHI_EDGE_MARGIN, VIZ_PHI_PANEL_GAP, pref.preferRight, pref.preferDown
+  );
+  mount.window.style.left = pos.x + 'px';
+  mount.window.style.top = pos.y + 'px';
+}
+
+// 拖动/松手吸附共用的落点更新：只动 Φ 的坐标，窗口由 _vizPhiApplyPanelPos 跟随。
+function _vizPhiSetMountPos(mount, x, y, persist) {
+  if (!mount) return { x: 0, y: 0 };
+  const st = _vizPhiState(mount.vizId);
+  const ui = _vizPhiUiSlot(st, mount.scope);
+  const { vw, vh } = _vizPhiViewport();
+  const pos = vizPhiClampPlacement(x, y, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, VIZ_PHI_EDGE_MARGIN);
   ui.x = pos.x;
   ui.y = pos.y;
   mount.pos = pos;
-  if (!collapsed && mount.window) {
-    // 窄屏对话窗走 CSS 底部浮层：拖动只挪 Φ，不把窗口拽出吸底布局。
-    const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
-    if (!narrow) {
-      mount.window.style.left = pos.x + 'px';
-      mount.window.style.top = pos.y + 'px';
-    }
-  }
-  const pet = vizPhiClampPlacement(
-    collapsed ? pos.x : pos.x + 2,
-    collapsed ? pos.y : pos.y + 2,
-    VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6
-  );
-  if (mount.petWrap) {
-    mount.petWrap.style.left = pet.x + 'px';
-    mount.petWrap.style.top = pet.y + 'px';
-  }
+  _vizPhiApplyPetPos(mount, pos);
+  if (!ui.collapsed) _vizPhiApplyPanelPos(mount, pos, false);
   if (persist) _vizPhiSaveState(st);
+  return pos;
+}
+
+function _vizPhiCancelSnapAnim(mount) {
+  if (!mount || !mount.root) return;
+  if (mount.snapTimer) {
+    try { clearTimeout(mount.snapTimer); } catch (e) { /* 已结束 */ }
+    mount.snapTimer = 0;
+  }
+  try { mount.root.classList.remove('is-snapping'); } catch (e) { /* 已卸载 */ }
+}
+
+function _vizPhiAnimateSnap(mount, pos) {
+  if (!mount || !mount.root) return;
+  _vizPhiCancelSnapAnim(mount);
+  try { mount.root.classList.add('is-snapping'); } catch (e) { /* 已卸载 */ }
+  try { void mount.root.offsetWidth; } catch (e) { /* 强制样式刷新，让过渡从当前坐标开始 */ }
+  _vizPhiSetMountPos(mount, pos.x, pos.y, false);
+  const done = () => {
+    if (!mount || !mount.root) return;
+    mount.snapTimer = 0;
+    try { mount.root.classList.remove('is-snapping'); } catch (e) { /* 已卸载 */ }
+  };
+  if (typeof setTimeout === 'function') mount.snapTimer = setTimeout(done, 200); else done();
+}
+
+// 松手时吸到最近的边/角；拖过但没吸到就按普通落点保存。
+function _vizPhiDropSnap(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const cur = _vizPhiMountPos(mount);
+  const snapped = _vizPhiSnapMountPos(mount, cur.x, cur.y);
+  if (snapped.x === cur.x && snapped.y === cur.y) {
+    _vizPhiSaveState(st);
+    return;
+  }
+  _vizPhiAnimateSnap(mount, snapped);
+  _vizPhiSaveState(st);
 }
 
 function _vizPhiPlaceMount(mount) {
@@ -1055,38 +1293,7 @@ function _vizPhiPlaceMount(mount) {
   }
   const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
   mount.root.classList.toggle('is-narrow', narrow);
-  if (narrow) {
-    // 窄屏：对话窗走 CSS 底部浮层；拖动过的 Φ 仍按内联坐标走，不被吸回。
-    if (mount.window) {
-      mount.window.style.left = '';
-      mount.window.style.top = '';
-    }
-    const { vw, vh } = _vizPhiViewport();
-    if (ui.x != null && ui.y != null) {
-      // 窄屏只保留 Φ 的自定义位置；对话窗固定吸底，不设内联 left/top。
-      const pos = vizPhiClampPlacement(ui.x, ui.y, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6);
-      mount.pos = pos;
-      if (mount.petWrap) {
-        mount.petWrap.style.left = pos.x + 'px';
-        mount.petWrap.style.top = pos.y + 'px';
-      }
-      return;
-    }
-    if (!mount.petWrap) return;
-    let px = vw - VIZ_PHI_PET_SIZE - 10;
-    let py = vh - VIZ_PHI_PET_SIZE - 12;
-    if (!collapsed && mount.window && mount.window.getBoundingClientRect) {
-      const wr = mount.window.getBoundingClientRect();
-      if (wr.height > 0) {
-        px = Math.max(8, Math.min(vw - VIZ_PHI_PET_SIZE - 8, wr.right - VIZ_PHI_PET_SIZE - 8));
-        py = Math.max(8, wr.top - VIZ_PHI_PET_SIZE - 8);
-      }
-    }
-    const pet = vizPhiClampPlacement(px, py, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6);
-    mount.petWrap.style.left = pet.x + 'px';
-    mount.petWrap.style.top = pet.y + 'px';
-    return;
-  }
+  const { vw, vh } = _vizPhiViewport();
   const rect = _vizPhiAnchorRect(mount);
   // display:none / 尚未布局的卡片 rect 全 0：这时候不能退到视口右下角，否则隐藏
   // 容器里的旧卡片会在当前页面飘出一只 Φ。等下一次 scroll/resize/sync 再放出来。
@@ -1096,37 +1303,39 @@ function _vizPhiPlaceMount(mount) {
   }
   const custom = ui.x != null && ui.y != null;
   if (!custom && rect) {
-    const off = rect.bottom < -40 || rect.top > _vizPhiViewport().vh + 40;
+    const off = rect.bottom < -40 || rect.top > vh + 40;
     mount.root.style.visibility = off ? 'hidden' : '';
   } else {
     mount.root.style.visibility = '';
   }
-  if (custom) {
-    _vizPhiSetMountPos(mount, ui.x, ui.y, false);
-  } else if (mount.window) {
-    const w = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetWidth || VIZ_PHI_WIN_W);
-    const h = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetHeight || VIZ_PHI_WIN_H);
-    const { vw, vh } = _vizPhiViewport();
-    const base = _vizPhiDefaultPos(mount, collapsed);
-    const pos = vizPhiClampPlacement(base.x, base.y, w, h, vw, vh, 8);
-    mount.pos = pos;
-    if (!collapsed) {
-      mount.window.style.left = pos.x + 'px';
-      mount.window.style.top = pos.y + 'px';
-    } else {
+  let petPos = _vizPhiMountPos(mount);
+  mount.pos = petPos;
+  if (narrow) {
+    // 窄屏：对话窗吸底；没拖过的 Φ 展开时浮在窗口上方，折叠时回视口右下角。
+    if (mount.window) {
       mount.window.style.left = '';
       mount.window.style.top = '';
     }
-    const pet = vizPhiClampPlacement(
-      collapsed ? pos.x : pos.x + 2,
-      collapsed ? pos.y : pos.y + 2,
-      VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6
-    );
-    if (mount.petWrap) {
-      mount.petWrap.style.left = pet.x + 'px';
-      mount.petWrap.style.top = pet.y + 'px';
+    if (!custom && !collapsed && mount.window && mount.window.getBoundingClientRect) {
+      const wr = mount.window.getBoundingClientRect();
+      if (wr.height > 0) {
+        const px = Math.max(
+          VIZ_PHI_EDGE_MARGIN,
+          Math.min(vw - VIZ_PHI_PET_SIZE - VIZ_PHI_EDGE_MARGIN, wr.right - VIZ_PHI_PET_SIZE - VIZ_PHI_EDGE_MARGIN)
+        );
+        const py = Math.max(
+          VIZ_PHI_EDGE_MARGIN,
+          Math.min(vh - VIZ_PHI_PET_SIZE - VIZ_PHI_EDGE_MARGIN, wr.top - VIZ_PHI_PET_SIZE - VIZ_PHI_EDGE_MARGIN)
+        );
+        petPos = vizPhiClampPlacement(px, py, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, VIZ_PHI_EDGE_MARGIN);
+        mount.pos = petPos;
+      }
     }
+    _vizPhiApplyPetPos(mount, petPos);
+    return;
   }
+  _vizPhiApplyPetPos(mount, petPos);
+  _vizPhiApplyPanelPos(mount, petPos, collapsed);
 }
 
 function _vizPhiSchedulePlace() {
@@ -1221,17 +1430,19 @@ function _vizPhiRenderMount(mount, st) {
   _vizPhiRenderErrors(mount, st);
   _vizPhiRenderComposer(mount, st);
   _vizPhiSetPetMode(st, st.petMode || 'idle');
+  // 空态收起后窗口会随消息长高：重排后重新夹紧位置，别让底边跑出视口。
+  _vizPhiSchedulePlace();
 }
 
 function _vizPhiRenderMessages(mount, st) {
   const list = mount.msgs;
   if (!list) return;
+  list.hidden = false;
   list.innerHTML = '';
   if (!st.messages.length) {
-    const empty = document.createElement('div');
-    empty.className = 'viz-phi-empty';
-    empty.textContent = '可以问这张图；点「选择元素」把图上元素附给问题。';
-    list.appendChild(empty);
+    // 空态不写说明段（AGENTS.md UI 文案口径）：没消息就把消息区收起来，
+    // 只靠 placeholder 承担引导，窗口保持紧凑。
+    list.hidden = true;
     return;
   }
   st.messages.forEach((msg) => {
@@ -1299,7 +1510,7 @@ function _vizPhiRenderChips(mount, st) {
     main.type = 'button';
     main.className = 'viz-phi-chip-main';
     main.dataset.idx = String(idx);
-    main.title = chip.selector + (chip.alive === false ? '（元素已不存在）' : '（点击在图上高亮）');
+    main.title = chip.selector + (chip.alive === false ? '（已不存在）' : '');
     const tag = document.createElement('span');
     tag.className = 'viz-phi-chip-tag';
     tag.textContent = chip.tagName || 'ELEMENT';
@@ -1334,7 +1545,7 @@ function _vizPhiRenderShots(mount, st) {
     thumb.type = 'button';
     thumb.className = 'viz-phi-shot-thumb';
     thumb.dataset.idx = String(idx);
-    thumb.title = '点击重新标注这张截图';
+    thumb.title = '重新标注';
     const img = document.createElement('img');
     img.src = shot.dataUrl;
     img.alt = '截图附件';
@@ -1384,6 +1595,14 @@ function _vizPhiRenderErrors(mount, st) {
   });
 }
 
+function _vizPhiGrowInput(input) {
+  if (!input) return;
+  input.style.height = 'auto';
+  const max = 96;
+  input.style.height = Math.min(input.scrollHeight, max) + 'px';
+  input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
+}
+
 function _vizPhiRenderComposer(mount, st) {
   if (!mount) return;
   if (mount.send) mount.send.disabled = st.pending;
@@ -1394,7 +1613,8 @@ function _vizPhiRenderComposer(mount, st) {
   if (mount.shotBtn) {
     mount.shotBtn.disabled = st.pending || st.shotPending;
     mount.shotBtn.classList.toggle('busy', !!st.shotPending);
-    mount.shotBtn.title = st.shotPending ? '正在截图…' : '截图并标注';
+    mount.shotBtn.title = st.shotPending ? '正在截图…' : '截图';
+    mount.shotBtn.setAttribute('aria-label', mount.shotBtn.title);
   }
 }
 
@@ -1966,7 +2186,10 @@ async function _vizPhiSubmit(mount) {
   }
   const text = mount.input ? String(mount.input.value || '').trim() : '';
   if (!text) return;
-  if (mount.input) mount.input.value = '';
+  if (mount.input) {
+    mount.input.value = '';
+    _vizPhiGrowInput(mount.input);
+  }
   const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
   st.attachments = [];
   st.messages.push(_vizPhiUserMessage(st, text, 'qa', shots));

@@ -301,6 +301,78 @@ export function run() {
       return true;
     });
 
+    check('viz-phi：默认位置只按 Φ 算（展开不挪窝）', () => {
+      const card = { left: 100, top: 100, right: 900, bottom: 700, width: 800, height: 600 };
+      const a = sandbox.vizPhiDefaultPetPlacement(card, 1280, 800, 8);
+      if (a.x !== 900 - 86 - 8 || a.y !== 700 - 86 - 8) throw new Error('卡片右下角不符：' + JSON.stringify(a));
+      const b = sandbox.vizPhiDefaultPetPlacement(null, 1280, 800, 8);
+      if (b.x !== 1280 - 86 - 8 || b.y !== 800 - 86 - 8) throw new Error('视口右下角不符：' + JSON.stringify(b));
+      // 默认位置与对话窗尺寸无关：同样的卡片 + 两种窗口尺寸应得同一只 Φ 的位置。
+      const c = sandbox.vizPhiDefaultPetPlacement(card, 1280, 800, 8);
+      if (a.x !== c.x || a.y !== c.y) throw new Error('默认位置不应随窗口尺寸变化');
+      return true;
+    });
+
+    check('viz-phi：展开时窗口贴着 Φ 朝内侧开（不反推 Φ）', () => {
+      // 右下角的 Φ：窗口开在左上方，右/下边与 Φ 对齐、留 8px 竖缝。
+      const p = sandbox.vizPhiPanelPlacement(1280 - 86 - 8, 800 - 86 - 8, 340, 420, 1280, 800, 8, 8);
+      if (p.x !== 932 || p.y !== 278) throw new Error('右下角窗口位置不符：' + JSON.stringify(p));
+      if (p.right !== false || p.down !== false) throw new Error('右下角应往左上开');
+      if (p.y + 420 > 800 - 86 - 8) throw new Error('窗口不该压住 Φ');
+      // 左上角的 Φ：窗口开在右下方，左/上边与 Φ 对齐。
+      const q = sandbox.vizPhiPanelPlacement(8, 8, 340, 420, 1280, 800, 8, 8);
+      if (q.x !== 8 || q.y !== 8 + 86 + 8) throw new Error('左上角窗口位置不符：' + JSON.stringify(q));
+      if (q.right !== true || q.down !== true) throw new Error('左上角应往右下开');
+      // 窗口再高也只在视口内夹紧，不会改 Φ 的坐标。
+      const t = sandbox.vizPhiPanelPlacement(600, 700, 340, 420, 1280, 800, 8, 8);
+      if (t.x < 8 || t.x + 340 > 1280 - 8 || t.y < 8 || t.y + 420 > 800 - 8) {
+        throw new Error('窗口越出视口：' + JSON.stringify(t));
+      }
+      // 气泡朝向：两侧都放得下时，按偏好朝锚点中心开（右下角 Φ 向左上冒泡）。
+      const pref = sandbox.vizPhiPanelPlacement(700, 450, 340, 420, 1280, 1000, 8, 8, false, false);
+      if (pref.x !== 700 + 86 - 340 || pref.y !== 450 - 8 - 420) {
+        throw new Error('偏好左上时未朝内开：' + JSON.stringify(pref));
+      }
+      if (pref.right !== false || pref.down !== false) throw new Error('偏好左上时方向不符');
+      const pref2 = sandbox.vizPhiPanelPlacement(700, 450, 340, 420, 1280, 1000, 8, 8, true, true);
+      if (pref2.x !== 700 || pref2.y !== 450 + 86 + 8) {
+        throw new Error('偏好右下时未朝内开：' + JSON.stringify(pref2));
+      }
+      // 偏好侧放不下时自动换边（不能用偏好把窗口顶出视口）。
+      const fallback = sandbox.vizPhiPanelPlacement(700, 450, 340, 420, 900, 1000, 8, 8, true, false);
+      if (fallback.right !== false || fallback.x !== 700 + 86 - 340) {
+        throw new Error('右侧放不下应换左边：' + JSON.stringify(fallback));
+      }
+      return true;
+    });
+
+    check('viz-phi：松手吸附（阈值内吸齐视口/卡片边角，阈值外不动）', () => {
+      const m = 8;
+      const t = 28;
+      const nearCorner = sandbox.vizPhiSnapPlacement(
+        1280 - 86 - 30, 800 - 86 - 30, 86, 86, 1280, 800, m, t, null
+      );
+      if (nearCorner.x !== 1280 - 86 - m || nearCorner.y !== 800 - 86 - m) {
+        throw new Error('右下角未吸附：' + JSON.stringify(nearCorner));
+      }
+      if (!nearCorner.snappedX || !nearCorner.snappedY) throw new Error('吸附标记缺失');
+      const free = sandbox.vizPhiSnapPlacement(400, 300, 86, 86, 1280, 800, m, t, null);
+      if (free.x !== 400 || free.y !== 300) throw new Error('离边过半仍被吸走：' + JSON.stringify(free));
+      if (free.snappedX || free.snappedY) throw new Error('自由位置不应标记吸附');
+      const card = { left: 100, top: 100, right: 900, bottom: 700, width: 800, height: 600 };
+      const nearCard = sandbox.vizPhiSnapPlacement(900 - 86 - 20, 100 + 20, 86, 86, 1280, 800, m, t, card);
+      if (nearCard.x !== 900 - 86 - m || nearCard.y !== 100 + m) {
+        throw new Error('卡片边角未吸附：' + JSON.stringify(nearCard));
+      }
+      // 卡片右/下边已在视口外时跳过，不把 Φ 吸出屏幕。
+      const offCard = { left: 1200, top: 700, right: 1600, bottom: 1000, width: 400, height: 300 };
+      const noOff = sandbox.vizPhiSnapPlacement(1000, 600, 86, 86, 1280, 800, m, t, offCard);
+      if (noOff.x !== 1000 || noOff.y !== 600) {
+        throw new Error('卡片边在视口外时不该吸出屏幕：' + JSON.stringify(noOff));
+      }
+      return true;
+    });
+
     check('viz-phi：位置/折叠按「vizId + 场景」落盘（card/nodefs/fullscreen 各记各的）', () => {
       const vizId = 'viz-smoke-ui';
       cleanupKeys.push(sandbox.vizPhiStorageKey(vizId));
@@ -341,7 +413,7 @@ export function run() {
       return true;
     });
 
-    check('viz-phi：常驻契约（每卡一只/无工具栏入口/共用形象/折叠/自动挂载）', () => {
+    check('viz-phi：常驻契约（每卡一只/无工具栏入口/共用形象/默认折叠/磨砂底/自动挂载）', () => {
       const viz = read('viz-phi.js');
       for (const needle of [
         'viz-phi-assist',
@@ -351,7 +423,8 @@ export function run() {
         'is-collapsed',
         'vizPhiSyncMounts',
         'MutationObserver',
-        'collapsed: false',
+        'collapsed: true',
+        'aurora-glass aurora-glass--dialog',
       ]) {
         if (!viz.includes(needle)) throw new Error('常驻助手缺契约片段：' + needle);
       }

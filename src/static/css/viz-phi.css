@@ -1,8 +1,9 @@
 /* ===== Φ 可视化助手（2026-12-13，第 2.5 期：常驻形态） =====
    每张可视化旁一只常驻 Φ：形象 + 对话窗（同一套 .phi-pet 动画）。对话窗不再是
    全局单例，而是每张卡片/每个场景各挂一份（viz-phi.js 的 .viz-phi-assist 层）。
-   底色/磨砂沿用 .aurora-glass--panel（本文件不要给面板写 background 简写，
-   会盖掉极光层——同 .viz-fullscreen-bar 的既有注释）。
+   底色/磨砂走 .aurora-glass aurora-glass--dialog（viz-phi.js 创建时挂类，本文件不要
+   给面板写 background 简写，会盖掉极光层——同 .viz-fullscreen-bar 的既有注释）。
+   对话窗默认折叠（只露 Φ，2026-12-13 用户拍板），点 Φ 展开。
    层级：常驻层必须压过节点全屏（--z-graph-modal 12000）与可视化全屏（--z-max 99999）。 */
 .viz-phi-panel {
   position: fixed;
@@ -54,14 +55,16 @@ body:has(.settings-overlay.show) .viz-phi-assist {
    外层负责定位/拖拽，内层 .phi-pet 只负责动画。 */
 .viz-phi-pet {
   position: absolute;
-  width: 56px;
-  height: 56px;
-  font-size: 52px;
+  /* 86px ＝ 主页面桌宠 108px 的 80%（用户拍板）；font-size 跟主页面同比例
+     （100/108），0.13em 的代码符号才会跟着放大。 */
+  width: 86px;
+  height: 86px;
+  font-size: 80px;
   pointer-events: auto;
   cursor: grab;
   user-select: none;
-  /* 必须压在对话窗之上：展开时 Φ 站在窗口左上角（头部让出 62px），
-     不抬层级就会被后面 DOM 的 .viz-phi-panel 盖住，点不到、也看不见。 */
+  /* Φ 常驻在对话窗外侧（展开也不挪窝）。仍抬到窗口之上：视口很矮时窗口夹紧后
+     可能与 Φ 重叠，不能让窗口盖住 Φ。 */
   z-index: 3;
   filter: drop-shadow(0 4px 10px rgba(2, 6, 23, 0.4));
   transition: filter 180ms ease;
@@ -80,14 +83,18 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 .viz-phi-pet .phi-eyes-x {
   pointer-events: none;
 }
-/* 展开时 Φ 站在对话窗左上角，标题让出位置；折叠时窗口消失，只剩 Φ。 */
+/* Φ 在窗口外侧的角上，头部不再给形象留 92px；整条头部都可拖。 */
 .viz-phi-assist .viz-phi-head {
-  padding-left: 62px;
-  min-height: 52px;
   cursor: grab;
 }
 .viz-phi-assist .viz-phi-head:active {
   cursor: grabbing;
+}
+/* 松手吸附的短过渡：只在 is-snapping 的几百毫秒里生效，拖动/重排不拖泥带水。
+   Φ 与窗口一起滑到吸附位，避免两者短暂错位。 */
+.viz-phi-assist.is-snapping .viz-phi-pet,
+.viz-phi-assist.is-snapping .viz-phi-panel {
+  transition: left 160ms var(--ease-out), top 160ms var(--ease-out);
 }
 @keyframes vizPhiIn {
   from { opacity: 0; transform: translateY(6px) scale(0.985); }
@@ -228,7 +235,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   overflow-y: auto;
 }
 
-/* 消息区：空态一两行说明；有消息时滚动。 */
+/* 消息区：有消息才出现；空态不写说明段，窗口保持紧凑。 */
 .viz-phi-msgs {
   flex: 1 1 auto;
   min-height: 96px;
@@ -239,12 +246,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   flex-direction: column;
   gap: 8px;
 }
-.viz-phi-empty {
-  color: var(--text-secondary);
-  font-size: var(--fs-sm);
-  line-height: 1.6;
-  padding: 8px 2px;
-}
+.viz-phi-msgs[hidden] { display: none; }
 .viz-phi-msg {
   border-radius: var(--r-md);
   padding: 7px 9px;
@@ -378,12 +380,10 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   color: var(--danger-fg);
 }
 
-/* 输入区：textarea 与按钮同排。 */
+/* 输入区：与面板连成一块，不再用分隔线切成「下半块」。 */
 .viz-phi-compose {
-  border-top: 1px solid var(--viz-toolbar-border);
   padding: 8px 10px 10px;
   flex: none;
-  background: var(--surface-1);
 }
 .viz-phi-input {
   width: 100%;
@@ -396,6 +396,9 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   font-size: var(--fs-md);
   line-height: 1.55;
   padding: 7px 9px;
+  min-height: 34px;
+  max-height: 96px;
+  overflow-y: auto;
   outline: none;
   transition: border-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
 }
@@ -409,29 +412,29 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: 7px;
+  margin-top: 6px;
 }
+/* 动作区只留图标（2026-12-13 用户拍板），文字走 title/aria-label。 */
 .viz-phi-pick,
 .viz-phi-shot,
 .viz-phi-undo,
 .viz-phi-stop,
 .viz-phi-send {
+  width: 30px;
+  height: 30px;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
   border-radius: var(--r-md);
-  font-size: var(--fs-sm);
-  padding: 5px 11px;
+  padding: 0;
   cursor: pointer;
   transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
 }
 .viz-phi-pick {
-  margin-right: auto;
   border: 1px solid var(--viz-btn-border);
   background: transparent;
   color: var(--text-secondary);
 }
-.viz-phi-pick svg { width: 13px; height: 13px; display: block; }
 .viz-phi-pick:hover { background: var(--viz-btn-bg); color: var(--text-primary); }
 .viz-phi-pick.active {
   background: var(--viz-btn-bg);
@@ -440,11 +443,11 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 }
 /* 截图（第 4 期）：与「选择元素」同为采集工具，样式同源；右侧是发送簇。 */
 .viz-phi-shot {
+  margin-right: auto;
   border: 1px solid var(--viz-btn-border);
   background: transparent;
   color: var(--text-secondary);
 }
-.viz-phi-shot svg { width: 13px; height: 13px; display: block; }
 .viz-phi-shot:hover { background: var(--viz-btn-bg); color: var(--text-primary); }
 .viz-phi-shot.busy { opacity: 0.6; }
 .viz-phi-shot:disabled { opacity: 0.5; cursor: default; }
@@ -465,10 +468,14 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   border: 1px solid var(--accent);
   background: var(--viz-btn-bg);
   color: var(--accent);
-  font-weight: 600;
 }
 .viz-phi-send:hover { filter: brightness(1.08); }
 .viz-phi-send:disabled { opacity: 0.55; cursor: default; }
+.viz-phi-pick svg,
+.viz-phi-shot svg,
+.viz-phi-undo svg,
+.viz-phi-stop svg,
+.viz-phi-send svg { width: 15px; height: 15px; display: block; }
 
 /* 截图附件缩略图条（第 4 期）：输入框上方，点击缩略图可重新标注。 */
 .viz-phi-shots {
@@ -605,10 +612,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   .viz-phi-chip-text { max-width: 120px; }
 }
 
-/* 浅色主题下输入区/标签的对比度补偿（极光面板本身偏亮）。 */
-html[data-theme="light"] .viz-phi-compose {
-  background: rgba(255, 255, 255, 0.42);
-}
+/* 浅色主题下输入框的对比度补偿（极光面板本身偏亮）。 */
 html[data-theme="light"] .viz-phi-input {
   background: rgba(255, 255, 255, 0.72);
 }

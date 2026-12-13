@@ -6,7 +6,30 @@
 <title>PhyMathia 可视化预览</title>
 <!-- 预览页是同源可信宿主：AI 生成的 HTML 只进 sandbox iframe（与主站卡片同隔离）。
      2026-12-13 第 2.6 期：常驻 Φ 与元素选择复用 viz-phi.js 的轻量包，
-     不加载整包 app.js（预览页没有主应用 DOM，也不该为一只 Φ 拖进全部业务模块）。 -->
+     不加载整包 app.js（预览页没有主应用 DOM，也不该为一只 Φ 拖进全部业务模块）。
+     同日追加：sessionStorage 交接提前到 head，先按生成页自己的 data-theme 定外壳
+     深浅，避免首帧先亮后暗。 -->
+<script>
+// 预览页本身是可信的同源页面；AI 生成的 HTML 只进入 sandbox iframe（与主站
+// 页内卡片同等隔离），杜绝 Blob URL 直接打开时 AI 脚本继承主站 origin 的提权风险。
+// 内容先放进全局，由 defer 的轻量入口设置 srcdoc（常驻 Φ 也在那边启动）。
+// 初始深浅只认生成页 <html>/<body> 上的完整 data-theme 值（不收 dark-mode）。
+(function () {
+  try {
+    var html = sessionStorage.getItem('phymathia_viz_preview') || '';
+    sessionStorage.removeItem('phymathia_viz_preview');
+    window.__VIZ_PREVIEW_HTML = html;
+    var m = html.match(/<html\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i)
+      || html.match(/<body\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i);
+    var theme = m ? m[1].toLowerCase() : '';
+    window.__VIZ_PREVIEW_ENTRY_THEME = theme;
+    if (theme) document.documentElement.setAttribute('data-theme', theme);
+  } catch (e) {
+    window.__VIZ_PREVIEW_HTML = '';
+    window.__VIZ_PREVIEW_ENTRY_THEME = '';
+  }
+})();
+</script>
 <link rel="stylesheet" href="/dist/styles.min.css">
 <link rel="stylesheet" href="/dist/styles-panels.min.css">
 <link rel="stylesheet" href="/dist/phi-pet.min.css">
@@ -59,17 +82,5 @@
   </div>
   <div id="hint">未找到可视化内容，请回到应用内重新点击「新窗口」。</div>
 </main>
-<script>
-// 预览页本身是可信的同源页面；AI 生成的 HTML 只进入 sandbox iframe（与主站
-// 页内卡片同等隔离），杜绝 Blob URL 直接打开时 AI 脚本继承主站 origin 的提权风险。
-// 内容先放进全局，由 defer 的轻量入口设置 srcdoc（常驻 Φ 也在那边启动）。
-try {
-  var html = sessionStorage.getItem('phymathia_viz_preview');
-  sessionStorage.removeItem('phymathia_viz_preview');
-  window.__VIZ_PREVIEW_HTML = html || '';
-} catch (e) {
-  window.__VIZ_PREVIEW_HTML = '';
-}
-</script>
 </body>
 </html>
