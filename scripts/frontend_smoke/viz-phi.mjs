@@ -164,14 +164,98 @@ export function run() {
       return true;
     });
 
-    check('viz-phi：接入点契约（卡片入口/全屏入口/三处注入/写回剥桥/构建注册/viewer 不载）', () => {
+    check('viz-phi：常驻位置夹紧（视口内、最小边距、窄视口不丢）', () => {
+      const a = sandbox.vizPhiClampPlacement(-100, -50, 340, 420, 1280, 800, 8);
+      if (a.x !== 8 || a.y !== 8) throw new Error('左上越界未夹紧：' + JSON.stringify(a));
+      const b = sandbox.vizPhiClampPlacement(9999, 9999, 340, 420, 1280, 800, 8);
+      if (b.x !== 1280 - 340 - 8 || b.y !== 800 - 420 - 8) throw new Error('右下越界未夹紧：' + JSON.stringify(b));
+      const c = sandbox.vizPhiClampPlacement(100, 100, 340, 420, 320, 400, 8);
+      if (c.x !== 8 || c.y !== 8) throw new Error('窄视口应退到最小边距：' + JSON.stringify(c));
+      const d = sandbox.vizPhiClampPlacement(20, 30, 340, 420, 1280, 800, 8);
+      if (d.x !== 20 || d.y !== 30) throw new Error('视口内位置不该被改：' + JSON.stringify(d));
+      return true;
+    });
+
+    check('viz-phi：位置/折叠按「vizId + 场景」落盘（card/nodefs/fullscreen 各记各的）', () => {
+      const vizId = 'viz-smoke-ui';
+      cleanupKeys.push(sandbox.vizPhiStorageKey(vizId));
+      const st = sandbox._vizPhiState(vizId);
+      st.ui.card.x = 42;
+      st.ui.card.y = 84;
+      st.ui.card.collapsed = true;
+      st.ui.nodefs.x = 7;
+      st.ui.nodefs.y = 9;
+      sandbox._vizPhiSaveState(st);
+      const raw = JSON.parse(sandbox.localStorage.getItem(sandbox.vizPhiStorageKey(vizId)) || '{}');
+      if (!raw.ui || raw.ui.card.x !== 42 || raw.ui.card.collapsed !== true) throw new Error('card 位置/折叠未落盘');
+      if (!raw.ui.nodefs || raw.ui.nodefs.x !== 7) throw new Error('nodefs 位置未落盘');
+      if (raw.ui.fullscreen.x !== null) throw new Error('未设置的场景应为 null');
+      // 换一个 vizId 种同一份结构，验证 _vizPhiState 的读回路径（vm 里顶层 const
+      // 不是 global 属性，不能直接删内存态；走新 id 等价于刷新后的新卡片）。
+      const freshId = 'viz-smoke-ui-read';
+      cleanupKeys.push(sandbox.vizPhiStorageKey(freshId));
+      sandbox.localStorage.setItem(sandbox.vizPhiStorageKey(freshId), JSON.stringify(raw));
+      const again = sandbox._vizPhiState(freshId);
+      if (again.ui.card.x !== 42 || again.ui.card.collapsed !== true) throw new Error('重新载入后位置丢失');
+      if (again.ui.card.x === again.ui.nodefs.x) throw new Error('场景之间不该串位置');
+      return true;
+    });
+
+    check('viz-phi：轻量预览页的桥脚本兜底剥离（无 render.js 常量时按启动标记整段删）', () => {
+      const html = '<html><head>'
+        + '<script>(function(){if(window.__pmVizMathBooted)return;window.__pmVizMathBooted=true;})();<\/script>'
+        + '<script>(function(){window.addEventListener("message",function(){});post({type:"phymathia-theme-native"});})();<\/script>'
+        + '<script>(function(){if(window.__pmVizPhiBooted)return;window.__pmVizPhiBooted=true;})();<\/script>'
+        + '<script>console.log("keep-me")<\/script>'
+        + '</head><body>ok</body></html>';
+      const out = sandbox.vizPhiStripBridgeScripts(html);
+      if (out.includes('__pmVizMathBooted') || out.includes('phymathia-theme-native') || out.includes('__pmVizPhiBooted')) {
+        throw new Error('桥脚本未被整段剥掉');
+      }
+      if (!out.includes('console.log("keep-me")')) throw new Error('普通脚本被误删');
+      return true;
+    });
+
+    check('viz-phi：常驻契约（每卡一只/无工具栏入口/共用形象/折叠/自动挂载）', () => {
+      const viz = read('viz-phi.js');
+      for (const needle of [
+        'viz-phi-assist',
+        'data-viz-phi-pet',
+        'PhiPet.html',
+        'vizPhiClampPlacement',
+        'is-collapsed',
+        'vizPhiSyncMounts',
+        'MutationObserver',
+        'collapsed: false',
+      ]) {
+        if (!viz.includes(needle)) throw new Error('常驻助手缺契约片段：' + needle);
+      }
+      for (const forbidden of ['vizPhiPanelFromButton', 'vizPhiFullscreenAction', 'viz-phi-fs-btn']) {
+        if (viz.includes(forbidden)) throw new Error('常驻助手仍保留旧按钮入口：' + forbidden);
+      }
       const render = read('render.js');
-      if (!render.includes('vizPhiPanelFromButton(this)')) throw new Error('卡片缺 Φ 入口');
-      if (!render.includes('vizPhiPickFromButton(this)')) throw new Error('卡片缺选择元素入口');
-      if (!render.includes("vizPhiFullscreenAction(\\'panel\\')")) throw new Error('全屏缺 Φ 入口');
-      if (!render.includes("vizPhiFullscreenAction(\\'pick\\')")) throw new Error('全屏缺选择元素入口');
-      if (!render.includes("typeof window.vizPhiPanelFromButton === 'function'")) throw new Error('viewer 缺席守卫丢失');
-      if ((render.match(/\+ _VIZ_PHI_BRIDGE \+/g) || []).length < 2) throw new Error('桥未注入 head/body');
+      for (const needle of [
+        'window.vizPhiMountWithin',
+        'window.vizPhiFullscreenOpened',
+        'window.vizPhiClosePanel',
+      ]) {
+        if (!render.includes(needle)) throw new Error('render.js 缺常驻接线：' + needle);
+      }
+      for (const forbidden of ['vizPhiPanelFromButton', 'vizPhiPickFromButton', 'vizPhiFullscreenAction', 'viz-phi-fs-btn']) {
+        if (render.includes(forbidden)) throw new Error('render.js 仍有工具栏/全屏按钮入口：' + forbidden);
+      }
+      const html = fs.readFileSync('src/static/index.html', 'utf8');
+      if (html.includes('viz-phi-fs-btn') || html.includes('vizPhiFullscreenAction')) {
+        throw new Error('index.html 全屏浮层仍有 Φ/◎ 按钮');
+      }
+      const pet = fs.readFileSync('src/static/phi/phi-pet.js', 'utf8');
+      if (!pet.includes('html: buildPhiPetHtml') || !pet.includes('function buildPhiPetHtml')) {
+        throw new Error('phi-pet.js 未导出共用形象 html()');
+      }
+      if (!pet.includes('phi-character') || pet.length < 40000) throw new Error('phi-pet.js 形象标记不完整');
+      const harness = read('harness.js');
+      if (!harness.includes('window.PhiPet.html()')) throw new Error('harness.js 未复用共用形象');
+      if (harness.includes('const PHI_PET_HTML')) throw new Error('harness.js 仍保留第二份形象标记');
       const edit = read('node-fs-edit.js');
       if (!edit.includes("typeof _VIZ_PHI_BRIDGE === 'string'") || !edit.includes('strip(_VIZ_PHI_BRIDGE)')) {
         throw new Error('写回未剥第四座桥');
@@ -181,10 +265,25 @@ export function run() {
       if (!build.includes("'css/viz-phi.css'")) throw new Error('构建 cssAssets 未登记 viz-phi.css');
       const viewer = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
       if (viewer.includes("'viz-phi.js'")) throw new Error('viewer 不该载 viz-phi.js');
-      const html = fs.readFileSync('src/static/index.html', 'utf8');
       if (!html.includes('/dist/viz-phi.min.css')) throw new Error('index.html 未挂 viz-phi 样式');
       const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
-      if (!/z-index:\s*100000/.test(css)) throw new Error('面板层级未压过可视化全屏（100000）');
+      if (!/z-index:\s*100000/.test(css)) throw new Error('常驻层未压过可视化全屏（100000）');
+      if (!css.includes('.viz-phi-assist .viz-phi-panel') || !css.includes('.viz-phi-pet')) {
+        throw new Error('CSS 缺常驻层/Φ 形象样式');
+      }
+      // 第 2.6 期：新标签页轻量入口（不加载整包 app.js）。
+      const previewHtml = fs.readFileSync('src/static/viz-preview.html', 'utf8');
+      if (!previewHtml.includes('/dist/viz-preview-phi.js')) throw new Error('viz-preview.html 未挂轻量入口');
+      if (previewHtml.includes('/dist/app.js')) throw new Error('viz-preview.html 不该加载整包 app.js');
+      if (!previewHtml.includes('class="viz-card" id="viz_preview"')) throw new Error('预览页缺常驻 Φ 的 viz-card 宿主');
+      if (!previewHtml.includes('sandbox="allow-scripts"')) throw new Error('预览页 iframe 必须保持 sandbox');
+      if (!build.includes("'viz-preview-phi.js'")) throw new Error('构建未登记 viz-preview-phi.js');
+      if (!build.includes('viz-preview-phi.js') || !build.includes('previewEntries')) throw new Error('构建缺轻量预览包');
+      if (!fs.existsSync('src/static/dist/viz-preview-phi.js')) throw new Error('缺少 dist/viz-preview-phi.js 产物（先跑 build:js）');
+      const previewJs = read('viz-preview-phi.js');
+      for (const needle of ['vizPhiHtmlProvider', 'proxyChatWithModel', 'renderMarkdown', 'renderMath', 'getActiveModelForRole']) {
+        if (!previewJs.includes(needle)) throw new Error('轻量预览入口缺：' + needle);
+      }
       return true;
     });
   } finally {

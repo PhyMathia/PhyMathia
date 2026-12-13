@@ -1,14 +1,18 @@
-// ===== Φ 可视化助手（2026-12-12，第 1–2 期） =====
-// 挂在每张交互式可视化卡片旁：答疑（agent 槽）+ 元素选择器（iframe 内第四座桥采集）。
-// 第 3 期再接改图写回/撤销/选框保留，第 4 期接截图标注；本文件先把面板、意图判定、
-// 元素标签、错误卡与上下文拼装做成稳定面。
+// ===== Φ 可视化助手（2026-12-13，第 2.5 期：常驻形态） =====
+// 每张交互式可视化旁边常驻一只 Φ：形象/动画复用 phi-pet.js（与主页面桌宠同一份），
+// 对话窗默认展开，点 Φ 折叠成只剩形象，拖 Φ 移动整个助手，位置按「vizId + 场景」记住。
+// 采集仍全部在 iframe 内的 _VIZ_PHI_BRIDGE（render.js）完成——iframe 是
+// sandbox="allow-scripts" 无 allow-same-origin，父页面读不到里面；本文件只发指令、
+// 收 postMessage、把结果变成标签/上下文。
 //
-// 关键约束：可视化 iframe 是 sandbox="allow-scripts"（无 allow-same-origin），父页面
-// 读不到里面。所有采集都在 iframe 内的 _VIZ_PHI_BRIDGE（render.js）完成，本文件只负责
-// 发指令、收 postMessage、把结果变成标签/上下文。父侧绝不尝试读 iframe DOM。
+// 场景（scope）：card＝画布/消息里的卡片；nodefs＝节点全屏；fullscreen＝可视化全屏。
+// 同一 vizId 在多个场景出现时消息/标签/错误共用（state 按 vizId），位置各记各的。
 //
 // 缓存键：phymathia_viz_phi_<vizId>（config.js STORAGE_KEY_VIZ_PHI）。vizId 是本次
-// 页面渲染期 id，刷新后卡片会重新分配——面板会话按卡片生命周期保存，不跨会话串。
+// 页面渲染期 id，刷新后卡片会重新分配——会话按卡片生命周期保存，不跨会话串。
+//
+// 第 3 期（改图写回/撤销）与第 4 期（截图标注）尚未接；现在说“改成橙色”只会得到
+// 一条“改图链路下一步接入”的说明。
 
 const VIZ_PHI_MSG_TYPE = 'phymathia-viz-phi';
 const VIZ_PHI_CMD_TYPE = 'phymathia-viz-phi-cmd';
@@ -17,11 +21,18 @@ const VIZ_PHI_MAX_CHIPS = 5;        // 一张卡同时挂的元素标签上限
 const VIZ_PHI_MAX_MESSAGES = 40;    // 面板消息上限（只留最近）
 const VIZ_PHI_MAX_ERRORS = 20;      // 运行错误去重后上限
 const VIZ_PHI_STREAM_PAINT_MS = 90; // 流式文字刷新节流
+const VIZ_PHI_PET_SIZE = 56;        // 常驻 Φ 形象边长（px），折叠/展开共用
+const VIZ_PHI_WIN_W = 340;          // 对话窗默认宽（未测量时的兜底）
+const VIZ_PHI_WIN_H = 420;          // 对话窗默认高（未测量时的兜底）
+const VIZ_PHI_SCOPES = ['card', 'nodefs', 'fullscreen'];
 
 const _vizPhiStates = new Map();    // vizId -> state
-let _vizPhiActive = null;           // 当前打开面板的 state
-let _vizPhiPanelEl = null;          // 全局单例面板
+const _vizPhiMounts = new Map();    // `${scope}:${vizId}` -> mount
+let _vizPhiActiveMount = null;      // 最近被点过/聚焦的常驻助手
+let _vizPhiSyncTimer = 0;
 let _vizPhiPlaceTimer = 0;
+let _vizPhiObserver = null;
+let _vizPhiInitDone = false;
 
 function vizPhiStorageKey(vizId) {
   const prefix = (typeof STORAGE_KEY_VIZ_PHI === 'string') ? STORAGE_KEY_VIZ_PHI : 'phymathia_viz_phi_';
@@ -33,17 +44,38 @@ function vizPhiClamp(s, n) {
   return text.length > n ? text.slice(0, n) + '…' : text;
 }
 
+function _vizPhiScopeKey(vizId, scope) {
+  return String(scope || 'card') + ':' + String(vizId || '');
+}
+
 // 剥掉四座桥：_vizStore 存的是注入桥之后的成品 iframe 源，送给模型的必须是原文。
-// 桥常量是 render.js 顶层 const（同一 bundle 的词法全局），typeof 防御降级环境。
+// 主应用用 render.js 的 _VIZ_*_BRIDGE 常量精确匹配（顶层 const 同 bundle 词法可见）；
+// 轻量预览页没有 render.js，按桥脚本里的启动标记整段剥掉——兜底只在常量缺席时使用。
+function vizPhiStripBridgeScripts(html) {
+  return String(html || '').replace(
+    /<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:__pmViz(?:Math|Check|Phi)Booted|phymathia-theme-native)(?:(?!<\/script>)[\s\S])*?<\/script>/gi,
+    ''
+  );
+}
+
 function vizPhiStripBridges(html) {
   let out = String(html || '');
-  const strip = (v) => { if (typeof v === 'string' && v) out = out.split(v).join(''); };
+  let hasConstants = false;
+  const strip = (v) => {
+    if (typeof v === 'string' && v) {
+      hasConstants = true;
+      if (out.indexOf(v) >= 0) out = out.split(v).join('');
+    }
+  };
   try {
     if (typeof _VIZ_MATH_BRIDGE === 'string') strip(_VIZ_MATH_BRIDGE);
     if (typeof _VIZ_THEME_BRIDGE === 'string') strip(_VIZ_THEME_BRIDGE);
     if (typeof _VIZ_CHECK_BRIDGE === 'string') strip(_VIZ_CHECK_BRIDGE);
     if (typeof _VIZ_PHI_BRIDGE === 'string') strip(_VIZ_PHI_BRIDGE);
   } catch (e) { /* 认不出桥就原样返回 */ }
+  // 有常量就只认常量（内容里恰好出现同名字符串的普通脚本不该被误删）；
+  // 轻量预览页没有常量，才按启动标记兜底。
+  if (!hasConstants) out = vizPhiStripBridgeScripts(out);
   return out;
 }
 
@@ -93,7 +125,14 @@ function vizPhiExtractHtmlBlock(text) {
 
 // 当前卡片的原文：优先从归属消息的 <viz>/<graph> 里取原始 ```html 块（未经
 // _sanitizeVizHtml 改写）；取不到再退回 _vizStore 剥桥（同文但可能已净化）。
+// viz-preview.html 没有消息/商店，入口通过 window.vizPhiHtmlProvider 提供当前页源码。
 function vizPhiHtmlForViz(vizId) {
+  if (typeof window !== 'undefined' && typeof window.vizPhiHtmlProvider === 'function') {
+    try {
+      const provided = window.vizPhiHtmlProvider(vizId);
+      if (typeof provided === 'string' && provided) return provided;
+    } catch (e) { /* 预览入口取不到就继续走主应用链路 */ }
+  }
   let owner = null;
   try { owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[vizId] : null; } catch (e) {}
   if (owner && owner.timestamp) {
@@ -185,6 +224,34 @@ function _vizPhiChipFromRaw(raw, vizId) {
 }
 
 // ===== 状态（按 vizId 的内存态 + localStorage 会话） =====
+function _vizPhiDefaultUi() {
+  const ui = {};
+  VIZ_PHI_SCOPES.forEach((scope) => {
+    ui[scope] = { x: null, y: null, collapsed: false };
+  });
+  return ui;
+}
+
+function _vizPhiNormalizeUi(raw) {
+  const ui = _vizPhiDefaultUi();
+  if (!raw || typeof raw !== 'object') return ui;
+  VIZ_PHI_SCOPES.forEach((scope) => {
+    const slot = raw[scope];
+    if (!slot || typeof slot !== 'object') return;
+    ui[scope].x = Number.isFinite(Number(slot.x)) ? Number(slot.x) : null;
+    ui[scope].y = Number.isFinite(Number(slot.y)) ? Number(slot.y) : null;
+    ui[scope].collapsed = !!slot.collapsed;
+  });
+  return ui;
+}
+
+function _vizPhiUiSlot(st, scope) {
+  if (!st.ui) st.ui = _vizPhiDefaultUi();
+  const key = VIZ_PHI_SCOPES.indexOf(scope) >= 0 ? scope : 'card';
+  if (!st.ui[key]) st.ui[key] = { x: null, y: null, collapsed: false };
+  return st.ui[key];
+}
+
 function _vizPhiState(vizId) {
   const id = String(vizId || '');
   let st = _vizPhiStates.get(id);
@@ -196,14 +263,13 @@ function _vizPhiState(vizId) {
     undoStack: [],
     errors: [],
     errorKeys: new Set(),
+    ui: _vizPhiDefaultUi(),
     ready: false,
     selectOn: false,
     pending: false,
     abort: null,
-    scope: 'card',
-    card: null,
-    iframe: null,
-    open: false,
+    petMode: 'idle',
+    celebrateTimer: 0,
   };
   try {
     const raw = localStorage.getItem(vizPhiStorageKey(id));
@@ -212,6 +278,7 @@ function _vizPhiState(vizId) {
       if (Array.isArray(data.messages)) st.messages = data.messages.slice(-VIZ_PHI_MAX_MESSAGES);
       if (Array.isArray(data.chips)) st.chips = data.chips.slice(-VIZ_PHI_MAX_CHIPS);
       if (Array.isArray(data.errors)) st.errors = data.errors.slice(-VIZ_PHI_MAX_ERRORS);
+      st.ui = _vizPhiNormalizeUi(data.ui);
       st.errors.forEach((e) => st.errorKeys.add(_vizPhiErrorKey(e)));
     }
   } catch (e) { /* 坏缓存不阻塞面板 */ }
@@ -230,59 +297,88 @@ function _vizPhiSaveState(st) {
       messages: st.messages.slice(-VIZ_PHI_MAX_MESSAGES),
       chips: st.chips.slice(-VIZ_PHI_MAX_CHIPS),
       errors: st.errors.slice(-VIZ_PHI_MAX_ERRORS),
+      ui: st.ui,
     }));
   } catch (e) { /* 配额满/只读：面板照常工作，不落盘 */ }
 }
 
-function _vizPhiUpdateRefs(st, ctx) {
-  if (!st || !ctx) return;
-  st.scope = ctx.scope || 'card';
-  st.card = ctx.card || null;
-  st.iframe = ctx.iframe || null;
+// ===== 常驻 Photon 形象（复用 phi-pet.js 的同一份 SVG/动画） =====
+function _vizPhiPetHtml() {
+  let html = '';
+  try {
+    if (typeof window !== 'undefined' && window.PhiPet && typeof window.PhiPet.html === 'function') {
+      html = window.PhiPet.html();
+    }
+  } catch (e) { html = ''; }
+  if (typeof html !== 'string' || !html) {
+    html = '<div class="phi-pet" data-phi-pet data-phi-mode="idle"><div class="phi-character">Φ</div></div>';
+  }
+  return html;
 }
 
-// ===== 找上下文：卡片 / 节点全屏 / 可视化全屏浮层 =====
-function _vizPhiCardById(vizId, scope) {
+function _vizPhiSetPetMode(st, mode) {
+  if (!st) return;
+  const next = ['idle', 'working', 'celebrate', 'error'].indexOf(mode) >= 0 ? mode : 'idle';
+  st.petMode = next;
+  _vizPhiMountsOf(st.vizId).forEach((mount) => {
+    if (!mount.petEl) return;
+    try {
+      if (typeof window !== 'undefined' && window.PhiPet && typeof window.PhiPet.setMode === 'function') {
+        window.PhiPet.setMode(mount.petEl, next);
+      }
+    } catch (e) { /* 形象降级：面板照常工作 */ }
+  });
+}
+
+function _vizPhiCelebrate(st) {
+  if (!st) return;
+  window.clearTimeout(st.celebrateTimer);
+  _vizPhiSetPetMode(st, 'celebrate');
+  st.celebrateTimer = window.setTimeout(() => {
+    st.celebrateTimer = 0;
+    if (!st.pending) _vizPhiSetPetMode(st, 'idle');
+  }, 1500);
+}
+
+// ===== 场景解析：卡片 / 节点全屏 / 可视化全屏 =====
+function _vizPhiFindAnchor(vizId, scope) {
   const id = String(vizId || '');
   if (!id || typeof document === 'undefined' || !document.querySelectorAll) return null;
+  if (scope === 'fullscreen') {
+    const overlay = document.getElementById('vizFullscreenOverlay');
+    if (!overlay || !overlay.classList.contains('active')) return null;
+    const current = overlay.dataset ? String(overlay.dataset.vizId || '') : '';
+    if (current && current !== id) return null;
+    const iframe = document.getElementById('vizFullscreenIframe');
+    return { vizId: id, scope: 'fullscreen', card: null, iframe, rectEl: iframe || overlay };
+  }
   const root = scope === 'nodefs' ? document.querySelector('.graph-node-fs-overlay') : document;
-  if (!root) return null;
+  if (!root || typeof root.querySelectorAll !== 'function') return null;
   const cards = root.querySelectorAll('.viz-card');
   for (let i = 0; i < cards.length; i++) {
     const card = cards[i];
     if (card.id !== id) continue;
-    if (scope !== 'nodefs' && card.closest && card.closest('.graph-node-fs-overlay')) continue;
-    if (scope !== 'nodefs' && card.closest && card.closest('#vizFullscreenOverlay')) continue;
-    return card;
+    const inNodeFs = !!(card.closest && card.closest('.graph-node-fs-overlay'));
+    const inFullscreen = !!(card.closest && card.closest('#vizFullscreenOverlay'));
+    if (scope === 'nodefs' && !inNodeFs) continue;
+    if (scope === 'card' && (inNodeFs || inFullscreen)) continue;
+    return { vizId: id, scope, card, iframe: card.querySelector('.viz-iframe'), rectEl: card };
   }
   return null;
 }
 
-function _vizPhiResolve(st) {
-  if (!st) return null;
-  if (st.scope === 'fullscreen') {
-    const overlay = document.getElementById('vizFullscreenOverlay');
-    if (overlay && overlay.classList.contains('active')) {
-      return { vizId: st.vizId, scope: 'fullscreen', card: null, iframe: document.getElementById('vizFullscreenIframe') };
-    }
-    return null;
-  }
-  let card = (st.card && st.card.isConnected) ? st.card : null;
-  if (!card || card.id !== st.vizId) card = _vizPhiCardById(st.vizId, st.scope);
-  if (!card) return null;
-  const iframe = card.querySelector('.viz-iframe');
+function _vizPhiContextForIframe(iframe) {
   if (!iframe) return null;
-  return { vizId: st.vizId, scope: st.scope, card, iframe };
-}
-
-function _vizPhiContextFromButton(btn) {
-  if (!btn || !btn.closest) return null;
-  const card = btn.closest('.viz-card');
+  if (iframe.id === 'vizFullscreenIframe') {
+    const overlay = document.getElementById('vizFullscreenOverlay');
+    const vizId = overlay && overlay.dataset ? String(overlay.dataset.vizId || '') : '';
+    if (!vizId) return null;
+    return { vizId, scope: 'fullscreen', card: null, iframe, rectEl: iframe };
+  }
+  const card = iframe.closest ? iframe.closest('.viz-card') : null;
   if (!card) return null;
   const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
-  const iframe = card.querySelector('.viz-iframe');
-  if (!iframe) return null;
-  return { vizId: card.id, scope, card, iframe };
+  return { vizId: card.id, scope, card, iframe, rectEl: card };
 }
 
 function _vizPhiIframeForSource(source) {
@@ -295,39 +391,82 @@ function _vizPhiIframeForSource(source) {
   return null;
 }
 
-function _vizPhiContextForIframe(iframe) {
+function _vizPhiMountsOf(vizId) {
+  const out = [];
+  _vizPhiMounts.forEach((mount) => {
+    if (mount.vizId === String(vizId || '')) out.push(mount);
+  });
+  return out;
+}
+
+function _vizPhiFindMountByIframe(iframe) {
   if (!iframe) return null;
-  if (iframe.id === 'vizFullscreenIframe') {
+  let found = null;
+  _vizPhiMounts.forEach((mount) => {
+    if (found) return;
+    if (mount.iframe === iframe) { found = mount; return; }
+    const resolved = _vizPhiResolveMount(mount);
+    if (resolved && resolved.iframe === iframe) found = mount;
+  });
+  return found;
+}
+
+function _vizPhiResolveMount(mount) {
+  if (!mount) return null;
+  if (mount.scope === 'fullscreen') {
     const overlay = document.getElementById('vizFullscreenOverlay');
-    const vizId = overlay && overlay.dataset ? String(overlay.dataset.vizId || '') : '';
-    if (!vizId) return null;
-    return { vizId, scope: 'fullscreen', card: null, iframe };
+    if (!overlay || !overlay.classList.contains('active')) return null;
+    const current = overlay.dataset ? String(overlay.dataset.vizId || '') : '';
+    if (current && current !== mount.vizId) return null;
+    const iframe = document.getElementById('vizFullscreenIframe');
+    if (!iframe) return null;
+    return { vizId: mount.vizId, scope: 'fullscreen', card: null, iframe, rectEl: iframe };
   }
-  const card = iframe.closest ? iframe.closest('.viz-card') : null;
-  if (!card) return null;
-  const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
-  return { vizId: card.id, scope, card, iframe };
+  let ctx = null;
+  if (mount.card && mount.card.isConnected && mount.card.id === mount.vizId) {
+    const inNodeFs = !!(mount.card.closest && mount.card.closest('.graph-node-fs-overlay'));
+    const inFullscreen = !!(mount.card.closest && mount.card.closest('#vizFullscreenOverlay'));
+    if (mount.scope === 'nodefs' ? inNodeFs : (!inNodeFs && !inFullscreen)) {
+      const iframe = mount.card.querySelector('.viz-iframe');
+      if (iframe) ctx = { vizId: mount.vizId, scope: mount.scope, card: mount.card, iframe, rectEl: mount.card };
+    }
+  }
+  if (!ctx) ctx = _vizPhiFindAnchor(mount.vizId, mount.scope);
+  if (ctx) {
+    mount.card = ctx.card || null;
+    mount.iframe = ctx.iframe || null;
+    mount.rectEl = ctx.rectEl || null;
+  }
+  return ctx;
 }
 
-function _vizPhiPost(iframe, cmd) {
-  if (!iframe || !cmd) return;
+function _vizPhiPostMount(mount, cmd) {
+  const ctx = _vizPhiResolveMount(mount);
+  if (!ctx || !ctx.iframe) return false;
   try {
-    iframe.contentWindow.postMessage(Object.assign({ type: VIZ_PHI_CMD_TYPE }, cmd), '*');
-  } catch (e) { /* iframe 已销毁：忽略 */ }
+    // 视口懒加载的壳：发指令前先强制挂载，避免面板开着却没法选元素
+    if (ctx.iframe.hasAttribute('data-viz-id') && typeof _vizMountSrcdoc === 'function') _vizMountSrcdoc(ctx.iframe);
+  } catch (e) { /* 静态兜底 */ }
+  try {
+    ctx.iframe.contentWindow.postMessage(Object.assign({ type: VIZ_PHI_CMD_TYPE }, cmd), '*');
+    return true;
+  } catch (e) { return false; }
 }
 
-// ===== 面板 DOM =====
-function _vizPhiEnsurePanel() {
-  if (_vizPhiPanelEl) return _vizPhiPanelEl;
-  const el = document.createElement('div');
-  el.id = 'vizPhiPanel';
-  el.className = 'viz-phi-panel aurora-glass aurora-glass--panel';
-  el.setAttribute('role', 'dialog');
-  el.setAttribute('aria-label', 'Φ 可视化助手');
-  el.innerHTML = ''
-    + '<div class="viz-phi-head">'
+// ===== 常驻助手 DOM =====
+function _vizPhiCreateMount(st, anchor) {
+  const root = document.createElement('div');
+  root.className = 'viz-phi-assist';
+  root.dataset.vizId = st.vizId;
+  root.dataset.scope = anchor.scope;
+  root.innerHTML = ''
+    + '<div class="viz-phi-pet" data-viz-phi-pet title="Φ 可视化助手：拖动移动，点击折叠/展开">'
+    + _vizPhiPetHtml()
+    + '</div>'
+    + '<div class="viz-phi-panel" role="dialog" aria-label="Φ 可视化助手">'
+    + '<div class="viz-phi-head" data-viz-phi-drag>'
     + '<div class="viz-phi-head-main"><span class="viz-phi-mark" aria-hidden="true">Φ</span><span class="viz-phi-title">可视化助手</span></div>'
-    + '<button type="button" class="viz-phi-close" title="关闭" aria-label="关闭">×</button>'
+    + '<button type="button" class="viz-phi-fold" title="折叠成只剩 Φ" aria-label="折叠">–</button>'
     + '</div>'
     + '<div class="viz-phi-error" hidden>'
     + '<span class="viz-phi-error-text"></span>'
@@ -343,193 +482,458 @@ function _vizPhiEnsurePanel() {
     + '<button type="button" class="viz-phi-stop" hidden>停止</button>'
     + '<button type="button" class="viz-phi-send">发送</button>'
     + '</div>'
+    + '</div>'
     + '</div>';
-  document.body.appendChild(el);
-  _vizPhiPanelEl = el;
-  _vizPhiBindPanel(el);
-  return el;
+  document.body.appendChild(root);
+
+  const mount = {
+    vizId: st.vizId,
+    scope: anchor.scope,
+    key: _vizPhiScopeKey(st.vizId, anchor.scope),
+    root,
+    card: anchor.card || null,
+    iframe: anchor.iframe || null,
+    rectEl: anchor.rectEl || null,
+    petWrap: root.querySelector('.viz-phi-pet'),
+    petEl: root.querySelector('[data-phi-pet]'),
+    window: root.querySelector('.viz-phi-panel'),
+    msgs: root.querySelector('.viz-phi-msgs'),
+    chips: root.querySelector('.viz-phi-chips'),
+    errorBanner: root.querySelector('.viz-phi-error'),
+    errorText: root.querySelector('.viz-phi-error-text'),
+    errorList: root.querySelector('.viz-phi-error-list'),
+    input: root.querySelector('.viz-phi-input'),
+    send: root.querySelector('.viz-phi-send'),
+    stop: root.querySelector('.viz-phi-stop'),
+    pick: root.querySelector('.viz-phi-pick'),
+    fold: root.querySelector('.viz-phi-fold'),
+    petDestroy: null,
+    pos: null,
+    suppressClick: false,
+  };
+
+  if (mount.petEl && typeof window !== 'undefined' && window.PhiPet && typeof window.PhiPet.init === 'function') {
+    try { mount.petDestroy = window.PhiPet.init(mount.petEl); } catch (e) { /* 形象降级 */ }
+  }
+  _vizPhiBindMount(mount);
+  const ui = _vizPhiUiSlot(st, anchor.scope);
+  if (st.petMode && st.petMode !== 'idle') _vizPhiSetPetMode(st, st.petMode);
+  _vizPhiRenderMount(mount, st);
+  _vizPhiPlaceMount(mount);
+  // 折叠状态在渲染后再落，避免首帧把窗口闪一下
+  mount.window.classList.toggle('collapsed', !!ui.collapsed);
+  root.classList.toggle('is-collapsed', !!ui.collapsed);
+  root.classList.toggle('is-expanded', !ui.collapsed);
+  _vizPhiPlaceMount(mount);
+  if (st.selectOn) _vizPhiPostMount(mount, { op: 'select', on: true });
+  return mount;
 }
 
-function _vizPhiBindPanel(el) {
-  el.addEventListener('click', (ev) => {
+function _vizPhiDestroyMount(mount) {
+  if (!mount) return;
+  try { if (typeof mount.petDestroy === 'function') mount.petDestroy(); } catch (e) { /* 已销毁 */ }
+  try { if (mount.root && mount.root.parentNode) mount.root.parentNode.removeChild(mount.root); } catch (e) { /* 已移除 */ }
+  _vizPhiMounts.delete(mount.key);
+  if (_vizPhiActiveMount === mount) _vizPhiActiveMount = null;
+}
+
+function _vizPhiEnsureMount(anchor) {
+  if (!anchor || !anchor.vizId) return null;
+  const key = _vizPhiScopeKey(anchor.vizId, anchor.scope);
+  let mount = _vizPhiMounts.get(key);
+  const st = _vizPhiState(anchor.vizId);
+  if (!mount) {
+    mount = _vizPhiCreateMount(st, anchor);
+    _vizPhiMounts.set(key, mount);
+  } else {
+    mount.card = anchor.card || null;
+    mount.iframe = anchor.iframe || null;
+    mount.rectEl = anchor.rectEl || null;
+  }
+  // 新挂载的助手要继承当前状态（运行错误/工作中/庆祝），不能从 idle 重新开始。
+  if (st.petMode && st.petMode !== 'idle') _vizPhiSetPetMode(st, st.petMode);
+  return mount;
+}
+
+function _vizPhiBindMount(mount) {
+  const root = mount.root;
+  root.addEventListener('pointerdown', () => { _vizPhiActiveMount = mount; }, true);
+  root.addEventListener('focusin', () => { _vizPhiActiveMount = mount; }, true);
+
+  root.addEventListener('click', (ev) => {
     const target = ev.target;
     if (!target || !target.closest) return;
-    if (target.closest('.viz-phi-close')) { vizPhiClosePanel(); return; }
-    if (target.closest('.viz-phi-send')) { _vizPhiSubmit(); return; }
+    if (target.closest('.viz-phi-fold')) { _vizPhiToggleCollapse(mount); return; }
+    if (target.closest('.viz-phi-send')) { _vizPhiSubmit(mount); return; }
     if (target.closest('.viz-phi-stop')) { _vizPhiStop(); return; }
-    if (target.closest('.viz-phi-pick')) { _vizPhiTogglePick(); return; }
-    if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(); return; }
+    if (target.closest('.viz-phi-pick')) { _vizPhiTogglePick(mount); return; }
+    if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(mount); return; }
     const chipMain = target.closest('.viz-phi-chip-main');
-    if (chipMain) { _vizPhiHighlightChip(Number(chipMain.dataset.idx)); return; }
+    if (chipMain) { _vizPhiHighlightChip(mount, Number(chipMain.dataset.idx)); return; }
     const chipX = target.closest('.viz-phi-chip-x');
-    if (chipX) { _vizPhiRemoveChip(Number(chipX.dataset.idx)); return; }
+    if (chipX) { _vizPhiRemoveChip(mount, Number(chipX.dataset.idx)); return; }
   });
-  const input = el.querySelector('.viz-phi-input');
-  if (input) {
-    input.addEventListener('keydown', (ev) => {
+  if (mount.input) {
+    mount.input.addEventListener('keydown', (ev) => {
       if (ev.key !== 'Enter' || ev.shiftKey) return;
       if (ev.isComposing || ev.keyCode === 229) return;
       ev.preventDefault();
-      _vizPhiSubmit();
+      _vizPhiSubmit(mount);
     });
+  }
+  _vizPhiBindPetDrag(mount);
+  _vizPhiBindHeadDrag(mount);
+}
+
+function _vizPhiBindPetDrag(mount) {
+  const pet = mount.petWrap;
+  if (!pet) return;
+  let moved = false;
+  pet.addEventListener('pointerdown', (event) => {
+    if (event.button != null && event.button !== 0) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pos = _vizPhiMountPos(mount);
+    moved = false;
+    const move = (ev) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (Math.abs(dx) + Math.abs(dy) > 4) moved = true;
+      _vizPhiSetMountPos(mount, pos.x + dx, pos.y + dy, false);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      if (moved) _vizPhiSaveState(_vizPhiState(mount.vizId));
+      // 点击（没拖动）＝折叠/展开。放在 pointerup 而不是 click：pointerdown 的
+      // preventDefault 会抑制随后的兼容 click（真机验证时点 Φ 没反应）。
+      else _vizPhiToggleCollapse(mount);
+      moved = false;
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+function _vizPhiBindHeadDrag(mount) {
+  const head = mount.window && mount.window.querySelector('[data-viz-phi-drag]');
+  if (!head) return;
+  head.addEventListener('pointerdown', (event) => {
+    if (event.target.closest('button')) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const pos = _vizPhiMountPos(mount);
+    const move = (ev) => {
+      _vizPhiSetMountPos(mount, pos.x + (ev.clientX - startX), pos.y + (ev.clientY - startY), false);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      _vizPhiSaveState(_vizPhiState(mount.vizId));
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+    window.addEventListener('pointercancel', up);
+  });
+}
+
+function _vizPhiToggleCollapse(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const ui = _vizPhiUiSlot(st, mount.scope);
+  ui.collapsed = !ui.collapsed;
+  _vizPhiSaveState(st);
+  _vizPhiApplyCollapse(mount, ui);
+  _vizPhiPlaceMount(mount);
+}
+
+function _vizPhiApplyCollapse(mount, ui) {
+  if (!mount || !mount.window) return;
+  const collapsed = !!ui.collapsed;
+  mount.window.classList.toggle('collapsed', collapsed);
+  mount.root.classList.toggle('is-collapsed', collapsed);
+  mount.root.classList.toggle('is-expanded', !collapsed);
+  if (mount.fold) {
+    mount.fold.title = collapsed ? '展开对话窗' : '折叠成只剩 Φ';
+    mount.fold.setAttribute('aria-label', collapsed ? '展开' : '折叠');
+    mount.fold.textContent = collapsed ? '+' : '–';
   }
 }
 
-function _vizPhiPlacePanel() {
-  if (!_vizPhiActive || !_vizPhiPanelEl || !_vizPhiPanelEl.classList.contains('active')) return;
-  const panel = _vizPhiPanelEl;
-  if (typeof window === 'undefined' || window.innerWidth <= 720) {
-    // 窄屏走 CSS 底部浮层（left/right/bottom），清掉桌面端写下的内联定位。
-    panel.style.left = '';
-    panel.style.top = '';
-    panel.style.right = '';
-    panel.style.bottom = '';
-    panel.style.width = '';
+// ===== 位置：默认贴场景右下角；拖过就记绝对坐标（视口内夹紧） =====
+function vizPhiClampPlacement(x, y, w, h, vw, vh, margin) {
+  const m = Number.isFinite(Number(margin)) ? Number(margin) : 8;
+  const width = Math.max(1, Number(w) || 1);
+  const height = Math.max(1, Number(h) || 1);
+  const viewW = Math.max(m * 2 + width, Number(vw) || width + m * 2);
+  const viewH = Math.max(m * 2 + height, Number(vh) || height + m * 2);
+  const maxX = Math.max(m, viewW - width - m);
+  const maxY = Math.max(m, viewH - height - m);
+  return {
+    x: Math.round(Math.min(Math.max(Number(x) || 0, m), maxX)),
+    y: Math.round(Math.min(Math.max(Number(y) || 0, m), maxY)),
+  };
+}
+
+function _vizPhiViewport() {
+  const vw = (typeof window !== 'undefined' && window.innerWidth) ? window.innerWidth : 1280;
+  const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 800;
+  return { vw, vh };
+}
+
+function _vizPhiAnchorRect(mount) {
+  if (!mount) return null;
+  if (mount.scope === 'fullscreen') {
+    const overlay = document.getElementById('vizFullscreenOverlay');
+    if (!overlay || !overlay.classList.contains('active')) return null;
+    return overlay.getBoundingClientRect ? overlay.getBoundingClientRect() : null;
+  }
+  if (mount.card && mount.card.isConnected && mount.card.getBoundingClientRect) {
+    return mount.card.getBoundingClientRect();
+  }
+  return null;
+}
+
+function _vizPhiMountPos(mount) {
+  const st = _vizPhiState(mount.vizId);
+  const ui = _vizPhiUiSlot(st, mount.scope);
+  if (mount.pos) return mount.pos;
+  if (ui.x != null && ui.y != null) return { x: ui.x, y: ui.y };
+  return _vizPhiDefaultPos(mount, ui.collapsed);
+}
+
+function _vizPhiDefaultPos(mount, collapsed) {
+  const { vw, vh } = _vizPhiViewport();
+  const measuredW = mount && mount.window && mount.window.offsetWidth;
+  const measuredH = mount && mount.window && mount.window.offsetHeight;
+  const w = collapsed ? VIZ_PHI_PET_SIZE : (measuredW || VIZ_PHI_WIN_W);
+  const h = collapsed ? VIZ_PHI_PET_SIZE : (measuredH || VIZ_PHI_WIN_H);
+  const rect = _vizPhiAnchorRect(mount);
+  let x, y;
+  if (rect && rect.width > 0) {
+    x = rect.right - w - 12;
+    y = rect.bottom - h - 12;
+  } else {
+    x = vw - w - 16;
+    y = vh - h - 16;
+  }
+  return vizPhiClampPlacement(x, y, w, h, vw, vh, 8);
+}
+
+function _vizPhiSetMountPos(mount, x, y, persist) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const ui = _vizPhiUiSlot(st, mount.scope);
+  const collapsed = !!ui.collapsed;
+  const { vw, vh } = _vizPhiViewport();
+  const w = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetWidth || VIZ_PHI_WIN_W);
+  const h = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetHeight || VIZ_PHI_WIN_H);
+  const pos = vizPhiClampPlacement(x, y, w, h, vw, vh, 8);
+  ui.x = pos.x;
+  ui.y = pos.y;
+  mount.pos = pos;
+  if (!collapsed && mount.window) {
+    // 窄屏对话窗走 CSS 底部浮层：拖动只挪 Φ，不把窗口拽出吸底布局。
+    const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
+    if (!narrow) {
+      mount.window.style.left = pos.x + 'px';
+      mount.window.style.top = pos.y + 'px';
+    }
+  }
+  const pet = vizPhiClampPlacement(
+    collapsed ? pos.x : pos.x + 2,
+    collapsed ? pos.y : pos.y + 2,
+    VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6
+  );
+  if (mount.petWrap) {
+    mount.petWrap.style.left = pet.x + 'px';
+    mount.petWrap.style.top = pet.y + 'px';
+  }
+  if (persist) _vizPhiSaveState(st);
+}
+
+function _vizPhiPlaceMount(mount) {
+  if (!mount || !mount.root) return;
+  const st = _vizPhiState(mount.vizId);
+  const ui = _vizPhiUiSlot(st, mount.scope);
+  const collapsed = !!ui.collapsed;
+  _vizPhiApplyCollapse(mount, ui);
+  const narrow = (typeof window !== 'undefined' && window.innerWidth <= 720);
+  mount.root.classList.toggle('is-narrow', narrow);
+  if (narrow) {
+    // 窄屏：对话窗走 CSS 底部浮层；拖动过的 Φ 仍按内联坐标走，不被吸回。
+    if (mount.window) {
+      mount.window.style.left = '';
+      mount.window.style.top = '';
+    }
+    const { vw, vh } = _vizPhiViewport();
+    if (ui.x != null && ui.y != null) {
+      // 窄屏只保留 Φ 的自定义位置；对话窗固定吸底，不设内联 left/top。
+      const pos = vizPhiClampPlacement(ui.x, ui.y, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6);
+      mount.pos = pos;
+      if (mount.petWrap) {
+        mount.petWrap.style.left = pos.x + 'px';
+        mount.petWrap.style.top = pos.y + 'px';
+      }
+      return;
+    }
+    if (!mount.petWrap) return;
+    let px = vw - VIZ_PHI_PET_SIZE - 10;
+    let py = vh - VIZ_PHI_PET_SIZE - 12;
+    if (!collapsed && mount.window && mount.window.getBoundingClientRect) {
+      const wr = mount.window.getBoundingClientRect();
+      if (wr.height > 0) {
+        px = Math.max(8, Math.min(vw - VIZ_PHI_PET_SIZE - 8, wr.right - VIZ_PHI_PET_SIZE - 8));
+        py = Math.max(8, wr.top - VIZ_PHI_PET_SIZE - 8);
+      }
+    }
+    const pet = vizPhiClampPlacement(px, py, VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6);
+    mount.petWrap.style.left = pet.x + 'px';
+    mount.petWrap.style.top = pet.y + 'px';
     return;
   }
-  panel.style.right = '';
-  panel.style.bottom = '';
-  const w = panel.offsetWidth || 360;
-  const h = panel.offsetHeight || 460;
-  if (_vizPhiActive.scope === 'fullscreen') {
-    panel.style.left = Math.max(12, window.innerWidth - w - 18) + 'px';
-    panel.style.top = Math.max(12, Math.min(72, window.innerHeight - h - 12)) + 'px';
+  const rect = _vizPhiAnchorRect(mount);
+  // display:none / 尚未布局的卡片 rect 全 0：这时候不能退到视口右下角，否则隐藏
+  // 容器里的旧卡片会在当前页面飘出一只 Φ。等下一次 scroll/resize/sync 再放出来。
+  if (rect && (rect.width <= 0 || rect.height <= 0)) {
+    mount.root.style.visibility = 'hidden';
     return;
   }
-  const ctx = _vizPhiResolve(_vizPhiActive);
-  const rect = ctx && ctx.iframe ? ctx.iframe.getBoundingClientRect() : null;
-  if (!rect || !rect.width) return;
-  let left = rect.right + 14;
-  if (left + w > window.innerWidth - 12) left = rect.left - w - 14;
-  if (left < 12) left = Math.max(12, Math.min(window.innerWidth - w - 12, rect.left + (rect.width - w) / 2));
-  let top = Math.max(12, rect.top);
-  if (top + h > window.innerHeight - 12) top = Math.max(12, window.innerHeight - h - 12);
-  panel.style.left = Math.round(left) + 'px';
-  panel.style.top = Math.round(top) + 'px';
+  const custom = ui.x != null && ui.y != null;
+  if (!custom && rect) {
+    const off = rect.bottom < -40 || rect.top > _vizPhiViewport().vh + 40;
+    mount.root.style.visibility = off ? 'hidden' : '';
+  } else {
+    mount.root.style.visibility = '';
+  }
+  if (custom) {
+    _vizPhiSetMountPos(mount, ui.x, ui.y, false);
+  } else if (mount.window) {
+    const w = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetWidth || VIZ_PHI_WIN_W);
+    const h = collapsed ? VIZ_PHI_PET_SIZE : (mount.window.offsetHeight || VIZ_PHI_WIN_H);
+    const { vw, vh } = _vizPhiViewport();
+    const base = _vizPhiDefaultPos(mount, collapsed);
+    const pos = vizPhiClampPlacement(base.x, base.y, w, h, vw, vh, 8);
+    mount.pos = pos;
+    if (!collapsed) {
+      mount.window.style.left = pos.x + 'px';
+      mount.window.style.top = pos.y + 'px';
+    } else {
+      mount.window.style.left = '';
+      mount.window.style.top = '';
+    }
+    const pet = vizPhiClampPlacement(
+      collapsed ? pos.x : pos.x + 2,
+      collapsed ? pos.y : pos.y + 2,
+      VIZ_PHI_PET_SIZE, VIZ_PHI_PET_SIZE, vw, vh, 6
+    );
+    if (mount.petWrap) {
+      mount.petWrap.style.left = pet.x + 'px';
+      mount.petWrap.style.top = pet.y + 'px';
+    }
+  }
 }
 
 function _vizPhiSchedulePlace() {
   if (_vizPhiPlaceTimer) return;
   _vizPhiPlaceTimer = setTimeout(() => {
     _vizPhiPlaceTimer = 0;
-    _vizPhiPlacePanel();
+    _vizPhiMounts.forEach(_vizPhiPlaceMount);
   }, 80);
 }
 
-function _vizPhiOpen(ctx) {
-  if (!ctx || !ctx.vizId) return null;
-  const st = _vizPhiState(ctx.vizId);
-  if (_vizPhiActive && _vizPhiActive !== st) {
-    _vizPhiStopPick(_vizPhiActive, false);
-    _vizPhiActive.open = false;
-    _vizPhiSaveState(_vizPhiActive);
+// ===== 扫描 / 挂载 / 卸载 =====
+function _vizPhiCollectAnchors() {
+  const anchors = [];
+  if (typeof document === 'undefined' || !document.querySelectorAll) return anchors;
+  const cards = document.querySelectorAll('.viz-card');
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    if (!card.id) continue;
+    if (card.closest && card.closest('.graph-node-fs-offscreen')) continue;
+    const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
+    anchors.push({ vizId: card.id, scope, card, iframe: card.querySelector('.viz-iframe'), rectEl: card });
   }
-  _vizPhiUpdateRefs(st, ctx);
-  st.open = true;
-  _vizPhiActive = st;
-  const panel = _vizPhiEnsurePanel();
-  panel.classList.add('active');
-  _vizPhiRender(st);
-  _vizPhiPlacePanel();
-  if (st.iframe) {
-    // 视口懒加载的壳：点开助手即强制挂载，避免面板开着却没法选元素
-    try {
-      if (st.iframe.hasAttribute('data-viz-id') && typeof _vizMountSrcdoc === 'function') _vizMountSrcdoc(st.iframe);
-    } catch (e) { /* 静态兜底 */ }
-    _vizPhiPost(st.iframe, { op: 'get-errors' });
-    if (st.selectOn) _vizPhiPost(st.iframe, { op: 'select', on: true });
-  }
-  return st;
-}
-
-function vizPhiClosePanel() {
-  if (!_vizPhiActive) {
-    if (_vizPhiPanelEl) _vizPhiPanelEl.classList.remove('active');
-    return;
-  }
-  _vizPhiStopPick(_vizPhiActive, false);
-  _vizPhiActive.open = false;
-  _vizPhiSaveState(_vizPhiActive);
-  _vizPhiActive = null;
-  if (_vizPhiPanelEl) _vizPhiPanelEl.classList.remove('active');
-}
-
-function vizPhiPanelFromButton(btn) {
-  const ctx = _vizPhiContextFromButton(btn);
-  if (!ctx) return;
-  const st = _vizPhiState(ctx.vizId);
-  if (_vizPhiActive === st && st.open) { vizPhiClosePanel(); return; }
-  _vizPhiOpen(ctx);
-}
-
-function vizPhiPickFromButton(btn) {
-  const ctx = _vizPhiContextFromButton(btn);
-  if (!ctx) return;
-  const st = _vizPhiState(ctx.vizId);
-  if (_vizPhiActive === st && st.selectOn) {
-    _vizPhiStopPick(st, true);
-    return;
-  }
-  _vizPhiOpen(ctx);
-  _vizPhiStartPick(st);
-}
-
-function vizPhiFullscreenAction(kind) {
   const overlay = document.getElementById('vizFullscreenOverlay');
-  if (!overlay || !overlay.classList.contains('active')) return;
-  const vizId = overlay.dataset ? String(overlay.dataset.vizId || '') : '';
-  const iframe = document.getElementById('vizFullscreenIframe');
-  if (!vizId || !iframe) return;
-  const st = _vizPhiState(vizId);
-  if (kind === 'panel' && _vizPhiActive === st && st.open && st.scope === 'fullscreen') {
-    vizPhiClosePanel();
-    return;
+  if (overlay && overlay.classList.contains('active')) {
+    const vizId = overlay.dataset ? String(overlay.dataset.vizId || '') : '';
+    if (vizId) {
+      const iframe = document.getElementById('vizFullscreenIframe');
+      anchors.push({ vizId, scope: 'fullscreen', card: null, iframe, rectEl: iframe || overlay });
+    }
   }
-  if (kind === 'pick' && _vizPhiActive === st && st.selectOn) {
-    _vizPhiStopPick(st, true);
-    return;
+  return anchors;
+}
+
+function vizPhiSyncMounts() {
+  if (typeof document === 'undefined' || !document.body) return;
+  const anchors = _vizPhiCollectAnchors();
+  const alive = new Set();
+  anchors.forEach((anchor) => {
+    const mount = _vizPhiEnsureMount(anchor);
+    if (mount) alive.add(mount.key);
+  });
+  _vizPhiMounts.forEach((mount) => {
+    if (alive.has(mount.key)) return;
+    _vizPhiDestroyMount(mount);
+  });
+  _vizPhiMounts.forEach((mount) => _vizPhiPlaceMount(mount));
+}
+
+function _vizPhiScheduleSync() {
+  if (_vizPhiSyncTimer) return;
+  _vizPhiSyncTimer = setTimeout(() => {
+    _vizPhiSyncTimer = 0;
+    vizPhiSyncMounts();
+  }, 0);
+}
+
+// render.js 的 _initVizIframes 在每次插入卡片后调用：立即挂载这批卡片里的 Φ，
+// 不用等 MutationObserver 的下一帧。
+function vizPhiMountWithin(container) {
+  if (!container || typeof container.querySelectorAll !== 'function') return;
+  const cards = container.querySelectorAll('.viz-card');
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i];
+    if (!card.id) continue;
+    if (card.closest && card.closest('.graph-node-fs-offscreen')) continue;
+    const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
+    _vizPhiEnsureMount({ vizId: card.id, scope, card, iframe: card.querySelector('.viz-iframe'), rectEl: card });
   }
-  _vizPhiOpen({ vizId, scope: 'fullscreen', card: null, iframe });
-  if (kind === 'pick') _vizPhiStartPick(st);
+  _vizPhiScheduleSync();
 }
 
-// 进入可视化全屏时，若面板正开着同一张卡，改锚到全屏 iframe（否则面板会
-// 停在被遮罩盖住的卡片旁）。由 render.js 的 toggleVizFullscreen 调用。
-function vizPhiFullscreenOpened() {
-  const overlay = document.getElementById('vizFullscreenOverlay');
-  if (!overlay || !overlay.classList.contains('active')) return;
-  const vizId = overlay.dataset ? String(overlay.dataset.vizId || '') : '';
-  if (!vizId || !_vizPhiActive || _vizPhiActive.vizId !== vizId) return;
-  const iframe = document.getElementById('vizFullscreenIframe');
-  if (!iframe) return;
-  _vizPhiActive.scope = 'fullscreen';
-  _vizPhiActive.card = null;
-  _vizPhiActive.iframe = iframe;
-  _vizPhiActive.open = true;
-  if (_vizPhiPanelEl && _vizPhiPanelEl.classList.contains('active')) _vizPhiPlacePanel();
-  if (_vizPhiActive.selectOn) _vizPhiPost(iframe, { op: 'select', on: true });
+function _vizPhiObserve() {
+  if (_vizPhiObserver || typeof MutationObserver !== 'function') return;
+  if (typeof document === 'undefined' || !document.body) return;
+  try {
+    _vizPhiObserver = new MutationObserver(() => _vizPhiScheduleSync());
+    _vizPhiObserver.observe(document.body, { childList: true, subtree: true });
+  } catch (e) { _vizPhiObserver = null; }
 }
 
-function vizPhiRefreshFullscreenBar() {
-  const overlay = document.getElementById('vizFullscreenOverlay');
-  if (!overlay || !overlay.querySelectorAll) return;
-  const on = overlay.classList.contains('active');
-  const buttons = overlay.querySelectorAll('.viz-phi-fs-btn');
-  for (let i = 0; i < buttons.length; i++) buttons[i].hidden = !on;
+// ===== 面板渲染（同一 state 的每个场景各渲染一份；消息/标签/错误共用） =====
+function _vizPhiRenderAll(st) {
+  if (!st) return;
+  _vizPhiMountsOf(st.vizId).forEach((mount) => _vizPhiRenderMount(mount, st));
 }
 
-// ===== 面板渲染 =====
-function _vizPhiRender(st) {
-  if (!st || !_vizPhiPanelEl) return;
-  _vizPhiRenderMessages(st);
-  _vizPhiRenderChips(st);
-  _vizPhiRenderErrors(st);
-  _vizPhiRenderComposer(st);
-  _vizPhiSyncCardButtons(st);
+function _vizPhiRenderMount(mount, st) {
+  if (!mount || !st) return;
+  _vizPhiRenderMessages(mount, st);
+  _vizPhiRenderChips(mount, st);
+  _vizPhiRenderErrors(mount, st);
+  _vizPhiRenderComposer(mount, st);
+  _vizPhiSetPetMode(st, st.petMode || 'idle');
 }
 
-function _vizPhiRenderMessages(st) {
-  const list = _vizPhiPanelEl && _vizPhiPanelEl.querySelector('.viz-phi-msgs');
+function _vizPhiRenderMessages(mount, st) {
+  const list = mount.msgs;
   if (!list) return;
   list.innerHTML = '';
   if (!st.messages.length) {
@@ -572,18 +976,19 @@ function _vizPhiRenderMessages(st) {
 }
 
 function _vizPhiUpdateStreaming(st, msg) {
-  if (!_vizPhiPanelEl) return;
-  const rows = _vizPhiPanelEl.querySelectorAll('.viz-phi-msg.assistant');
-  const row = rows.length ? rows[rows.length - 1] : null;
-  if (!row) { _vizPhiRenderMessages(st); return; }
-  const text = row.querySelector('.viz-phi-msg-text');
-  if (text) text.textContent = String(msg.text || '');
-  const list = _vizPhiPanelEl.querySelector('.viz-phi-msgs');
-  if (list) list.scrollTop = list.scrollHeight;
+  _vizPhiMountsOf(st.vizId).forEach((mount) => {
+    if (!mount.msgs) return;
+    const rows = mount.msgs.querySelectorAll('.viz-phi-msg.assistant');
+    const row = rows.length ? rows[rows.length - 1] : null;
+    if (!row) { _vizPhiRenderMessages(mount, st); return; }
+    const text = row.querySelector('.viz-phi-msg-text');
+    if (text) text.textContent = String(msg.text || '');
+    mount.msgs.scrollTop = mount.msgs.scrollHeight;
+  });
 }
 
-function _vizPhiRenderChips(st) {
-  const wrap = _vizPhiPanelEl && _vizPhiPanelEl.querySelector('.viz-phi-chips');
+function _vizPhiRenderChips(mount, st) {
+  const wrap = mount.chips;
   if (!wrap) return;
   wrap.innerHTML = '';
   wrap.hidden = !st.chips.length;
@@ -616,11 +1021,10 @@ function _vizPhiRenderChips(st) {
   });
 }
 
-function _vizPhiRenderErrors(st) {
-  if (!_vizPhiPanelEl) return;
-  const banner = _vizPhiPanelEl.querySelector('.viz-phi-error');
-  const bannerText = _vizPhiPanelEl.querySelector('.viz-phi-error-text');
-  const list = _vizPhiPanelEl.querySelector('.viz-phi-error-list');
+function _vizPhiRenderErrors(mount, st) {
+  const banner = mount.errorBanner;
+  const bannerText = mount.errorText;
+  const list = mount.errorList;
   const n = st.errors.length;
   if (banner) banner.hidden = !n;
   if (bannerText) bannerText.textContent = n ? ('检测到 ' + n + ' 个运行错误') : '';
@@ -648,64 +1052,38 @@ function _vizPhiRenderErrors(st) {
   });
 }
 
-function _vizPhiRenderComposer(st) {
-  if (!_vizPhiPanelEl) return;
-  const send = _vizPhiPanelEl.querySelector('.viz-phi-send');
-  const stop = _vizPhiPanelEl.querySelector('.viz-phi-stop');
-  const input = _vizPhiPanelEl.querySelector('.viz-phi-input');
-  const pick = _vizPhiPanelEl.querySelector('.viz-phi-pick');
-  if (send) send.disabled = st.pending;
-  if (stop) stop.hidden = !st.pending;
-  if (input) input.disabled = st.pending;
-  if (pick) pick.classList.toggle('active', !!st.selectOn);
+function _vizPhiRenderComposer(mount, st) {
+  if (!mount) return;
+  if (mount.send) mount.send.disabled = st.pending;
+  if (mount.stop) mount.stop.hidden = !st.pending;
+  if (mount.input) mount.input.disabled = st.pending;
+  if (mount.pick) mount.pick.classList.toggle('active', !!st.selectOn);
 }
 
-function _vizPhiToggleErrorList() {
-  if (!_vizPhiPanelEl) return;
-  const list = _vizPhiPanelEl.querySelector('.viz-phi-error-list');
-  if (!list) return;
-  list.hidden = !list.hidden;
-}
-
-function _vizPhiSyncCardButtons(st) {
-  if (!st) return;
-  const cards = (typeof document !== 'undefined' && document.querySelectorAll)
-    ? document.querySelectorAll('.viz-card') : [];
-  for (let i = 0; i < cards.length; i++) {
-    const card = cards[i];
-    if (card.id !== st.vizId) continue;
-    const phi = card.querySelector('.viz-phi-btn');
-    const pick = card.querySelector('.viz-phi-pick-btn');
-    if (phi) phi.classList.toggle('has-errors', st.errors.length > 0);
-    if (pick) pick.classList.toggle('active', !!st.selectOn);
-  }
-  const overlay = document.getElementById('vizFullscreenOverlay');
-  if (overlay && overlay.dataset && String(overlay.dataset.vizId || '') === st.vizId) {
-    const buttons = overlay.querySelectorAll('.viz-phi-fs-btn');
-    for (let i = 0; i < buttons.length; i++) {
-      if (buttons[i].getAttribute('onclick') && buttons[i].getAttribute('onclick').indexOf("'pick'") >= 0) {
-        buttons[i].classList.toggle('active', !!st.selectOn);
-      }
-    }
-  }
+function _vizPhiToggleErrorList(mount) {
+  if (!mount || !mount.errorList) return;
+  mount.errorList.hidden = !mount.errorList.hidden;
 }
 
 // ===== 元素选择 =====
-function _vizPhiStartPick(st) {
-  if (!st) return;
-  const ctx = _vizPhiResolve(st);
+function _vizPhiActiveOrFirst(st) {
+  if (_vizPhiActiveMount && _vizPhiActiveMount.vizId === st.vizId) return _vizPhiActiveMount;
+  const list = _vizPhiMountsOf(st.vizId);
+  return list.length ? list[0] : null;
+}
+
+function _vizPhiStartPick(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const ctx = _vizPhiResolveMount(mount);
   if (!ctx || !ctx.iframe) {
     if (typeof showToast === 'function') showToast('可视化还没加载好，稍后再试');
     return;
   }
-  _vizPhiUpdateRefs(st, ctx);
+  _vizPhiActiveMount = mount;
   st.selectOn = true;
-  try {
-    if (ctx.iframe.hasAttribute('data-viz-id') && typeof _vizMountSrcdoc === 'function') _vizMountSrcdoc(ctx.iframe);
-  } catch (e) { /* 静态兜底 */ }
-  _vizPhiPost(ctx.iframe, { op: 'select', on: true });
-  _vizPhiRenderComposer(st);
-  _vizPhiSyncCardButtons(st);
+  _vizPhiPostMount(mount, { op: 'select', on: true });
+  _vizPhiRenderAll(st);
 }
 
 function _vizPhiStopPick(st, notifyBridge) {
@@ -713,34 +1091,33 @@ function _vizPhiStopPick(st, notifyBridge) {
   const was = st.selectOn;
   st.selectOn = false;
   if (notifyBridge !== false && was) {
-    const ctx = _vizPhiResolve(st);
-    if (ctx) _vizPhiPost(ctx.iframe, { op: 'select', on: false });
+    _vizPhiMountsOf(st.vizId).forEach((mount) => _vizPhiPostMount(mount, { op: 'select', on: false }));
   }
-  if (_vizPhiActive === st) _vizPhiRenderComposer(st);
-  _vizPhiSyncCardButtons(st);
+  _vizPhiRenderAll(st);
 }
 
-function _vizPhiTogglePick() {
-  if (!_vizPhiActive) return;
-  if (_vizPhiActive.selectOn) _vizPhiStopPick(_vizPhiActive, true);
-  else _vizPhiStartPick(_vizPhiActive);
+function _vizPhiTogglePick(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  if (st.selectOn) _vizPhiStopPick(st, true);
+  else _vizPhiStartPick(mount);
 }
 
-function _vizPhiHighlightChip(idx) {
-  if (!_vizPhiActive) return;
-  const chip = _vizPhiActive.chips[idx];
+function _vizPhiHighlightChip(mount, idx) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const chip = st.chips[idx];
   if (!chip) return;
-  const ctx = _vizPhiResolve(_vizPhiActive);
-  if (!ctx) return;
-  _vizPhiPost(ctx.iframe, { op: 'highlight', selector: chip.selector, scroll: true });
+  _vizPhiPostMount(mount, { op: 'highlight', selector: chip.selector, scroll: true });
 }
 
-function _vizPhiRemoveChip(idx) {
-  if (!_vizPhiActive) return;
+function _vizPhiRemoveChip(mount, idx) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
   if (!Number.isFinite(idx)) return;
-  _vizPhiActive.chips.splice(idx, 1);
-  _vizPhiSaveState(_vizPhiActive);
-  _vizPhiRenderChips(_vizPhiActive);
+  st.chips.splice(idx, 1);
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
 }
 
 function _vizPhiAddChip(st, raw) {
@@ -769,8 +1146,8 @@ function _vizPhiAddError(st, raw) {
   st.errors.push(err);
   while (st.errors.length > VIZ_PHI_MAX_ERRORS) st.errors.shift();
   _vizPhiSaveState(st);
-  if (_vizPhiActive === st) _vizPhiRenderErrors(st);
-  _vizPhiSyncCardButtons(st);
+  _vizPhiRenderAll(st);
+  if (!st.pending) _vizPhiSetPetMode(st, 'error');
 }
 
 // ===== 收桥回传 =====
@@ -782,17 +1159,19 @@ function _vizPhiOnMessage(ev) {
   const ctx = _vizPhiContextForIframe(iframe);
   if (!ctx || !ctx.vizId) return;
   const st = _vizPhiState(ctx.vizId);
-  const active = _vizPhiActive === st;
-  // 同一张卡可能在画布、节点全屏、可视化全屏各有一份 iframe（共用一个 vizId）。
-  // 面板开着时只认当前锚定的那份：别的副本的 ready/highlight 回传不能把锚点挪走，
-  // 也不能用旧副本的检测结果把标签判成「已消失」。
-  if (!active || !st.iframe || !st.iframe.isConnected) _vizPhiUpdateRefs(st, ctx);
+  let mount = _vizPhiFindMountByIframe(iframe);
+  if (!mount) mount = _vizPhiEnsureMount(ctx);
+  if (mount) {
+    mount.iframe = iframe;
+    mount.card = ctx.card || null;
+    mount.rectEl = ctx.rectEl || null;
+  }
   if (d.op === 'ready') {
     st.ready = true;
-    _vizPhiPost(iframe, { op: 'get-errors' });
-    if (st.selectOn && st.iframe === iframe) _vizPhiPost(iframe, { op: 'select', on: true });
-    if (st.chips.length) {
-      _vizPhiPost(iframe, { op: 'restore-highlights', selectors: st.chips.map((c) => c.selector) });
+    if (mount) _vizPhiPostMount(mount, { op: 'get-errors' });
+    if (st.selectOn && mount) _vizPhiPostMount(mount, { op: 'select', on: true });
+    if (st.chips.length && mount) {
+      _vizPhiPostMount(mount, { op: 'restore-highlights', selectors: st.chips.map((c) => c.selector) });
     }
     return;
   }
@@ -805,21 +1184,20 @@ function _vizPhiOnMessage(ev) {
     list.forEach((err) => _vizPhiAddError(st, err));
     return;
   }
-  if (active && st.iframe && st.iframe !== iframe) return;
   if (d.op === 'select-state') {
     st.selectOn = !!d.on;
-    if (_vizPhiActive === st) _vizPhiRenderComposer(st);
-    _vizPhiSyncCardButtons(st);
+    _vizPhiRenderAll(st);
     return;
   }
   if (d.op === 'picked') {
     if (!_vizPhiAddChip(st, d.element)) return;
     st.selectOn = false;
-    if (_vizPhiActive !== st) _vizPhiOpen(ctx);
-    else { _vizPhiRenderChips(st); _vizPhiRenderComposer(st); }
-    _vizPhiSyncCardButtons(st);
-    const input = _vizPhiPanelEl && _vizPhiPanelEl.querySelector('.viz-phi-input');
-    if (input) input.focus();
+    if (!mount) mount = _vizPhiEnsureMount(ctx);
+    if (mount) {
+      _vizPhiActiveMount = mount;
+      _vizPhiRenderAll(st);
+      if (mount.input) mount.input.focus();
+    }
     return;
   }
   if (d.op === 'highlight-result') {
@@ -830,7 +1208,7 @@ function _vizPhiOnMessage(ev) {
     if (chip.alive !== alive) {
       chip.alive = alive;
       _vizPhiSaveState(st);
-      if (_vizPhiActive === st) _vizPhiRenderChips(st);
+      _vizPhiRenderAll(st);
     }
   }
 }
@@ -846,7 +1224,7 @@ function _vizPhiAssistantNotice(st, text, kind) {
   st.messages.push({ role: 'assistant', text: String(text || ''), kind: kind || 'notice', at: Date.now() });
   while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
   _vizPhiSaveState(st);
-  if (_vizPhiActive === st) _vizPhiRenderMessages(st);
+  _vizPhiRenderAll(st);
 }
 
 async function _vizPhiClassifyIntent(text) {
@@ -932,16 +1310,15 @@ function _vizPhiQaSystem() {
     + '如果源码被截断，明确说明你只看到了可见部分。';
 }
 
-async function _vizPhiSubmit() {
-  if (!_vizPhiActive || !_vizPhiPanelEl) return;
-  const st = _vizPhiActive;
+async function _vizPhiSubmit(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
   if (st.pending) return;
   if (typeof phyIsReadonly === 'function' && phyIsReadonly()) {
     if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('在可视化助手里提问');
     return;
   }
-  const input = _vizPhiPanelEl.querySelector('.viz-phi-input');
-  const text = input ? String(input.value || '').trim() : '';
+  const text = mount.input ? String(mount.input.value || '').trim() : '';
   if (!text) return;
   let model = null;
   try { model = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('agent') : null; } catch (e) { model = null; }
@@ -949,14 +1326,15 @@ async function _vizPhiSubmit() {
     if (typeof showToast === 'function') showToast('未配置主模型，请先在模型设置中配置');
     return;
   }
-  if (input) input.value = '';
+  if (mount.input) mount.input.value = '';
   st.messages.push(_vizPhiUserMessage(st, text));
   while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
   _vizPhiSaveState(st);
-  _vizPhiRender(st);
+  _vizPhiRenderAll(st);
 
   st.pending = true;
-  _vizPhiRenderComposer(st);
+  _vizPhiSetPetMode(st, 'working');
+  _vizPhiRenderAll(st);
   try {
     let intent = vizPhiIntent(text);
     if (!intent) intent = await _vizPhiClassifyIntent(text);
@@ -964,13 +1342,15 @@ async function _vizPhiSubmit() {
       _vizPhiAssistantNotice(st,
         '改图链路按计划在下一步（第 3 期）接入。现在可以先用「选择元素」把目标元素附上，再问我它对应公式里的哪个量、为什么不动。',
         'notice');
+      _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
       return;
     }
     await _vizPhiAnswer(st, model, text);
   } finally {
     st.pending = false;
     st.abort = null;
-    _vizPhiRenderComposer(st);
+    if (st.petMode === 'working') _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    _vizPhiRenderAll(st);
   }
 }
 
@@ -982,7 +1362,7 @@ async function _vizPhiAnswer(st, model, question) {
   const msg = { role: 'assistant', text: '', kind: 'qa', at: Date.now(), streaming: true };
   st.messages.push(msg);
   while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
-  _vizPhiRenderMessages(st);
+  _vizPhiRenderAll(st);
   let lastPaint = 0;
   try {
     const resp = await proxyChatWithModel(model, {
@@ -999,11 +1379,12 @@ async function _vizPhiAnswer(st, model, question) {
       const now = Date.now();
       if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
         lastPaint = now;
-        if (_vizPhiActive === st) _vizPhiUpdateStreaming(st, msg);
+        _vizPhiUpdateStreaming(st, msg);
       }
     }, signal);
     msg.text = String(reply || '').trim() || '（模型没有返回内容）';
     msg.streaming = false;
+    _vizPhiCelebrate(st);
   } catch (err) {
     msg.streaming = false;
     if (err && err.name === 'AbortError') {
@@ -1012,33 +1393,63 @@ async function _vizPhiAnswer(st, model, question) {
       msg.kind = 'error';
       msg.text = '回答失败：' + vizPhiClamp((err && (err.message || err)) || '未知错误', 300);
     }
+    _vizPhiSetPetMode(st, 'error');
   }
   _vizPhiSaveState(st);
-  if (_vizPhiActive === st) _vizPhiRenderMessages(st);
+  _vizPhiRenderAll(st);
 }
 
 function _vizPhiStop() {
-  if (!_vizPhiActive) return;
-  const st = _vizPhiActive;
+  if (!_vizPhiActiveMount) return;
+  const st = _vizPhiState(_vizPhiActiveMount.vizId);
   if (st.abort) {
     try { st.abort.abort(); } catch (e) { /* 已结束 */ }
   }
 }
 
+// ===== 全屏进出钩子（render.js 调用） =====
+function vizPhiFullscreenOpened() {
+  _vizPhiScheduleSync();
+}
+
+// 兼容旧调用点（render.js 关闭全屏时）：停掉点选，随后由同步扫描卸载全屏挂载。
+function vizPhiClosePanel() {
+  _vizPhiMounts.forEach((mount) => {
+    if (mount.scope !== 'fullscreen') return;
+    const st = _vizPhiState(mount.vizId);
+    if (st.selectOn) _vizPhiStopPick(st, true);
+  });
+}
+
 // ===== 初始化 =====
 function _vizPhiInit() {
-  vizPhiRefreshFullscreenBar();
+  if (_vizPhiInitDone) return;
+  _vizPhiInitDone = true;
+  _vizPhiObserve();
+  vizPhiSyncMounts();
   if (typeof window !== 'undefined') {
     window.addEventListener('resize', _vizPhiSchedulePlace);
     window.addEventListener('scroll', _vizPhiSchedulePlace, true);
+    window.addEventListener('focus', _vizPhiSchedulePlace);
   }
   if (typeof document !== 'undefined' && document.addEventListener) {
+    // 面板/会话切换只改 class/style、不触发 childList：点一下或切回标签页时重排，
+    // 让之前因 rect=0 被 visibility:hidden 的常驻 Φ 有机会重新出现。
+    document.addEventListener('click', _vizPhiSchedulePlace, true);
+    document.addEventListener('visibilitychange', _vizPhiSchedulePlace);
     document.addEventListener('keydown', (ev) => {
-      if (ev.key !== 'Escape' || !_vizPhiActive || !_vizPhiActive.selectOn) return;
-      ev.preventDefault();
-      _vizPhiStopPick(_vizPhiActive, true);
+      if (ev.key !== 'Escape') return;
+      let stopped = false;
+      _vizPhiMounts.forEach((mount) => {
+        const st = _vizPhiState(mount.vizId);
+        if (!st.selectOn) return;
+        _vizPhiStopPick(st, true);
+        stopped = true;
+      });
+      if (stopped) ev.preventDefault();
     }, true);
   }
+  _vizPhiSchedulePlace();
 }
 
 if (typeof document !== 'undefined' && document.addEventListener) {
@@ -1046,10 +1457,8 @@ if (typeof document !== 'undefined' && document.addEventListener) {
   else setTimeout(_vizPhiInit, 0);
 }
 
-// 显式挂 window：卡片内联 onclick 与 render.js 的能力探测都按 window.* 取。
-window.vizPhiPanelFromButton = vizPhiPanelFromButton;
-window.vizPhiPickFromButton = vizPhiPickFromButton;
-window.vizPhiFullscreenAction = vizPhiFullscreenAction;
+// 显式挂 window：render.js 的能力探测与 preview 入口都按 window.* 取。
+window.vizPhiSyncMounts = vizPhiSyncMounts;
+window.vizPhiMountWithin = vizPhiMountWithin;
 window.vizPhiFullscreenOpened = vizPhiFullscreenOpened;
-window.vizPhiRefreshFullscreenBar = vizPhiRefreshFullscreenBar;
 window.vizPhiClosePanel = vizPhiClosePanel;

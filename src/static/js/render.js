@@ -138,12 +138,8 @@ function buildVizCard(htmlContent, vizId, owner) {
     + '<div class="viz-toolbar">'
     + '<span class="viz-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 3v18"/></svg> 交互式可视化</span>'
     + '<div class="viz-actions">'
-    // Φ 可视化助手（2026-12-12）：面板与元素选择入口。函数缺席（viewer 只读子集）
-    // 时整组不渲染，避免查看器里点出 ReferenceError。
-    + (typeof window !== 'undefined' && typeof window.vizPhiPanelFromButton === 'function'
-      ? '<button class="viz-btn viz-phi-btn" onclick="vizPhiPanelFromButton(this)" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
-        + '<button class="viz-btn viz-phi-pick-btn" onclick="vizPhiPickFromButton(this)" title="选择元素" aria-label="选择元素">' + (UI_ICON_SVG.pointer || '◎') + '</button>'
-      : '')
+    // Φ 可视化助手（2026-12-13，第 2.5 期）：常驻形象由 viz-phi.js 扫描 .viz-card
+    // 后挂到卡片右下角，工具栏不再放 Φ/◎ 入口（viewer 不载 viz-phi.js，自然没有）。
     + '<button class="viz-btn" onclick="toggleVizFullscreen(\'' + vizId + '\')" title="全屏查看">' + UI_ICON_SVG.expand + '</button>'
     + '<button class="viz-btn" onclick="copyVizCode(\'' + vizId + '\')" title="复制源码">' + UI_ICON_SVG.copy + '</button>'
     + '<button class="viz-btn" onclick="openVizNewTab(\'' + vizId + '\')" title="新标签页打开">' + UI_ICON_SVG.external + '</button>'
@@ -894,6 +890,11 @@ function _vizMountSrcdoc(iframe) {
 }
 function _initVizIframes(container, opts) {
   const iframes = (container || document).querySelectorAll('iframe[data-viz-id]');
+  // 常驻 Φ（2026-12-13，第 2.5 期）：卡片插入后立刻挂载，不等 MutationObserver
+  // 下一帧。离屏序列化 holder（openNodeNewWindow）不挂——那份 DOM 不是活页面。
+  if (typeof window !== 'undefined' && typeof window.vizPhiMountWithin === 'function' && !(opts && opts.force)) {
+    try { window.vizPhiMountWithin(container || document); } catch (e) { /* 助手缺席不影响可视化 */ }
+  }
   if ((opts && opts.force) || typeof IntersectionObserver !== 'function') {
     iframes.forEach(_vizMountSrcdoc);
     return;
@@ -919,15 +920,8 @@ function _initVizIframes(container, opts) {
 function _ensureVizFullscreenOverlay() {
   let overlay = document.getElementById('vizFullscreenOverlay');
   if (overlay) {
-    // 静态 HTML 里没带 Φ 入口（老缓存页/查看器）：补在关闭按钮前，保持
-    // 「标题 · 角标 · Φ · 选择元素 · 关闭」的顺序；hidden 由打开时刷新。
-    const bar = overlay.querySelector('.viz-fullscreen-bar');
-    const close = bar && bar.querySelector('.viz-fullscreen-close');
-    if (bar && close && !bar.querySelector('.viz-phi-fs-btn')) {
-      close.insertAdjacentHTML('beforebegin',
-        '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'panel\')" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
-        + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'pick\')" title="选择元素" aria-label="选择元素">◎</button>');
-    }
+    // 第 2.5 期（2026-12-13）：全屏顶栏不再放 Φ/◎，常驻 Φ 由 viz-phi.js 挂到
+    // 浮层右下角；这里只保证浮层结构存在。
     return overlay;
   }
   overlay = document.createElement('div');
@@ -936,8 +930,6 @@ function _ensureVizFullscreenOverlay() {
   overlay.innerHTML = '<div class="viz-fullscreen-bar aurora-glass aurora-glass--panel">'
     + '<span class="viz-fullscreen-title" id="vizFullscreenTitle">交互式可视化</span>'
     + '<span class="viz-check-badge" id="vizFullscreenCheckBadge" style="display:none"></span>'
-    + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'panel\')" title="Φ 助手" aria-label="Φ 助手">Φ</button>'
-    + '<button class="viz-fullscreen-btn viz-phi-fs-btn" hidden onclick="vizPhiFullscreenAction(\'pick\')" title="选择元素" aria-label="选择元素">◎</button>'
     + '<button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">✕ 退出全屏</button>'
     + '</div>'
     + '<iframe class="viz-fullscreen-iframe" id="vizFullscreenIframe" sandbox="allow-scripts"></iframe>';
@@ -953,18 +945,18 @@ function toggleVizFullscreen(vizId) {
   iframe.srcdoc = html;
   overlay.dataset.vizId = vizId;
   overlay.classList.add('active');
-  if (typeof window.vizPhiRefreshFullscreenBar === 'function') window.vizPhiRefreshFullscreenBar();
   if (typeof window.vizPhiFullscreenOpened === 'function') window.vizPhiFullscreenOpened();
 }
 
 function closeVizFullscreen() {
   const overlay = document.getElementById('vizFullscreenOverlay');
   if (!overlay) return;
-  if (typeof window.vizPhiClosePanel === 'function') window.vizPhiClosePanel();
   const iframe = document.getElementById('vizFullscreenIframe');
   overlay.classList.remove('active');
   delete overlay.dataset.vizId;
   iframe.srcdoc = '';
+  if (typeof window.vizPhiClosePanel === 'function') window.vizPhiClosePanel();
+  if (typeof window.vizPhiSyncMounts === 'function') window.vizPhiSyncMounts();
 }
 
 function copyVizCode(vizId) {

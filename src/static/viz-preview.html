@@ -4,27 +4,49 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>PhyMathia 可视化预览</title>
+<!-- 预览页是同源可信宿主：AI 生成的 HTML 只进 sandbox iframe（与主站卡片同隔离）。
+     2026-12-13 第 2.6 期：常驻 Φ 与元素选择复用 viz-phi.js 的轻量包，
+     不加载整包 app.js（预览页没有主应用 DOM，也不该为一只 Φ 拖进全部业务模块）。 -->
+<link rel="stylesheet" href="/dist/styles.min.css">
+<link rel="stylesheet" href="/dist/styles-panels.min.css">
+<link rel="stylesheet" href="/dist/phi-pet.min.css">
+<link rel="stylesheet" href="/dist/viz-phi.min.css">
+<link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { height: 100%; }
+  /* 预览页自己的布局写在 vendor/应用样式之后（后者含全局变量与 .viz-card 基础样式）。
+     舞台铺满 header 以下；AI 页面只活在 sandbox iframe 里。 */
+  html, body { height: 100%; margin: 0; }
   body {
     display: flex; flex-direction: column;
-    background: #0f142d; color: #cfd6f4;
-    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg-panel, #0f142d); color: var(--text-primary, #cfd6f4);
+    font-family: var(--font-ui, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif);
   }
   header {
     flex: none; display: flex; align-items: center; gap: 8px;
-    padding: 10px 16px; font-size: 13px; color: #8b93b8;
-    border-bottom: 1px solid rgba(139, 147, 184, .18);
+    padding: 10px 16px; font-size: 13px; color: var(--text-secondary, #8b93b8);
+    border-bottom: 1px solid var(--border, rgba(139, 147, 184, .18));
   }
   header svg { flex: none; }
   main { flex: 1; position: relative; min-height: 0; }
+  #stage .viz-card {
+    position: absolute; inset: 0; margin: 0;
+    border: 0; border-radius: 0; background: #fff; overflow: hidden;
+  }
+  #stage .viz-card .viz-iframe {
+    width: 100%; height: 100%; border: 0; display: block; background: #fff;
+  }
   #vizFrame { width: 100%; height: 100%; border: 0; display: block; background: #fff; }
   #hint {
     position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
-    color: #8b93b8; font-size: 14px; padding: 24px; text-align: center;
+    color: var(--text-secondary, #8b93b8); font-size: 14px; padding: 24px; text-align: center;
   }
 </style>
+<script defer src="/vendor/katex/katex.min.js"></script>
+<script defer src="/vendor/katex/contrib/auto-render.min.js"></script>
+<script defer src="/vendor/marked/marked.min.js"></script>
+<script defer src="/vendor/dompurify/purify.min.js"></script>
+<script defer src="/phi/phi-pet.js"></script>
+<script defer src="/dist/viz-preview-phi.js"></script>
 </head>
 <body>
 <header>
@@ -32,23 +54,21 @@
   <span>PhyMathia 交互式可视化（沙箱预览）</span>
 </header>
 <main id="stage">
-  <iframe id="vizFrame" sandbox="allow-scripts"></iframe>
+  <div class="viz-card" id="viz_preview">
+    <iframe class="viz-iframe" id="vizFrame" sandbox="allow-scripts"></iframe>
+  </div>
   <div id="hint">未找到可视化内容，请回到应用内重新点击「新窗口」。</div>
 </main>
 <script>
 // 预览页本身是可信的同源页面；AI 生成的 HTML 只进入 sandbox iframe（与主站
 // 页内卡片同等隔离），杜绝 Blob URL 直接打开时 AI 脚本继承主站 origin 的提权风险。
+// 内容先放进全局，由 defer 的轻量入口设置 srcdoc（常驻 Φ 也在那边启动）。
 try {
   var html = sessionStorage.getItem('phymathia_viz_preview');
   sessionStorage.removeItem('phymathia_viz_preview');
-  if (html) {
-    document.getElementById('vizFrame').srcdoc = html;
-    document.getElementById('hint').style.display = 'none';
-  } else {
-    document.getElementById('vizFrame').style.display = 'none';
-  }
+  window.__VIZ_PREVIEW_HTML = html || '';
 } catch (e) {
-  document.getElementById('vizFrame').style.display = 'none';
+  window.__VIZ_PREVIEW_HTML = '';
 }
 </script>
 </body>

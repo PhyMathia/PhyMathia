@@ -1,9 +1,9 @@
-/* ===== Φ 可视化助手（2026-12-12，第 1–2 期） =====
-   面板、元素标签、错误卡、卡片/全屏入口按钮。面板是全局单例（#vizPhiPanel），
-   由 viz-phi.js 按当前卡片定位；这里只负责外观与响应式。
+/* ===== Φ 可视化助手（2026-12-13，第 2.5 期：常驻形态） =====
+   每张可视化旁一只常驻 Φ：形象 + 对话窗（同一套 .phi-pet 动画）。对话窗不再是
+   全局单例，而是每张卡片/每个场景各挂一份（viz-phi.js 的 .viz-phi-assist 层）。
    底色/磨砂沿用 .aurora-glass--panel（本文件不要给面板写 background 简写，
    会盖掉极光层——同 .viz-fullscreen-bar 的既有注释）。
-   层级：面板必须压过节点全屏（--z-graph-modal 12000）与可视化全屏（--z-max 99999）。 */
+   层级：常驻层必须压过节点全屏（--z-graph-modal 12000）与可视化全屏（--z-max 99999）。 */
 .viz-phi-panel {
   position: fixed;
   z-index: 100000;
@@ -21,6 +21,73 @@
 }
 .viz-phi-panel.active {
   display: flex;
+}
+
+/* 常驻挂载层：全屏透明容器，只有 Φ 与对话窗接收指针。每个场景一份，
+   容器本身不拦截页面点击。 */
+.viz-phi-assist {
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  pointer-events: none;
+}
+.viz-phi-assist .viz-phi-panel {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: flex;
+  pointer-events: auto;
+  animation: none;
+  /* 基类 .viz-phi-panel 的 100000 是旧全局单例的层级；常驻层已经是 100000，
+     子元素再写 100000 会盖住 Φ 形象。这里收到 1，Φ 用 3。 */
+  z-index: 1;
+}
+.viz-phi-assist .viz-phi-panel.collapsed {
+  display: none;
+}
+/* 设置抽屉开着时常驻 Φ 退到遮罩之后：否则它会压着抽屉、还会被抽屉的
+   「点外部关闭」捕获相判成点击外部（同 .phi-pet-root 的既有处理）。 */
+body:has(.settings-overlay.show) .viz-phi-assist {
+  z-index: var(--z-modal);
+}
+/* 常驻 Φ 形象：复用 phi-pet.js 的同一份 .phi-pet 标记与四态动画。
+   外层负责定位/拖拽，内层 .phi-pet 只负责动画。 */
+.viz-phi-pet {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  font-size: 52px;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  /* 必须压在对话窗之上：展开时 Φ 站在窗口左上角（头部让出 62px），
+     不抬层级就会被后面 DOM 的 .viz-phi-panel 盖住，点不到、也看不见。 */
+  z-index: 3;
+  filter: drop-shadow(0 4px 10px rgba(2, 6, 23, 0.4));
+  transition: filter 180ms ease;
+}
+.viz-phi-pet:hover {
+  filter: drop-shadow(0 6px 14px rgba(59, 130, 246, 0.5));
+}
+.viz-phi-pet:active {
+  cursor: grabbing;
+}
+.viz-phi-pet .phi-part,
+.viz-phi-pet .phi-code-symbols,
+.viz-phi-pet .phi-celebrate,
+.viz-phi-pet .phi-bubbles,
+.viz-phi-pet .phi-keyboard,
+.viz-phi-pet .phi-eyes-x {
+  pointer-events: none;
+}
+/* 展开时 Φ 站在对话窗左上角，标题让出位置；折叠时窗口消失，只剩 Φ。 */
+.viz-phi-assist .viz-phi-head {
+  padding-left: 62px;
+  min-height: 52px;
+  cursor: grab;
+}
+.viz-phi-assist .viz-phi-head:active {
+  cursor: grabbing;
 }
 @keyframes vizPhiIn {
   from { opacity: 0; transform: translateY(6px) scale(0.985); }
@@ -65,7 +132,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.viz-phi-close {
+.viz-phi-close,
+.viz-phi-fold {
   width: 26px;
   height: 26px;
   display: inline-flex;
@@ -81,7 +149,8 @@
   flex: none;
   transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
 }
-.viz-phi-close:hover {
+.viz-phi-close:hover,
+.viz-phi-fold:hover {
   background: var(--viz-btn-bg);
   color: var(--text-primary);
 }
@@ -371,71 +440,29 @@
 .viz-phi-send:hover { filter: brightness(1.08); }
 .viz-phi-send:disabled { opacity: 0.55; cursor: default; }
 
-/* 卡片工具栏入口：Φ 常驻；有运行错误时 Φ 右上角亮红点。 */
-.viz-phi-btn {
-  font-weight: 700;
-  color: var(--accent);
-  position: relative;
-}
-.viz-phi-btn.has-errors {
-  border-color: var(--danger-border);
-  color: var(--danger-fg);
-}
-.viz-phi-btn.has-errors::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--danger);
-}
-.viz-phi-pick-btn svg { width: 14px; height: 14px; display: block; }
-.viz-phi-pick-btn.active {
-  border-color: var(--accent);
-  color: var(--accent);
-  background: var(--viz-btn-border);
-}
-
-/* 可视化全屏顶栏：新按钮沿用关闭按钮的尺寸语言，但更收窄；第一个按钮吃掉
-   space-between 的余量，让标题/角标留在左侧。 */
-.viz-fullscreen-btn {
-  background: var(--viz-close-bg);
-  border: 1px solid var(--viz-close-border);
-  color: var(--viz-close-color);
-  font-size: var(--fs-md);
-  font-weight: 600;
-  min-width: 34px;
-  padding: 6px 9px;
-  border-radius: var(--r-md);
-  cursor: pointer;
-  transition: background var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
-}
-.viz-fullscreen-btn:hover {
-  background: var(--viz-btn-bg);
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.viz-fullscreen-btn.active {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-.viz-fullscreen-btn[hidden] { display: none; }
-.viz-fullscreen-bar .viz-phi-fs-btn:first-of-type {
-  margin-left: auto;
-}
-
-/* 窄屏：面板改底部浮层，不跟着 iframe 左右摆（viz-phi.js 会清掉内联定位）。 */
+/* 窄屏：对话窗吸到底部；Φ 在展开时浮在窗口上方、折叠时回右下角。
+   viz-phi.js 在窄屏清掉窗口内联坐标，只保留拖动过的 Φ 位置。 */
 @media (max-width: 720px) {
-  .viz-phi-panel {
-    left: 12px;
-    right: 12px;
+  .viz-phi-assist .viz-phi-panel {
+    left: 8px;
+    right: 8px;
     top: auto;
-    bottom: 12px;
+    bottom: 8px;
     width: auto;
     max-width: none;
     max-height: min(64vh, 560px);
+  }
+  .viz-phi-assist.is-expanded .viz-phi-pet {
+    left: auto;
+    right: 10px;
+    top: auto;
+    bottom: calc(min(64vh, 560px) + 16px);
+  }
+  .viz-phi-assist.is-collapsed .viz-phi-pet {
+    left: auto;
+    right: 10px;
+    top: auto;
+    bottom: 12px;
   }
   .viz-phi-msgs { max-height: none; }
   .viz-phi-chip-text { max-width: 120px; }

@@ -26,10 +26,10 @@ const entries = [
   'send-queue.js',
   'tasks.js',
   'render.js',
-  // Φ 可视化助手（2026-12-12，第 1–2 期）：可视化卡片旁的答疑面板＋元素选择器。
+  // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。
   // 只运行期调用 render.js 的 _vizMountSrcdoc / parseXmlSections 与 models.js 的
   // proxyChatWithModel（函数提升/运行期取用），加载期只注册 message 监听与 window 导出。
-  // viewer 子集不载——render.js 用 typeof window.vizPhiPanelFromButton 守卫入口。
+  // viewer 子集不载——render.js 用 typeof window.vizPhiMountWithin 守卫挂载。
   'viz-phi.js',
   // 进度胶囊的「工作中」粒子图标（2026-11-18）：105 点在球面 ↔ Φ 之间 morph 的 SVG 小图标，
   // 自带 DOMContentLoaded 初始化＋观察胶囊 .active，加载期零依赖；紧跟 chat.js（胶囊行为都在那）。
@@ -161,6 +161,10 @@ const nonAppEntries = new Set([
   // 放错位置，不豁免、当场红（漏注册守卫顺手兼任产物误放哨兵）
   'viewer-main.js',  // viewer 家族源文件（归 build_viewer.mjs 的 entries 管）
   'viewer-shims.js',
+  // viz-preview.html 的轻量入口（2026-12-13，第 2.6 期）：单独打成
+  // dist/viz-preview-phi.js（config + viz-phi + 入口），不进 app.js 主包——预览页
+  // 没有整包 app 的 DOM，也不该为了一只 Φ 拖进全部业务模块。
+  'viz-preview-phi.js',
 ]);
 const onDisk = (await readdir(jsDir)).filter(function (f) { return f.endsWith('.js'); });
 const unregistered = onDisk.filter(function (f) { return !entries.includes(f) && !nonAppEntries.has(f); });
@@ -205,6 +209,23 @@ mapObj.sources = ['app.bundle.src.js'];
 mapObj.sourcesContent = [sourcesJoined];
 await writeFile(outFile, bundle, 'utf8');
 await writeFile(resolve(distDir, 'app.js.map'), JSON.stringify(mapObj), 'utf8');
+
+// viz-preview.html 轻量 bundle（2026-12-13，第 2.6 期）：config.js 提供账号/
+// 存储键与 fetch 补 account_id；viz-phi.js 是常驻 Φ 本体；入口只补模型读取与
+// Markdown/KaTeX 渲染。三件都不依赖 app 主包的 DOM（加载期零副作用）。
+const previewEntries = ['config.js', 'viz-phi.js', 'viz-preview-phi.js'];
+const previewJoined = [];
+for (const file of previewEntries) {
+  previewJoined.push(banner(file) + await readFile(resolve(jsDir, file), 'utf8'));
+}
+const previewBundle = await transform(previewJoined.join('\n;\n'), {
+  minify: true,
+  legalComments: 'none',
+  charset: 'utf8',
+});
+const previewFile = resolve(distDir, 'viz-preview-phi.js');
+await writeFile(previewFile, previewBundle.code.trim() + '\n', 'utf8');
+console.log(`[build_frontend] preview ${previewEntries.length} files -> ${previewFile} (${Buffer.byteLength(previewBundle.code)} bytes)`);
 console.log(`[build_frontend] ${entries.length} files -> ${outFile}`);
 console.log(`[build_frontend] ${totalIn} bytes -> ${Buffer.byteLength(bundle)} bytes (+app.js.map ${Buffer.byteLength(JSON.stringify(mapObj))} bytes)`);
 
