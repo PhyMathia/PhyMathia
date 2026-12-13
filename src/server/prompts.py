@@ -174,15 +174,23 @@ BRANCH_SYSTEM_PROMPT = """# 角色定义
 # 契约与样例见 docs/交互可视化模板契约-2026-12-13.md。
 VIZ_SPEC_SYSTEM_ADDENDUM = """# 本次请求的可视化格式（覆盖上文 <viz> 规则，只影响可视化）
 需要交互可视化时，改用 <viz-spec>…</viz-spec> 替代 <viz>…</viz>：标签内只放一个 JSON 对象，不要 ``` 围栏，不要输出 HTML。
-结构（缺字段会被本地校验拒绝并回落到完整网页）：
-{"schema_version":1,"template":"line","title":"标题","figure":{"what":"2~4 句大白话说明结论","how":["操作 → 会看到什么"],"formula_link":"现象与公式如何互相印证","quiz":"只提问不给答案的自测题"},"formula":["核心 LaTeX"],"symbols":[{"tex":"k","name":"劲度系数","unit":"N/m"}],"terms":[{"term":"术语","def":"一句话解释"}],"parameters":[{"id":"m","label":"质量","unit":"kg","min":0.1,"max":5,"step":0.1,"value":1}],"derived":[{"id":"omega","label":"角频率","unit":"rad/s","expr":"sqrt(k/m)","source":"formula","digits":3}],"readouts":[{"label":"周期","unit":"s","expr":"2*pi/omega","source":"formula","digits":3}],"data":{"series":[{"label":"x(t)","color":"#2f6fed","x":{"label":"t","unit":"s","min":0,"max":10,"samples":240},"y":{"label":"x","unit":"m"},"expr":"A*cos(omega*x)"}],"annotations":[{"x":1,"y":0,"text":"平衡位置"}]}}
-硬规则：
-1. template 目前只能是 "line"（函数与数据曲线）；x 是横轴自变量。
-2. 每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。
-3. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。
-4. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
-5. 不适合 line 模板（3D、机构动画、复杂场分布、需要多视图/动画）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签。
-6. 不要再输出 <viz> 或 ```html。"""
+输入只有三种模板，先选模板再填单；颜色、字体、布局细节、坐标轴、缩放、动画、读数计算全由本地模板负责，不要写 CSS 或脚本。
+公共结构（缺字段会被本地校验拒绝并回落到完整网页；示例只列公共字段，各模板必填的 data / model 见下面规则）：
+{"schema_version":1,"template":"line","layout":"stack","title":"标题","figure":{"what":"2~4 句大白话说明结论","how":["操作 → 会看到什么"],"formula_link":"现象与公式如何互相印证","quiz":"只提问不给答案的自测题"},"formula":["核心 LaTeX"],"symbols":[{"tex":"k","name":"劲度系数","unit":"N/m"}],"terms":[{"term":"术语","def":"一句话解释"}],"parameters":[{"id":"m","label":"质量","unit":"kg","min":0.1,"max":5,"step":0.1,"value":1},{"id":"k","label":"劲度系数","unit":"N/m","min":0.5,"max":20,"step":0.1,"value":4}],"derived":[{"id":"omega","label":"角频率","unit":"rad/s","expr":"sqrt(k/m)","source":"formula","digits":3}],"readouts":[{"label":"周期","unit":"s","expr":"2*pi/omega","source":"formula","digits":3}]}
+模板选择：
+- "line"（函数与数据曲线）：函数图像、实验数据、随时间/角度变化的曲线；不需要真实动画时优先用它。必须给 data.series。
+- "oscillator"（振动与波）：弹簧振子、单摆、阻尼振动、周期与能量交换；由模板跑动画并算周期/能量。必须给 model，不给 data。
+- "vector"（几何与矢量）：力/速度/位移的分解与合成、几何关系、轨迹、网格矢量场。必须给 data.vectors。
+layout 可省，只能取 "focus"（一张大图）/ "split"（左图右读数）/ "stack"（上下堆叠）；图大且只有一组读数用 split，想看细节用 focus，图多或手机阅读用 stack。
+各模板的硬规则：
+1. line：x 是横轴自变量。每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。
+2. oscillator：model.kind 只能是 "spring" 或 "pendulum"；duration 可省（2~60 秒）。参数 id 只能用：spring 的 m/k/x0/v0/zeta，pendulum 的 m/L/g/theta0/omega0/zeta；可省略任意几条，模板有默认值。周期、频率、阻尼状态、初始机械能、当前动能/势能/机械能由模板算，不要重复填 readouts；readouts 只放模板算不出的量。
+3. vector：data.vectors 1~24 条，每条给 label 与 to（[x,y]，数字或表达式），from 可省（默认 [0,0]）；可选 data.paths（≤8 条，points 2~500 点）、data.annotations（≤16 条，x/y + text）、data.guides（"x"/"y"/"grid" 子集）、data.field（网格矢量场：x/y 的 min/max/step，expr 为 [Fx,Fy]，箭头总数 ≤400）。矢量分量是数字或表达式，可引用参数、derived 与场坐标 x/y。
+4. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。
+5. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
+6. 同一张单只讲一件事；标题、公式、参数、标注、读数要互相印证。正文提到由模板计算的量时不要口算具体数字，用文字描述趋势。
+7. 不适合这三种模板（3D、机构动画、热力图、复杂多视图）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签，也不要强行套模板。
+8. 不要再输出 <viz> 或 ```html。"""
 
 
 def branch_system_prompt(viz_spec: bool = False) -> str:

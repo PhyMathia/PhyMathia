@@ -27,6 +27,11 @@ const entries = [
   'tasks.js',
   // 可视化内容单（2026-12-13，模板化第 1 步）：纯函数层，加载期只定义解析/校验/
   // 渲染，不碰 DOM；render.js 在运行期调用。必须排在 render.js 之前。
+  // 第 2 步拆出的两件：主题 token（五套家族×明暗）与共享词表/说明块助手，
+  // 只被 viz-spec.js 运行期调用，故排它前面；viz-spec.js 仍须紧邻 render.js
+  // （冒烟用 bundleChunk 验这两文件相邻；注释里别写带引号的 .js，会被本数组正则当条目）。
+  'viz-theme.js',
+  'viz-labels.js',
   'viz-spec.js',
   'render.js',
   // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。

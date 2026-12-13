@@ -22,7 +22,9 @@ const entries = [
   'config.js',
   'utils.js',
   // 可视化内容单（2026-12-13）：查看器也要能渲染快照里的 <viz-spec>；
-  // 与主包同序，排在 render.js 之前。
+  // 与主包同序，排在 render.js 之前（主题 token / 共享词表先于 viz-spec.js）。
+  'viz-theme.js',
+  'viz-labels.js',
   'viz-spec.js',
   'render.js',
   'graph-recipes.js',

@@ -14,12 +14,29 @@ const VIZ_SPEC_STORAGE_KEY = 'phymathia_viz_spec';
 const VIZ_SPEC_MAX_JSON = 30000;
 const VIZ_SPEC_MAX_SERIES = 6;
 const VIZ_SPEC_MAX_POINTS = 2000;
+const VIZ_SPEC_MAX_VECTORS = 24;
+const VIZ_SPEC_MAX_FIELD_ARROWS = 400;
 // 读数/派生值的来源词表：模板只认这几个词，避免每个模型各写各的。
 const VIZ_SPEC_SOURCES = ['formula', 'parameter', 'data', 'given', 'text'];
-// 第 1 步只实现 line（函数与数据曲线）；oscillator / vector 在契约里是黄金样例，
-// 第 2 步落地后再往这里登记，未登记的模板一律按「未实现」拒绝并回退旧 HTML。
+// 每个模板只允许这三个布局变体：focus＝大图、split＝左右分栏、stack＝上下堆叠。
+const VIZ_SPEC_LAYOUTS = ['focus', 'split', 'stack'];
+// 第 2 步实现三类：line（函数与数据曲线）、oscillator（振动与波）、
+// vector（几何与矢量，含矢量场）。未登记的模板一律按「未实现」拒绝并回退旧 HTML。
 const VIZ_SPEC_TEMPLATES = {
-  line: { label: '函数与数据曲线', status: 'ready' }
+  line: { label: '函数与数据曲线', status: 'ready', defaultLayout: 'stack' },
+  oscillator: {
+    label: '振动与波',
+    status: 'ready',
+    defaultLayout: 'split',
+    autoControls: true,
+    hasBuiltinReadouts: true
+  },
+  vector: { label: '几何与矢量', status: 'ready', defaultLayout: 'split' }
+};
+// 振动模板的固定参数 id：模型只能填这些，模板据此算运动、周期与能量。
+const VIZ_SPEC_OSC_PARAMS = {
+  spring: ['m', 'k', 'x0', 'v0', 'zeta'],
+  pendulum: ['m', 'L', 'g', 'theta0', 'omega0', 'zeta']
 };
 
 function vizSpecEnabled() {
@@ -157,6 +174,134 @@ function _vizSpecCheckValueList(list, name, errors, probe) {
   });
 }
 
+function _vizSpecCheckColor(v, at, errors) {
+  if (v == null) return;
+  if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(v))) {
+    errors.push(at + ' 需为 #RGB / #RRGGBB');
+  }
+}
+
+// 矢量分量/场表达式：数字直接放行，字符串走与曲线共用的白名单求值器。
+function _vizSpecCheckExprValue(v, at, errors, probe) {
+  if (_vizSpecIsNum(v)) return;
+  if (!_vizSpecIsStr(v, 400)) {
+    errors.push(at + ' 必须是数字或短表达式');
+    return;
+  }
+  try {
+    _vizSpecEvalExpr(v, probe);
+  } catch (e) {
+    errors.push(at + ' 表达式无法解析：' + ((e && e.message) || e));
+  }
+}
+
+function _vizSpecCheckVecPair(pair, at, errors, probe) {
+  if (!Array.isArray(pair) || pair.length !== 2) {
+    errors.push(at + ' 必须是 [x,y] 数字或表达式对');
+    return;
+  }
+  _vizSpecCheckExprValue(pair[0], at + '[0]', errors, probe);
+  _vizSpecCheckExprValue(pair[1], at + '[1]', errors, probe);
+}
+
+function _vizSpecCheckVectorData(data, errors, probe) {
+  if (!_vizSpecIsObj(data)) {
+    errors.push('data 缺失（vector 需要 data.vectors）');
+    return;
+  }
+  const vectors = data.vectors;
+  if (!Array.isArray(vectors) || !vectors.length || vectors.length > VIZ_SPEC_MAX_VECTORS) {
+    errors.push('data.vectors 需要 1~' + VIZ_SPEC_MAX_VECTORS + ' 条矢量');
+  } else {
+    vectors.forEach(function (v, i) {
+      const at = 'data.vectors[' + i + ']';
+      if (!_vizSpecIsObj(v)) { errors.push(at + ' 必须是对象'); return; }
+      if (!_vizSpecIsStr(v.label, 80)) errors.push(at + '.label 缺失');
+      if (v.from != null) _vizSpecCheckVecPair(v.from, at + '.from', errors, probe);
+      if (v.to == null) errors.push(at + '.to 缺失');
+      else _vizSpecCheckVecPair(v.to, at + '.to', errors, probe);
+      _vizSpecCheckColor(v.color, at + '.color', errors);
+      if (v.dashed != null && typeof v.dashed !== 'boolean') errors.push(at + '.dashed 必须是布尔值');
+    });
+  }
+  if (data.guides != null) {
+    if (!Array.isArray(data.guides) || data.guides.length > 3 ||
+        data.guides.some(function (g) { return ['x', 'y', 'grid'].indexOf(g) === -1; })) {
+      errors.push('data.guides 只能包含 x / y / grid，最多 3 项');
+    } else if (new Set(data.guides).size !== data.guides.length) {
+      errors.push('data.guides 不能重复');
+    }
+  }
+  if (data.annotations != null) {
+    if (!Array.isArray(data.annotations) || data.annotations.length > 16) {
+      errors.push('data.annotations 必须是最多 16 条');
+    } else {
+      data.annotations.forEach(function (a, i) {
+        const at = 'data.annotations[' + i + ']';
+        if (!_vizSpecIsObj(a)) { errors.push(at + ' 必须是对象'); return; }
+        _vizSpecCheckExprValue(a.x, at + '.x', errors, probe);
+        _vizSpecCheckExprValue(a.y, at + '.y', errors, probe);
+        if (!_vizSpecIsStr(a.text, 120)) errors.push(at + '.text 缺失或过长');
+      });
+    }
+  }
+  if (data.paths != null) {
+    if (!Array.isArray(data.paths) || data.paths.length > 8) {
+      errors.push('data.paths 必须是最多 8 条');
+    } else {
+      data.paths.forEach(function (p, i) {
+        const at = 'data.paths[' + i + ']';
+        if (!_vizSpecIsObj(p)) { errors.push(at + ' 必须是对象'); return; }
+        if (p.label != null && !_vizSpecIsStr(p.label, 80)) errors.push(at + '.label 过长');
+        if (!Array.isArray(p.points) || p.points.length < 2 || p.points.length > 500) {
+          errors.push(at + '.points 需要 2~500 个点');
+        } else {
+          p.points.forEach(function (pt, j) {
+            _vizSpecCheckVecPair(pt, at + '.points[' + j + ']', errors, probe);
+          });
+        }
+        if (p.closed != null && typeof p.closed !== 'boolean') errors.push(at + '.closed 必须是布尔值');
+        if (p.dashed != null && typeof p.dashed !== 'boolean') errors.push(at + '.dashed 必须是布尔值');
+        _vizSpecCheckColor(p.color, at + '.color', errors);
+      });
+    }
+  }
+  if (data.field != null) {
+    const f = data.field;
+    if (!_vizSpecIsObj(f)) {
+      errors.push('data.field 必须是对象');
+    } else {
+      let gridOk = true;
+      ['x', 'y'].forEach(function (axis) {
+        const a = f[axis];
+        if (!_vizSpecIsObj(a) || !_vizSpecIsNum(a.min) || !_vizSpecIsNum(a.max) ||
+            !_vizSpecIsNum(a.step) || a.min >= a.max || a.step <= 0) {
+          errors.push('data.field.' + axis + ' 需要 min<max 与正 step');
+          gridOk = false;
+        }
+      });
+      if (!Array.isArray(f.expr) || f.expr.length !== 2) {
+        errors.push('data.field.expr 需要 [Fx, Fy] 两条表达式');
+      } else {
+        f.expr.forEach(function (expr, i) {
+          _vizSpecCheckExprValue(expr, 'data.field.expr[' + i + ']', errors, probe);
+        });
+      }
+      if (f.scale != null && (!_vizSpecIsNum(f.scale) || f.scale <= 0)) {
+        errors.push('data.field.scale 必须是正数');
+      }
+      _vizSpecCheckColor(f.color, 'data.field.color', errors);
+      if (gridOk) {
+        const nx = Math.floor((f.x.max - f.x.min) / f.x.step) + 1;
+        const ny = Math.floor((f.y.max - f.y.min) / f.y.step) + 1;
+        if (nx * ny > VIZ_SPEC_MAX_FIELD_ARROWS) {
+          errors.push('data.field 网格箭头过多（' + (nx * ny) + ' > ' + VIZ_SPEC_MAX_FIELD_ARROWS + '），请调大 step');
+        }
+      }
+    }
+  }
+}
+
 function vizSpecValidate(spec) {
   const errors = [];
   if (!_vizSpecIsObj(spec)) return { ok: false, errors: ['内容单顶层必须是 JSON 对象'], template: '' };
@@ -168,6 +313,9 @@ function vizSpecValidate(spec) {
     errors.push('template 缺失');
   } else if (!VIZ_SPEC_TEMPLATES[spec.template]) {
     errors.push('未实现的模板：' + spec.template);
+  }
+  if (spec.layout != null && VIZ_SPEC_LAYOUTS.indexOf(spec.layout) === -1) {
+    errors.push('layout 只能是 ' + VIZ_SPEC_LAYOUTS.join(' / '));
   }
   if (!_vizSpecIsStr(spec.title, 120)) errors.push('title 缺失或超过 120 字');
 
@@ -258,9 +406,7 @@ function vizSpecValidate(spec) {
           const at = 'data.series[' + i + ']';
           if (!_vizSpecIsObj(s)) { errors.push(at + ' 必须是对象'); return; }
           if (!_vizSpecIsStr(s.label, 80)) errors.push(at + '.label 缺失');
-          if (s.color != null && !/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(s.color))) {
-            errors.push(at + '.color 需为 #RGB / #RRGGBB');
-          }
+          _vizSpecCheckColor(s.color, at + '.color', errors);
           if (!_vizSpecIsObj(s.x)) {
             errors.push(at + '.x 缺失');
           } else {
@@ -309,6 +455,33 @@ function vizSpecValidate(spec) {
         }
       }
     }
+  } else if (spec.template === 'oscillator') {
+    const model = spec.model;
+    if (!_vizSpecIsObj(model)) {
+      errors.push('model 缺失（oscillator 需要指定 spring 或 pendulum）');
+    } else {
+      const kind = model.kind;
+      if (kind !== 'spring' && kind !== 'pendulum') {
+        errors.push('model.kind 只能是 spring 或 pendulum');
+      }
+      if (model.duration != null && (!_vizSpecIsNum(model.duration) || model.duration < 2 || model.duration > 60)) {
+        errors.push('model.duration 必须是 2~60 秒');
+      }
+      const allowed = VIZ_SPEC_OSC_PARAMS[kind];
+      if (allowed && Array.isArray(params)) {
+        params.forEach(function (p, i) {
+          if (p && typeof p.id === 'string' && allowed.indexOf(p.id) === -1) {
+            errors.push('parameters[' + i + '].id 不是 ' + kind + ' 模型支持的参数：' + p.id +
+              '（可用：' + allowed.join(' / ') + '）');
+          }
+        });
+      }
+    }
+  } else if (spec.template === 'vector') {
+    // 矢量/场表达式允许用 x、y（场图按网格点求值），与参数/派生量共用白名单求值器。
+    const vprobe = { x: 0.5, y: 0.5 };
+    Object.keys(probe).forEach(function (k) { vprobe[k] = probe[k]; });
+    _vizSpecCheckVectorData(spec.data, errors, vprobe);
   }
 
   return { ok: !errors.length, errors: errors, template: spec.template || '' };
@@ -479,7 +652,7 @@ function _vizSpecRuntime() {
   var userView = false;
   var drag = null;
   var hover = null;
-  var palette = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+  var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -491,6 +664,12 @@ function _vizSpecRuntime() {
     try { v = getComputedStyle(document.body).getPropertyValue(name) || ''; } catch (e) {}
     v = v.trim();
     return v || fallback || '';
+  }
+  function paletteColor(index) {
+    return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
+  }
+  function font(size, weight) {
+    return (weight ? weight + ' ' : '') + size + 'px ' + css('--vz-font-ui', 'system-ui,sans-serif');
   }
   function fmt(v, digits) {
     if (v == null || !isFinite(v)) return '—';
@@ -538,7 +717,7 @@ function _vizSpecRuntime() {
       }
       pts = pts.filter(function (p) { return isFinite(p.x) && isFinite(p.y); })
         .sort(function (a, b) { return a.x - b.x; });
-      var color = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(s.color || '')) ? s.color : palette[index % palette.length];
+      var color = /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(s.color || '')) ? s.color : paletteColor(index);
       list.push({ label: s.label || ('曲线 ' + (index + 1)), color: color, points: pts, x: x, y: s.y || {} });
     });
     return list;
@@ -578,14 +757,14 @@ function _vizSpecRuntime() {
   }
   function resize() {
     var w = Math.max(240, wrap.clientWidth || 600);
-    var h = 380;
+    // 高度交给 CSS（380 / focus 460 / 手机 300），canvas 只同步像素缓冲，
+    // 不再写内联高度——否则媒体查询与布局变体会被首帧的内联值锁死。
+    var h = Math.max(220, canvas.clientHeight || 380);
     var dpr = window.devicePixelRatio || 1;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
     }
-    canvas.style.width = w + 'px';
-    canvas.style.height = h + 'px';
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     return { w: w, h: h };
   }
@@ -606,7 +785,7 @@ function _vizSpecRuntime() {
     var axis = css('--vz-axis', css('--vz-muted', '#5b6b80'));
     var text = css('--vz-text', '#182230');
     var muted = css('--vz-muted', '#5b6b80');
-    ctx.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.font = font(12);
     ctx.lineWidth = 1;
     var xt = ticks(x0, x1, 6), yt = ticks(y0, y1, 5);
     ctx.strokeStyle = grid;
@@ -673,7 +852,7 @@ function _vizSpecRuntime() {
       ctx.arc(x, y, 3, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = text;
-      ctx.font = '12px system-ui, sans-serif';
+      ctx.font = font(12);
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
       ctx.fillText(String(a.text || ''), x + 6, y - 5);
@@ -688,11 +867,14 @@ function _vizSpecRuntime() {
       ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    legend.innerHTML = series.map(function (s) {
-      return '<span class="vz-legend-item"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
-    }).join('');
+    if (legend) {
+      legend.innerHTML = series.map(function (s) {
+        return '<span class="vz-legend-item"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
+      }).join('');
+    }
   }
   function updateReadouts() {
+    if (!readouts) return;
     var vars = derivedValues();
     readouts.innerHTML = (SPEC.readouts || []).map(function (r) {
       var value;
@@ -860,51 +1042,1089 @@ function _vizSpecRuntime() {
   try {
     new MutationObserver(function () { draw(); }).observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme']
+      attributeFilter: ['data-theme', 'data-vz-skin']
     });
   } catch (e) {}
 }
 
-// ====== 渲染：内容单 -> 完整 HTML ======
-function _vizSpecFigureHtml(spec) {
-  var fig = spec.figure || {};
-  var how = (fig.how || []).map(function (x) { return '<li>' + _vizSpecEsc(x) + '</li>'; }).join('');
-  return '<section class="vz-figure">'
-    + '<div class="vz-block"><h2>这张图在讲什么</h2><p>' + _vizSpecEsc(fig.what) + '</p></div>'
-    + '<div class="vz-block"><h2>怎么看这张图</h2><ol>' + how + '</ol></div>'
-    + '<div class="vz-block"><h2>和公式的联系</h2><p>' + _vizSpecEsc(fig.formula_link) + '</p></div>'
-    + '<div class="vz-block vz-quiz"><h2>自测</h2><p>' + _vizSpecEsc(fig.quiz) + '</p></div>'
-    + '</section>';
+// ====== 振动模板运行时（spring / pendulum，会被 String() 嵌进 iframe）======
+// 只依赖 SPEC、evalExpr、VZ_WORDS 与浏览器全局。周期/能量由模板算，不让模型填。
+function _vizSpecOscRuntime() {
+  var canvas = document.getElementById('vzCanvas');
+  if (!canvas) return;
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  var wrap = canvas.parentNode;
+  var legend = document.getElementById('vzLegend');
+  var controls = document.getElementById('vzControls');
+  var readouts = document.getElementById('vzReadouts');
+  var WORDS = (typeof VZ_WORDS === 'object' && VZ_WORDS) ? VZ_WORDS : {};
+  var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+  var kind = (SPEC.model && SPEC.model.kind) === 'pendulum' ? 'pendulum' : 'spring';
+  var params = {};
+  (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function css(name, fallback) {
+    var v = '';
+    try { v = getComputedStyle(document.body).getPropertyValue(name) || ''; } catch (e) {}
+    v = String(v).trim();
+    return v || fallback || '';
+  }
+  function paletteColor(index) {
+    return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
+  }
+  function font(size, weight) {
+    return (weight ? weight + ' ' : '') + size + 'px ' + css('--vz-font-ui', 'system-ui,sans-serif');
+  }
+  function fmt(v, digits) {
+    if (v == null || !isFinite(v)) return '—';
+    var d = (digits == null ? 3 : digits);
+    if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(2);
+    return String(Number(v.toFixed(d)));
+  }
+  function fmtAny(v, digits) { return typeof v === 'string' ? v : fmt(v, digits); }
+  function num(id, fallback) {
+    var v = Number(params[id]);
+    return isFinite(v) ? v : fallback;
+  }
+  function resize() {
+    var w = Math.max(240, wrap.clientWidth || 600);
+    var h = Math.max(220, canvas.clientHeight || 360);
+    var dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: h };
+  }
+  function derivedValues() {
+    var vars = {};
+    Object.keys(params).forEach(function (k) { vars[k] = params[k]; });
+    (SPEC.derived || []).forEach(function (d) {
+      if (!d || !d.id) return;
+      if (d.expr) {
+        try { vars[d.id] = evalExpr(d.expr, vars); } catch (e) { vars[d.id] = NaN; }
+      } else {
+        vars[d.id] = Number(d.value);
+      }
+    });
+    return vars;
+  }
+  function drawArrow(x1, y1, x2, y2, color, width, dashed, head) {
+    var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
+    if (!isFinite(len) || len < 0.5) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width || 2;
+    ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    var h = Math.min(head || 10, len * 0.45);
+    var a = Math.atan2(dy, dx);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(a - 0.42), y2 - h * Math.sin(a - 0.42));
+    ctx.lineTo(x2 - h * Math.cos(a + 0.42), y2 - h * Math.sin(a + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  var DEFS = {
+    spring: [
+      { id: 'm', label: '质量', unit: 'kg', min: 0.2, max: 5, step: 0.1, value: 1 },
+      { id: 'k', label: '劲度系数', unit: 'N/m', min: 0.5, max: 20, step: 0.1, value: 4 },
+      { id: 'x0', label: '初始位移', unit: 'm', min: -1, max: 1, step: 0.01, value: 0.3 },
+      { id: 'v0', label: '初始速度', unit: 'm/s', min: -2, max: 2, step: 0.05, value: 0 },
+      { id: 'zeta', label: '阻尼比', unit: '', min: 0, max: 2, step: 0.02, value: 0 }
+    ],
+    pendulum: [
+      { id: 'm', label: '摆球质量', unit: 'kg', min: 0.2, max: 5, step: 0.1, value: 1 },
+      { id: 'L', label: '摆长', unit: 'm', min: 0.3, max: 3, step: 0.05, value: 1 },
+      { id: 'g', label: '重力加速度', unit: 'm/s²', min: 1, max: 20, step: 0.1, value: 9.8 },
+      { id: 'theta0', label: '初始角', unit: '°', min: -80, max: 80, step: 1, value: 20 },
+      { id: 'omega0', label: '初始角速度', unit: 'rad/s', min: -2, max: 2, step: 0.05, value: 0 },
+      { id: 'zeta', label: '阻尼比', unit: '', min: 0, max: 2, step: 0.02, value: 0 }
+    ]
+  };
+  var defs = DEFS[kind];
+  var declared = {};
+  (SPEC.parameters || []).forEach(function (p) { declared[p.id] = p; });
+  defs.forEach(function (d) {
+    var p = declared[d.id];
+    if (p) {
+      if (isFinite(Number(p.value))) d.value = Number(p.value);
+      if (isFinite(Number(p.min)) && isFinite(Number(p.max)) && Number(p.min) < Number(p.max)) {
+        d.min = Number(p.min);
+        d.max = Number(p.max);
+      }
+      if (isFinite(Number(p.step)) && Number(p.step) > 0) d.step = Number(p.step);
+      if (typeof p.label === 'string' && p.label) d.label = p.label;
+      if (typeof p.unit === 'string') d.unit = p.unit;
+    }
+    params[d.id] = d.value;
+  });
+
+  function zeta() { return Math.max(0, Math.min(2, num('zeta', 0))); }
+  function omega0() {
+    return kind === 'spring'
+      ? Math.sqrt(Math.max(1e-9, num('k', 4) / Math.max(1e-9, num('m', 1))))
+      : Math.sqrt(Math.max(1e-9, num('g', 9.8) / Math.max(1e-9, num('L', 1))));
+  }
+  function springState(t) {
+    var m = Math.max(1e-9, num('m', 1));
+    var k = Math.max(1e-9, num('k', 4));
+    var w0 = Math.sqrt(k / m);
+    var z = zeta();
+    var x0 = num('x0', 0);
+    var v0 = num('v0', 0);
+    var x, v;
+    if (z < 1 - 1e-6) {
+      var wd = w0 * Math.sqrt(1 - z * z);
+      var a = z * w0;
+      var C = x0;
+      var D = (v0 + a * x0) / wd;
+      var e = Math.exp(-a * t);
+      var c = Math.cos(wd * t);
+      var s = Math.sin(wd * t);
+      x = e * (C * c + D * s);
+      v = e * ((-a * C + D * wd) * c + (-a * D - C * wd) * s);
+    } else if (z <= 1 + 1e-6) {
+      var e2 = Math.exp(-w0 * t);
+      x = e2 * (x0 + (v0 + w0 * x0) * t);
+      v = e2 * ((v0 + w0 * x0) - w0 * (x0 + (v0 + w0 * x0) * t));
+    } else {
+      var r1 = -z * w0 + w0 * Math.sqrt(z * z - 1);
+      var r2 = -z * w0 - w0 * Math.sqrt(z * z - 1);
+      var C1 = (v0 - r2 * x0) / (r1 - r2);
+      var C2 = x0 - C1;
+      x = C1 * Math.exp(r1 * t) + C2 * Math.exp(r2 * t);
+      v = C1 * r1 * Math.exp(r1 * t) + C2 * r2 * Math.exp(r2 * t);
+    }
+    return { x: x, v: v, t: t };
+  }
+  var state = { t: 0, theta: 0, omega: 0 };
+  function pendReset() {
+    state.t = 0;
+    state.theta = num('theta0', 20) * Math.PI / 180;
+    state.omega = num('omega0', 0);
+  }
+  function pendulumState(t) {
+    if (t < state.t - 1e-9) pendReset();
+    var g = Math.max(1e-9, num('g', 9.8));
+    var L = Math.max(1e-9, num('L', 1));
+    var z = zeta();
+    var w0 = Math.sqrt(g / L);
+    var target = t;
+    var h = 1 / 240;
+    var guard = 0;
+    function acc(th, om) { return -(g / L) * Math.sin(th) - 2 * z * w0 * om; }
+    while (state.t < target - 1e-9 && guard < 4000) {
+      guard++;
+      var dt = Math.min(h, target - state.t);
+      var th = state.theta;
+      var om = state.omega;
+      var k1t = om, k1o = acc(th, om);
+      var k2t = om + 0.5 * dt * k1o, k2o = acc(th + 0.5 * dt * k1t, om + 0.5 * dt * k1o);
+      var k3t = om + 0.5 * dt * k2o, k3o = acc(th + 0.5 * dt * k2t, om + 0.5 * dt * k2o);
+      var k4t = om + dt * k3o, k4o = acc(th + dt * k3t, om + dt * k3o);
+      state.theta = th + dt / 6 * (k1t + 2 * k2t + 2 * k3t + k4t);
+      state.omega = om + dt / 6 * (k1o + 2 * k2o + 2 * k3o + k4o);
+      state.t += dt;
+    }
+    return { x: state.theta, v: state.omega, t: target };
+  }
+  function currentState() { return kind === 'spring' ? springState(state.t) : pendulumState(state.t); }
+  function energyOf(s) {
+    if (kind === 'spring') {
+      return { kinetic: 0.5 * num('m', 1) * s.v * s.v, potential: 0.5 * num('k', 4) * s.x * s.x };
+    }
+    var L = Math.max(1e-9, num('L', 1));
+    return {
+      kinetic: 0.5 * num('m', 1) * Math.pow(L * s.v, 2),
+      potential: num('m', 1) * num('g', 9.8) * L * (1 - Math.cos(s.x))
+    };
+  }
+  function initialState() {
+    return kind === 'spring'
+      ? springState(0)
+      : { x: num('theta0', 20) * Math.PI / 180, v: num('omega0', 0), t: 0 };
+  }
+  function exactPendulumPeriod() {
+    var L = Math.max(1e-9, num('L', 1));
+    var g = Math.max(1e-9, num('g', 9.8));
+    var th = Math.abs(num('theta0', 20)) * Math.PI / 180;
+    var k = Math.sin(th / 2);
+    var a = 1, b = Math.sqrt(Math.max(0, 1 - k * k));
+    for (var i = 0; i < 24 && Math.abs(a - b) > 1e-12; i++) {
+      var aa = (a + b) / 2;
+      b = Math.sqrt(a * b);
+      a = aa;
+    }
+    return 4 * Math.sqrt(L / g) * (Math.PI / (2 * a));
+  }
+  function periodInfo() {
+    var w0 = omega0();
+    var z = zeta();
+    var category = z < 1 - 1e-6 ? 'under' : (z <= 1 + 1e-6 ? 'critical' : 'over');
+    if (kind === 'spring') {
+      var T = category === 'under' ? 2 * Math.PI / (w0 * Math.sqrt(1 - z * z)) : NaN;
+      return { period: T, small: NaN, frequency: isFinite(T) ? 1 / T : NaN, category: category };
+    }
+    var small = 2 * Math.PI / w0;
+    var period = NaN;
+    if (z < 1e-9 && Math.abs(num('omega0', 0)) < 1e-9) period = exactPendulumPeriod();
+    else if (category === 'under') period = 2 * Math.PI / (w0 * Math.sqrt(1 - z * z));
+    return { period: period, small: small, frequency: isFinite(period) ? 1 / period : NaN, category: category };
+  }
+  function dampingLabel(c) {
+    if (c === 'under') return WORDS.underdamped || '欠阻尼';
+    if (c === 'critical') return WORDS.critical || '临界阻尼';
+    return WORDS.overdamped || '过阻尼';
+  }
+
+  var playing = false;
+  var raf = 0;
+  var last = 0;
+  var reduceMotion = false;
+  try { reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+  if (kind === 'pendulum') pendReset();
+
+  function buildControls() {
+    if (!controls) return;
+    controls.innerHTML = '';
+    defs.forEach(function (p) {
+      var row = document.createElement('label');
+      row.className = 'vz-control';
+      var head = document.createElement('span');
+      head.className = 'vz-control-head';
+      head.innerHTML = '<b>' + esc(p.label) + '</b>' + (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+        ' <code>' + esc(p.id) + '</code>';
+      var out = document.createElement('output');
+      out.textContent = fmt(params[p.id], 3);
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(p.min);
+      input.max = String(p.max);
+      input.step = String(p.step);
+      input.value = String(params[p.id]);
+      input.setAttribute('aria-label', p.label);
+      input.addEventListener('input', function () {
+        params[p.id] = Number(input.value);
+        out.textContent = fmt(params[p.id], 3);
+        resetSim();
+      });
+      var line = document.createElement('span');
+      line.className = 'vz-control-line';
+      line.appendChild(input);
+      line.appendChild(out);
+      row.appendChild(head);
+      row.appendChild(line);
+      controls.appendChild(row);
+    });
+  }
+  function readoutHtml(key, label, unit, value) {
+    return '<div class="vz-readout"><span>' + esc(label) + '</span><b data-ro="' + key + '">' +
+      fmtAny(value, 3) + '</b><em>' + esc(unit || '') + '</em></div>';
+  }
+  function buildReadouts() {
+    if (!readouts) return;
+    var info = periodInfo();
+    var e0 = energyOf(initialState());
+    var html = '';
+    html += readoutHtml('period', WORDS.period || '周期', 's', info.period);
+    if (kind === 'pendulum') html += readoutHtml('small', WORDS.smallAnglePeriod || '小角周期', 's', info.small);
+    html += readoutHtml('frequency', WORDS.frequency || '频率', 'Hz', info.frequency);
+    html += readoutHtml('damping', WORDS.dampingState || '阻尼状态', '', dampingLabel(info.category));
+    html += readoutHtml('initialEnergy', WORDS.initialEnergy || '初始机械能', 'J', e0.kinetic + e0.potential);
+    html += readoutHtml('kinetic', WORDS.kinetic || '当前动能', 'J', 0);
+    html += readoutHtml('potential', WORDS.potential || '当前势能', 'J', 0);
+    html += readoutHtml('totalEnergy', WORDS.totalEnergy || '当前机械能', 'J', 0);
+    (SPEC.readouts || []).forEach(function (r, i) {
+      html += '<div class="vz-readout"><span>' + esc(r.label) + '</span><b data-ro-custom="' + i + '">—</b><em>' +
+        esc(r.unit || '') + '</em></div>';
+    });
+    readouts.innerHTML = html;
+    updateReadouts(currentState(), true);
+  }
+  function setRo(key, value) {
+    if (!readouts) return;
+    var el = readouts.querySelector('[data-ro="' + key + '"]');
+    if (el) el.textContent = fmtAny(value, 3);
+  }
+  function updateReadouts(s, full) {
+    if (!readouts) return;
+    if (full) {
+      var info = periodInfo();
+      var e0 = energyOf(initialState());
+      setRo('period', info.period);
+      setRo('small', info.small);
+      setRo('frequency', info.frequency);
+      setRo('damping', dampingLabel(info.category));
+      setRo('initialEnergy', e0.kinetic + e0.potential);
+      var vars = derivedValues();
+      (SPEC.readouts || []).forEach(function (r, i) {
+        var el = readouts.querySelector('[data-ro-custom="' + i + '"]');
+        if (!el) return;
+        var value;
+        if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
+        else value = Number(r.value);
+        el.textContent = fmt(value, r.digits);
+      });
+    }
+    var e = energyOf(s);
+    setRo('kinetic', e.kinetic);
+    setRo('potential', e.potential);
+    setRo('totalEnergy', e.kinetic + e.potential);
+  }
+
+  function drawEnergyBar(w, h, e) {
+    var e0 = energyOf(initialState());
+    var total0 = e0.kinetic + e0.potential;
+    var total = e.kinetic + e.potential;
+    if (!isFinite(total0) || total0 <= 0) return;
+    var x = 16, y = h - 24, bw = Math.min(220, w * 0.38), bh = 8;
+    var frac = Math.max(0, Math.min(1, total / total0));
+    var tw = bw * frac;
+    ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+    ctx.fillRect(x, y, bw, bh);
+    if (tw > 0) {
+      var kf = total > 0 ? e.kinetic / total : 0;
+      ctx.fillStyle = css('--vz-series-2', '#e0563f');
+      ctx.fillRect(x, y, tw * kf, bh);
+      ctx.fillStyle = css('--vz-series-3', '#4fd1a5');
+      ctx.fillRect(x + tw * kf, y, tw * (1 - kf), bh);
+    }
+    ctx.fillStyle = css('--vz-muted', '#5b6b80');
+    ctx.font = font(11);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText((WORDS.kinetic || '当前动能') + ' / ' + (WORDS.potential || '当前势能'), x, y - 2);
+  }
+
+  function draw() {
+    var size = resize();
+    var w = size.w, h = size.h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.fillRect(0, 0, w, h);
+    var s = currentState();
+    var e = energyOf(s);
+    var accent = css('--vz-accent', '#2f6fed');
+    var warm = css('--vz-series-2', '#e0563f');
+    var green = css('--vz-series-3', '#4fd1a5');
+    var muted = css('--vz-muted', '#5b6b80');
+    ctx.font = font(12);
+    if (kind === 'spring') {
+      var w0 = omega0();
+      var amp = Math.max(0.05, Math.abs(num('x0', 0)) + Math.abs(num('v0', 0)) / w0, Math.abs(s.x));
+      var scale = (w * 0.32) / amp;
+      var wall = w * 0.12;
+      var eq = w * 0.52;
+      var mx = eq + s.x * scale;
+      var cy = h * 0.46;
+      ctx.strokeStyle = css('--vz-grid', '#e8eef7');
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(eq, cy - h * 0.20);
+      ctx.lineTo(eq, cy + h * 0.20);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+      ctx.fillRect(wall - 10, cy - 70, 10, 140);
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      var coils = 14, x1 = wall, x2 = Math.max(wall + 20, mx - 22);
+      ctx.moveTo(x1, cy);
+      for (var i = 1; i <= coils; i++) {
+        var px = x1 + (x2 - x1) * i / coils;
+        ctx.lineTo(px, cy + (i % 2 ? -12 : 12));
+      }
+      ctx.lineTo(x2, cy);
+      ctx.stroke();
+      ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.rect(mx - 18, cy - 26, 36, 52);
+      ctx.fill();
+      ctx.stroke();
+      drawArrow(eq, cy + 42, mx, cy + 42, warm, 2, false, 8);
+      ctx.fillStyle = muted;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText(WORDS.displacement || '位移', (eq + mx) / 2, cy + 46);
+      var vlen = Math.max(-1, Math.min(1, s.v / Math.max(0.1, amp * w0))) * 70;
+      drawArrow(mx, cy - 46, mx + vlen, cy - 46, green, 2, false, 8);
+      ctx.fillStyle = muted;
+      ctx.fillText(WORDS.velocity || '速度', mx + vlen / 2, cy - 62);
+    } else {
+      var pivotX = w / 2, pivotY = h * 0.16;
+      var lenPx = Math.min(h * 0.62, w * 0.36);
+      var th = s.x;
+      var bx = pivotX + Math.sin(th) * lenPx;
+      var by = pivotY + Math.cos(th) * lenPx;
+      ctx.strokeStyle = css('--vz-grid', '#e8eef7');
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pivotX, pivotY);
+      ctx.lineTo(pivotX, pivotY + lenPx + 18);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      var a0 = Math.PI / 2, a1 = Math.PI / 2 - th;
+      ctx.strokeStyle = css('--vz-accent-soft', 'rgba(47,111,237,.14)');
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(pivotX, pivotY, lenPx * 0.62, Math.min(a0, a1), Math.max(a0, a1));
+      ctx.stroke();
+      ctx.strokeStyle = css('--vz-axis', '#7d8ca0');
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(pivotX, pivotY);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.arc(pivotX, pivotY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = warm;
+      ctx.beginPath();
+      ctx.arc(bx, by, 16, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = muted;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText((WORDS.angle || '角位移') + ' = ' + fmt(th * 180 / Math.PI, 1) + '°', pivotX + 12, pivotY + 18);
+      var vs = 30;
+      drawArrow(bx, by, bx + Math.cos(th) * s.v * vs, by - Math.sin(th) * s.v * vs, green, 2, false, 8);
+    }
+    drawEnergyBar(w, h, e);
+    if (legend) {
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + warm + '"></i>' +
+        (WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + green +
+        '"></i>' + (WORDS.potential || '当前势能') + '</span>';
+    }
+  }
+
+  function resetSim() {
+    state.t = 0;
+    if (kind === 'pendulum') pendReset();
+    last = 0;
+    draw();
+    updateReadouts(currentState(), true);
+  }
+  function autoDuration() {
+    var w0 = omega0();
+    return Math.max(4, Math.min(20, (2 * Math.PI / w0) * 3));
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (!last) last = now;
+    var dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    state.t += dt;
+    var d = Number(SPEC.model && SPEC.model.duration);
+    if (!(d >= 2)) d = autoDuration();
+    if (state.t > d) resetSim();
+    draw();
+    updateReadouts(currentState(), false);
+    raf = requestAnimationFrame(tick);
+  }
+  var playBtn = document.getElementById('vzPlay');
+  function updatePlayBtn() {
+    if (playBtn) playBtn.textContent = playing ? (WORDS.pause || '暂停') : (WORDS.play || '播放');
+  }
+  function play() {
+    if (playing) return;
+    playing = true;
+    last = 0;
+    updatePlayBtn();
+    raf = requestAnimationFrame(tick);
+  }
+  function pause() {
+    playing = false;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    updatePlayBtn();
+    draw();
+  }
+  function togglePlay() { if (playing) pause(); else play(); }
+
+  buildControls();
+  buildReadouts();
+  if (playBtn) playBtn.addEventListener('click', togglePlay);
+  var resetBtn = document.getElementById('vzReset');
+  if (resetBtn) resetBtn.addEventListener('click', resetSim);
+  draw();
+  updateReadouts(currentState(), true);
+  updatePlayBtn();
+  if (!reduceMotion) play();
+  window.addEventListener('resize', draw);
+  if (window.ResizeObserver) {
+    try { new ResizeObserver(draw).observe(wrap); } catch (e) {}
+  }
+  try {
+    new MutationObserver(draw).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-vz-skin']
+    });
+  } catch (e) {}
 }
 
-function _vizSpecFormulaHtml(spec) {
-  var list = spec.formula || [];
-  if (!list.length) return '';
-  var body = list.map(function (f) {
-    var tex = String(f).replace(/^\$+|\$+$/g, '').trim();
-    return '<div class="vz-formula">$$' + _vizSpecEsc(tex) + '$$</div>';
-  }).join('');
-  return '<section class="vz-formulas"><h2>公式</h2>' + body + '</section>';
-}
+// ====== 矢量模板运行时（会被 String() 嵌进 iframe）======
+// 只依赖 SPEC、evalExpr、VZ_WORDS 与浏览器全局。等比例坐标，支持矢量、路径、
+// 标注与可选网格矢量场；拖拽/滚轮/双击与 line 模板同一套交互。
+function _vizSpecVectorRuntime() {
+  var canvas = document.getElementById('vzCanvas');
+  if (!canvas) return;
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  var wrap = canvas.parentNode;
+  var tip = document.getElementById('vzTip');
+  var legend = document.getElementById('vzLegend');
+  var controls = document.getElementById('vzControls');
+  var readouts = document.getElementById('vzReadouts');
+  var WORDS = (typeof VZ_WORDS === 'object' && VZ_WORDS) ? VZ_WORDS : {};
+  var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+  var data = SPEC.data || {};
+  var guides = Array.isArray(data.guides) ? data.guides : ['x', 'y'];
+  var params = {};
+  (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
+  var vectors = [];
+  var paths = [];
+  var annotations = [];
+  var field = null;
+  var view = null;
+  var userView = false;
+  var drag = null;
+  var hover = null;
+  var lastT = null;
 
-function _vizSpecSymbolsHtml(spec) {
-  var list = spec.symbols || [];
-  if (!list.length) return '';
-  var rows = list.map(function (s) {
-    return '<tr><td><span class="vz-tex">' + _vizSpecEsc(s.tex) + '</span></td><td>' +
-      _vizSpecEsc(s.name) + '</td><td>' + _vizSpecEsc(s.unit || '') + '</td></tr>';
-  }).join('');
-  return '<section class="vz-symbols"><h2>符号与单位</h2><table><thead><tr><th>符号</th><th>含义</th><th>单位</th></tr></thead><tbody>'
-    + rows + '</tbody></table></section>';
-}
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function css(name, fallback) {
+    var v = '';
+    try { v = getComputedStyle(document.body).getPropertyValue(name) || ''; } catch (e) {}
+    v = String(v).trim();
+    return v || fallback || '';
+  }
+  function paletteColor(index) {
+    return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
+  }
+  function colorOf(v, index) {
+    return /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(String(v || '')) ? v : paletteColor(index);
+  }
+  function font(size, weight) {
+    return (weight ? weight + ' ' : '') + size + 'px ' + css('--vz-font-ui', 'system-ui,sans-serif');
+  }
+  function fmt(v, digits) {
+    if (v == null || !isFinite(v)) return '—';
+    var d = (digits == null ? 3 : digits);
+    if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(2);
+    return String(Number(v.toFixed(d)));
+  }
+  function evalNum(value, vars, xv, yv) {
+    if (typeof value === 'number' && isFinite(value)) return value;
+    if (typeof value !== 'string' || !value) return NaN;
+    var local = {};
+    Object.keys(vars).forEach(function (k) { local[k] = vars[k]; });
+    local.x = xv == null ? 0 : xv;
+    local.y = yv == null ? 0 : yv;
+    try { return evalExpr(value, local); } catch (e) { return NaN; }
+  }
+  function resize() {
+    var w = Math.max(240, wrap.clientWidth || 600);
+    var h = Math.max(220, canvas.clientHeight || 400);
+    var dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: h };
+  }
+  function niceStep(span, count) {
+    var raw = span / Math.max(2, count);
+    var pow = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+    var n = raw / pow;
+    var step = (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+    return step || 1;
+  }
+  function derivedValues() {
+    var vars = {};
+    Object.keys(params).forEach(function (k) { vars[k] = params[k]; });
+    (SPEC.derived || []).forEach(function (d) {
+      if (!d || !d.id) return;
+      if (d.expr) {
+        try { vars[d.id] = evalExpr(d.expr, vars); } catch (e) { vars[d.id] = NaN; }
+      } else {
+        vars[d.id] = Number(d.value);
+      }
+    });
+    return vars;
+  }
+  function drawArrow(x1, y1, x2, y2, color, width, dashed, head, alpha) {
+    var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
+    if (!isFinite(len) || len < 0.5) return;
+    ctx.save();
+    if (alpha != null) ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width || 2;
+    ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    var h = Math.min(head || 10, len * 0.45);
+    var a = Math.atan2(dy, dx);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(a - 0.42), y2 - h * Math.sin(a - 0.42));
+    ctx.lineTo(x2 - h * Math.cos(a + 0.42), y2 - h * Math.sin(a + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  function buildField(vars) {
+    if (!data.field) return null;
+    var f = data.field;
+    var xs = [], ys = [];
+    for (var x = f.x.min; x <= f.x.max + 1e-9; x += f.x.step) xs.push(x);
+    for (var y = f.y.min; y <= f.y.max + 1e-9; y += f.y.step) ys.push(y);
+    var arrows = [], maxMag = 0;
+    xs.forEach(function (xv) {
+      ys.forEach(function (yv) {
+        var fx = evalNum(f.expr[0], vars, xv, yv);
+        var fy = evalNum(f.expr[1], vars, xv, yv);
+        if (isFinite(fx) && isFinite(fy)) {
+          var mag = Math.sqrt(fx * fx + fy * fy);
+          if (mag > maxMag) maxMag = mag;
+          arrows.push({ x: xv, y: yv, fx: fx, fy: fy, mag: mag });
+        }
+      });
+    });
+    var cell = Math.min(f.x.step, f.y.step);
+    var scale = f.scale != null ? Number(f.scale) : (maxMag > 0 ? cell * 0.8 / maxMag : 0);
+    return {
+      arrows: arrows,
+      scale: scale,
+      color: colorOf(f.color, 0),
+      x0: f.x.min, x1: f.x.max, y0: f.y.min, y1: f.y.max
+    };
+  }
+  function buildAll() {
+    var vars = derivedValues();
+    vectors = [];
+    (data.vectors || []).forEach(function (v, i) {
+      var from = v.from ? [evalNum(v.from[0], vars), evalNum(v.from[1], vars)] : [0, 0];
+      var to = [evalNum(v.to[0], vars), evalNum(v.to[1], vars)];
+      if (!isFinite(from[0]) || !isFinite(from[1]) || !isFinite(to[0]) || !isFinite(to[1])) return;
+      vectors.push({
+        label: v.label || ('矢量 ' + (i + 1)),
+        from: from,
+        to: to,
+        color: colorOf(v.color, i),
+        dashed: !!v.dashed
+      });
+    });
+    paths = [];
+    (data.paths || []).forEach(function (p, i) {
+      var pts = [];
+      (p.points || []).forEach(function (pt) {
+        var x = evalNum(pt[0], vars), y = evalNum(pt[1], vars);
+        if (isFinite(x) && isFinite(y)) pts.push([x, y]);
+      });
+      if (pts.length) {
+        paths.push({
+          label: p.label || '',
+          points: pts,
+          color: colorOf(p.color, i + vectors.length),
+          closed: !!p.closed,
+          dashed: !!p.dashed
+        });
+      }
+    });
+    annotations = [];
+    (data.annotations || []).forEach(function (a) {
+      var x = evalNum(a.x, vars), y = evalNum(a.y, vars);
+      if (isFinite(x) && isFinite(y)) annotations.push({ x: x, y: y, text: a.text || '' });
+    });
+    field = buildField(vars);
+  }
+  function bounds() {
+    var xs = [], ys = [];
+    vectors.forEach(function (v) {
+      xs.push(v.from[0], v.to[0]);
+      ys.push(v.from[1], v.to[1]);
+    });
+    paths.forEach(function (p) {
+      p.points.forEach(function (pt) { xs.push(pt[0]); ys.push(pt[1]); });
+    });
+    annotations.forEach(function (a) { xs.push(a.x); ys.push(a.y); });
+    if (field) { xs.push(field.x0, field.x1); ys.push(field.y0, field.y1); }
+    var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    xs.forEach(function (x) { if (isFinite(x)) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); } });
+    ys.forEach(function (y) { if (isFinite(y)) { y0 = Math.min(y0, y); y1 = Math.max(y1, y); } });
+    if (!isFinite(x0) || !isFinite(x1) || x0 === x1) { x0 = -1; x1 = 1; }
+    if (!isFinite(y0) || !isFinite(y1) || y0 === y1) { y0 = -1; y1 = 1; }
+    var xp = (x1 - x0) * 0.14 || 1;
+    var yp = (y1 - y0) * 0.14 || 1;
+    return { x0: x0 - xp, x1: x1 + xp, y0: y0 - yp, y1: y1 + yp };
+  }
+  function plotBox(w, h) {
+    return { l: 46, r: 24, t: 20, b: 38, w: Math.max(40, w - 70), h: Math.max(40, h - 58) };
+  }
+  function transform(size, v) {
+    var pad = plotBox(size.w, size.h);
+    var s = Math.min(pad.w / (v.x1 - v.x0), pad.h / (v.y1 - v.y0));
+    var ox = pad.l + (pad.w - (v.x1 - v.x0) * s) / 2;
+    var oy = pad.t + (pad.h - (v.y1 - v.y0) * s) / 2;
+    return {
+      s: s, ox: ox, oy: oy, pad: pad,
+      x: function (x) { return ox + (x - v.x0) * s; },
+      y: function (y) { return oy + (v.y1 - y) * s; }
+    };
+  }
+  function drawGrid(t, v) {
+    var step = niceStep(Math.max(v.x1 - v.x0, v.y1 - v.y0), 8);
+    ctx.strokeStyle = css('--vz-grid', '#e8eef7');
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    var x, y;
+    for (x = Math.ceil(v.x0 / step) * step; x <= v.x1; x += step) {
+      var px = Math.round(t.x(x)) + 0.5;
+      ctx.moveTo(px, t.pad.t);
+      ctx.lineTo(px, t.pad.t + t.pad.h);
+    }
+    for (y = Math.ceil(v.y0 / step) * step; y <= v.y1; y += step) {
+      var py = Math.round(t.y(y)) + 0.5;
+      ctx.moveTo(t.pad.l, py);
+      ctx.lineTo(t.pad.l + t.pad.w, py);
+    }
+    ctx.stroke();
+  }
+  function drawAxes(t, v) {
+    var axis = css('--vz-axis', '#7d8ca0');
+    var muted = css('--vz-muted', '#5b6b80');
+    var axisY = t.y(0);
+    if (!isFinite(axisY) || axisY < t.pad.t || axisY > t.pad.t + t.pad.h) {
+      axisY = v.y0 > 0 ? t.pad.t + t.pad.h : t.pad.t;
+    }
+    var axisX = t.x(0);
+    if (!isFinite(axisX) || axisX < t.pad.l || axisX > t.pad.l + t.pad.w) {
+      axisX = v.x0 > 0 ? t.pad.l : t.pad.l + t.pad.w;
+    }
+    ctx.strokeStyle = axis;
+    ctx.lineWidth = 1;
+    if (guides.indexOf('x') !== -1) {
+      ctx.beginPath();
+      ctx.moveTo(t.pad.l, axisY + 0.5);
+      ctx.lineTo(t.pad.l + t.pad.w, axisY + 0.5);
+      ctx.stroke();
+    }
+    if (guides.indexOf('y') !== -1) {
+      ctx.beginPath();
+      ctx.moveTo(axisX + 0.5, t.pad.t);
+      ctx.lineTo(axisX + 0.5, t.pad.t + t.pad.h);
+      ctx.stroke();
+    }
+    ctx.fillStyle = muted;
+    ctx.font = font(11);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    var stepX = niceStep(v.x1 - v.x0, 8);
+    for (var x = Math.ceil(v.x0 / stepX) * stepX; x <= v.x1; x += stepX) {
+      if (Math.abs(x) < stepX * 1e-6) continue;
+      var px = t.x(x);
+      if (px < t.pad.l || px > t.pad.l + t.pad.w) continue;
+      ctx.fillText(fmt(x), px, Math.min(t.pad.t + t.pad.h + 4, axisY + 4));
+    }
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    var stepY = niceStep(v.y1 - v.y0, 6);
+    for (var y = Math.ceil(v.y0 / stepY) * stepY; y <= v.y1; y += stepY) {
+      if (Math.abs(y) < stepY * 1e-6) continue;
+      var py = t.y(y);
+      if (py < t.pad.t || py > t.pad.t + t.pad.h) continue;
+      ctx.fillText(fmt(y), Math.max(t.pad.l - 4, axisX - 4), py);
+    }
+  }
+  function draw() {
+    if (!view) view = bounds();
+    var size = resize();
+    var t = transform(size, view);
+    lastT = t;
+    ctx.clearRect(0, 0, size.w, size.h);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.fillRect(0, 0, size.w, size.h);
+    if (guides.indexOf('grid') !== -1) drawGrid(t, view);
+    drawAxes(t, view);
+    ctx.font = font(12);
+    if (field) {
+      field.arrows.forEach(function (a) {
+        var x1 = t.x(a.x), y1 = t.y(a.y);
+        var x2 = t.x(a.x + a.fx * field.scale), y2 = t.y(a.y + a.fy * field.scale);
+        drawArrow(x1, y1, x2, y2, field.color, 1, false, 5, 0.55);
+      });
+    }
+    paths.forEach(function (p) {
+      ctx.save();
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 2;
+      if (p.dashed) ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      p.points.forEach(function (pt, i) {
+        var x = t.x(pt[0]), y = t.y(pt[1]);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      if (p.closed) ctx.closePath();
+      ctx.stroke();
+      ctx.restore();
+    });
+    vectors.forEach(function (v) {
+      var x1 = t.x(v.from[0]), y1 = t.y(v.from[1]);
+      var x2 = t.x(v.to[0]), y2 = t.y(v.to[1]);
+      drawArrow(x1, y1, x2, y2, v.color, 2.2, v.dashed, 10);
+      ctx.fillStyle = v.color;
+      ctx.font = font(12);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(v.label, x2 + 6, y2 - 6);
+    });
+    annotations.forEach(function (a) {
+      var x = t.x(a.x), y = t.y(a.y);
+      ctx.fillStyle = css('--vz-accent', '#2f6fed');
+      ctx.beginPath();
+      ctx.arc(x, y, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = css('--vz-text', '#172231');
+      ctx.font = font(12);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(a.text, x + 6, y - 5);
+    });
+    if (hover) {
+      var hx = t.x(hover.x), hy = t.y(hover.y);
+      if (hx >= t.pad.l && hx <= t.pad.l + t.pad.w && hy >= t.pad.t && hy <= t.pad.t + t.pad.h) {
+        ctx.strokeStyle = css('--vz-accent', '#2f6fed');
+        ctx.globalAlpha = 0.34;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(hx, t.pad.t);
+        ctx.lineTo(hx, t.pad.t + t.pad.h);
+        ctx.moveTo(t.pad.l, hy);
+        ctx.lineTo(t.pad.l + t.pad.w, hy);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.globalAlpha = 1;
+      }
+    }
+    if (legend) {
+      var items = vectors.map(function (v) { return { label: v.label, color: v.color }; })
+        .concat(paths.filter(function (p) { return !!p.label; }).map(function (p) {
+          return { label: p.label, color: p.color };
+        }));
+      legend.innerHTML = items.map(function (it) {
+        return '<span class="vz-legend-item"><i style="background:' + it.color + '"></i>' + esc(it.label) + '</span>';
+      }).join('');
+    }
+  }
+  function updateReadouts(vars) {
+    if (!readouts) return;
+    readouts.innerHTML = (SPEC.readouts || []).map(function (r) {
+      var value;
+      if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
+      else value = Number(r.value);
+      return '<div class="vz-readout"><span>' + esc(r.label) + '</span><b>' + fmt(value, r.digits) +
+        '</b><em>' + esc(r.unit || '') + '</em></div>';
+    }).join('');
+  }
+  function buildControls() {
+    if (!controls) return;
+    controls.innerHTML = '';
+    (SPEC.parameters || []).forEach(function (p) {
+      var row = document.createElement('label');
+      row.className = 'vz-control';
+      var head = document.createElement('span');
+      head.className = 'vz-control-head';
+      head.innerHTML = '<b>' + esc(p.label) + '</b>' + (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+        ' <code>' + esc(p.id) + '</code>';
+      var out = document.createElement('output');
+      out.textContent = fmt(params[p.id], 3);
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(p.min);
+      input.max = String(p.max);
+      input.step = String(p.step);
+      input.value = String(params[p.id]);
+      input.setAttribute('aria-label', p.label);
+      input.addEventListener('input', function () {
+        params[p.id] = Number(input.value);
+        out.textContent = fmt(params[p.id], 3);
+        buildAll();
+        updateReadouts(derivedValues());
+        if (!userView) view = bounds();
+        hover = null;
+        if (tip) tip.style.display = 'none';
+        draw();
+      });
+      var line = document.createElement('span');
+      line.className = 'vz-control-line';
+      line.appendChild(input);
+      line.appendChild(out);
+      row.appendChild(head);
+      row.appendChild(line);
+      controls.appendChild(row);
+    });
+  }
+  function hideTip() {
+    if (tip) tip.style.display = 'none';
+    hover = null;
+  }
+  function showTip(px, py) {
+    if (!tip || !hover) return;
+    var html = '<div class="vz-tip-x">x = ' + fmt(hover.x) + '　y = ' + fmt(hover.y) + '</div>';
+    if (lastT) {
+      var best = null, bestD = Infinity;
+      vectors.forEach(function (v) {
+        var dx = lastT.x(v.to[0]) - px, dy = lastT.y(v.to[1]) - py;
+        var d = Math.sqrt(dx * dx + dy * dy);
+        if (d < bestD) { bestD = d; best = v; }
+      });
+      if (best && bestD < 20) {
+        html += '<div class="vz-tip-row"><i style="background:' + best.color + '"></i><span>' +
+          esc(best.label) + '</span></div>';
+      }
+    }
+    tip.innerHTML = html;
+    tip.style.display = 'block';
+    var w = wrap.clientWidth || 600;
+    var tw = tip.offsetWidth || 150;
+    var left = px + 14;
+    if (left + tw > w - 4) left = px - tw - 14;
+    if (left < 4) left = 4;
+    tip.style.left = left + 'px';
+    tip.style.top = Math.max(4, py + 12) + 'px';
+  }
+  function onMove(e) {
+    if (!view) return;
+    var rect = canvas.getBoundingClientRect();
+    var px = e.clientX - rect.left;
+    var py = e.clientY - rect.top;
+    if (drag) {
+      e.preventDefault();
+      var t = transform({ w: rect.width, h: rect.height }, drag.view);
+      var dx = (e.clientX - drag.x) / t.s;
+      var dy = (e.clientY - drag.y) / t.s;
+      view = {
+        x0: drag.view.x0 - dx,
+        x1: drag.view.x1 - dx,
+        y0: drag.view.y0 + dy,
+        y1: drag.view.y1 + dy
+      };
+      userView = true;
+      draw();
+      return;
+    }
+    var t2 = transform({ w: rect.width, h: rect.height }, view);
+    var pad = t2.pad;
+    if (px < pad.l || px > pad.l + pad.w || py < pad.t || py > pad.t + pad.h) {
+      if (hover) { hideTip(); draw(); }
+      return;
+    }
+    hover = {
+      x: view.x0 + (px - t2.ox) / t2.s,
+      y: view.y1 - (py - t2.oy) / t2.s
+    };
+    draw();
+    showTip(px, py);
+  }
+  function install() {
+    canvas.addEventListener('pointerdown', function (e) {
+      if (!view) return;
+      drag = { x: e.clientX, y: e.clientY, view: { x0: view.x0, x1: view.x1, y0: view.y0, y1: view.y1 } };
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      canvas.classList.add('is-dragging');
+    });
+    canvas.addEventListener('pointermove', onMove);
+    var endDrag = function () {
+      drag = null;
+      try { canvas.classList.remove('is-dragging'); } catch (e) {}
+    };
+    canvas.addEventListener('pointerup', endDrag);
+    canvas.addEventListener('pointercancel', endDrag);
+    canvas.addEventListener('pointerleave', function () { if (hover) { hideTip(); draw(); } });
+    canvas.addEventListener('dblclick', function () {
+      userView = false;
+      view = bounds();
+      draw();
+    });
+    canvas.addEventListener('wheel', function (e) {
+      if (!view) return;
+      var rect = canvas.getBoundingClientRect();
+      var t = transform({ w: rect.width, h: rect.height }, view);
+      var pad = t.pad;
+      var px = e.clientX - rect.left;
+      var py = e.clientY - rect.top;
+      if (px < pad.l || px > pad.l + pad.w || py < pad.t || py > pad.t + pad.h) return;
+      e.preventDefault();
+      var xv = view.x0 + (px - t.ox) / t.s;
+      var yv = view.y1 - (py - t.oy) / t.s;
+      var factor = Math.exp((e.deltaY || 0) * 0.0015);
+      view = {
+        x0: xv - (xv - view.x0) * factor,
+        x1: xv + (view.x1 - xv) * factor,
+        y0: yv - (yv - view.y0) * factor,
+        y1: yv + (view.y1 - yv) * factor
+      };
+      userView = true;
+      draw();
+    }, { passive: false });
+    var reset = document.getElementById('vzReset');
+    if (reset) {
+      reset.addEventListener('click', function () {
+        userView = false;
+        view = bounds();
+        if (tip) tip.style.display = 'none';
+        draw();
+      });
+    }
+    window.addEventListener('resize', draw);
+    if (window.ResizeObserver) {
+      try { new ResizeObserver(draw).observe(wrap); } catch (e) {}
+    }
+    try {
+      new MutationObserver(draw).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['data-theme', 'data-vz-skin']
+      });
+    } catch (e) {}
+  }
 
-function _vizSpecTermsHtml(spec) {
-  var list = spec.terms || [];
-  if (!list.length) return '';
-  var rows = list.map(function (t) {
-    return '<div class="vz-term"><dt>' + _vizSpecEsc(t.term) + '</dt><dd>' + _vizSpecEsc(t.def) + '</dd></div>';
-  }).join('');
-  return '<section class="vz-terms"><h2>术语</h2><dl>' + rows + '</dl></section>';
+  buildAll();
+  view = bounds();
+  buildControls();
+  updateReadouts(derivedValues());
+  draw();
+  install();
 }
 
 function _vizSpecJsonForScript(spec) {
@@ -916,109 +2136,160 @@ function _vizSpecJsonForScript(spec) {
     .replace(/\u2029/g, '\\u2029');
 }
 
-function vizSpecRenderHtml(spec) {
-  var check = vizSpecValidate(spec);
-  if (!check.ok) return vizSpecRenderErrorHtml(check.errors.join('；'), JSON.stringify(spec));
-  var title = _vizSpecEsc(spec.title);
-  var controls = (spec.parameters && spec.parameters.length)
-    ? '<section class="vz-controls-wrap"><h2>参数</h2><div id="vzControls" class="vz-controls"></div></section>'
-    : '<div id="vzControls" class="vz-controls" hidden></div>';
-  var readouts = (spec.readouts && spec.readouts.length)
-    ? '<section class="vz-readouts-wrap"><h2>读数</h2><div id="vzReadouts" class="vz-readouts"></div></section>'
-    : '<div id="vzReadouts" class="vz-readouts" hidden></div>';
-  var json = _vizSpecJsonForScript(spec);
-  var runtime = String(_vizSpecRuntime);
-  var evaluator = String(_vizSpecEvalExpr);
-  return '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
-    + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-    + '<title>' + title + '</title>\n<style>\n'
-    + ':root{--vz-bg:#f5f7fb;--vz-panel:#ffffff;--vz-panel-2:#eef3fb;--vz-text:#172231;--vz-muted:#5b6b80;--vz-border:#d9e2ee;--vz-grid:#e8eef7;--vz-axis:#7d8ca0;--vz-accent:#2f6fed;--vz-accent-soft:rgba(47,111,237,.12);--vz-shadow:0 8px 24px rgba(23,34,49,.08)}\n'
-    + 'html[data-theme="dark"]{--vz-bg:#0f141c;--vz-panel:#161d27;--vz-panel-2:#1d2633;--vz-text:#e8eef7;--vz-muted:#9aa9bc;--vz-border:#2a3544;--vz-grid:#222b38;--vz-axis:#71819a;--vz-accent:#6ea0ff;--vz-accent-soft:rgba(110,160,255,.16);--vz-shadow:0 10px 28px rgba(0,0,0,.35)}\n'
-    + '*{box-sizing:border-box}\n'
-    + 'body{margin:0;padding:14px;background:var(--vz-bg);color:var(--vz-text);font:14px/1.55 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}\n'
-    + '.vz-wrap{max-width:980px;margin:0 auto}\n'
-    + '.vz-head h1{margin:0 0 2px;font-size:20px;line-height:1.3}\n'
-    + '.vz-sub{margin:0 0 12px;color:var(--vz-muted);font-size:12px}\n'
-    + '.vz-figure{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}\n'
-    + '.vz-block{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:10px;padding:9px 11px;box-shadow:var(--vz-shadow)}\n'
-    + '.vz-block h2,.vz-formulas h2,.vz-symbols h2,.vz-terms h2,.vz-controls-wrap h2,.vz-readouts-wrap h2{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--vz-muted);letter-spacing:.02em}\n'
-    + '.vz-block p{margin:0;font-size:13px}\n'
-    + '.vz-block ol{margin:0;padding-left:18px;font-size:13px}\n'
-    + '.vz-quiz{border-color:color-mix(in srgb,var(--vz-accent) 35%,var(--vz-border));background:var(--vz-accent-soft)}\n'
-    + '.vz-chartbox{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:12px;padding:8px 10px 10px;box-shadow:var(--vz-shadow);margin-bottom:10px}\n'
-    + '.vz-chart-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 4px;color:var(--vz-muted);font-size:12px}\n'
-    + '.vz-chart-toolbar button{border:1px solid var(--vz-border);background:var(--vz-panel-2);color:var(--vz-text);border-radius:7px;padding:3px 10px;font:inherit;cursor:pointer}\n'
-    + '.vz-chart-toolbar button:hover{border-color:var(--vz-accent);color:var(--vz-accent)}\n'
-    + '.vz-canvas-wrap{position:relative;width:100%;overflow:hidden;border-radius:8px}\n'
-    + '#vzCanvas{display:block;width:100%;height:380px;touch-action:none;cursor:crosshair}\n'
-    + '#vzCanvas.is-dragging{cursor:grabbing}\n'
-    + '.vz-tip{display:none;position:absolute;z-index:2;min-width:120px;max-width:240px;background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:8px;box-shadow:var(--vz-shadow);padding:6px 8px;font-size:12px;pointer-events:none}\n'
-    + '.vz-tip-x{color:var(--vz-muted);margin-bottom:3px}\n'
-    + '.vz-tip-row{display:flex;align-items:center;gap:5px}\n'
-    + '.vz-tip-row i{width:7px;height:7px;border-radius:50%;flex:0 0 auto}\n'
-    + '.vz-tip-row span{flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}\n'
-    + '.vz-tip-row b{font-variant-numeric:tabular-nums}\n'
-    + '.vz-legend{display:flex;flex-wrap:wrap;gap:10px;margin:4px 2px 0;color:var(--vz-muted);font-size:12px}\n'
-    + '.vz-legend-item{display:inline-flex;align-items:center;gap:5px}\n'
-    + '.vz-legend-item i{width:9px;height:9px;border-radius:2px}\n'
-    + '.vz-controls-wrap,.vz-readouts-wrap{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:10px;padding:9px 11px;box-shadow:var(--vz-shadow);margin-bottom:10px}\n'
-    + '.vz-control{display:block;margin:0 0 7px}\n'
-    + '.vz-control:last-child{margin-bottom:0}\n'
-    + '.vz-control-head{display:flex;align-items:baseline;gap:5px;font-size:13px}\n'
-    + '.vz-control-head em{color:var(--vz-muted);font-style:normal;font-size:12px}\n'
-    + '.vz-control-head code{margin-left:auto;color:var(--vz-muted);font-size:11px}\n'
-    + '.vz-control-line{display:flex;align-items:center;gap:9px;margin-top:2px}\n'
-    + '.vz-control input[type=range]{flex:1 1 auto;accent-color:var(--vz-accent);min-width:80px}\n'
-    + '.vz-control output{min-width:52px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;color:var(--vz-muted)}\n'
-    + '.vz-readouts{display:flex;flex-wrap:wrap;gap:8px}\n'
-    + '.vz-readout{display:flex;align-items:baseline;gap:5px;background:var(--vz-panel-2);border-radius:8px;padding:5px 9px;font-size:12px}\n'
-    + '.vz-readout span{color:var(--vz-muted)}\n'
-    + '.vz-readout b{font-size:15px;font-variant-numeric:tabular-nums}\n'
-    + '.vz-readout em{color:var(--vz-muted);font-style:normal}\n'
-    + '.vz-formulas,.vz-symbols,.vz-terms{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:10px;padding:9px 11px;box-shadow:var(--vz-shadow);margin-bottom:10px}\n'
-    + '.vz-formula{font-size:15px;text-align:center;margin:3px 0;overflow-x:auto}\n'
-    + '.vz-symbols table{width:100%;border-collapse:collapse;font-size:12px}\n'
-    + '.vz-symbols th,.vz-symbols td{text-align:left;padding:3px 6px;border-bottom:1px solid var(--vz-border)}\n'
-    + '.vz-symbols th{color:var(--vz-muted);font-weight:600}\n'
-    + '.vz-tex{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}\n'
-    + '.vz-terms dl{margin:0}\n'
-    + '.vz-term{display:grid;grid-template-columns:max-content 1fr;gap:8px;font-size:12px;margin:3px 0}\n'
-    + '.vz-term dt{font-weight:600}\n'
-    + '.vz-term dd{margin:0;color:var(--vz-muted)}\n'
-    + '@media(max-width:640px){.vz-figure{grid-template-columns:1fr}body{padding:10px}.vz-head h1{font-size:18px}}\n'
-    + '</style>\n</head>\n<body>\n<div class="vz-wrap">'
-    + '<header class="vz-head"><h1>' + title + '</h1><p class="vz-sub">交互式图表 · 模板 ' +
-      _vizSpecEsc(spec.template) + ' · schema v' + VIZ_SPEC_SCHEMA_VERSION + '</p></header>'
-    + _vizSpecFigureHtml(spec)
-    + '<section class="vz-chartbox"><div class="vz-chart-toolbar"><span>拖拽平移 · 滚轮缩放 · 双击还原</span>'
-    + '<button type="button" id="vzReset">还原</button></div>'
+function _vizSpecThemeAttrsSafe() {
+  if (typeof vizThemeAttrs === 'function') {
+    try { return vizThemeAttrs(); } catch (e) {}
+  }
+  return { theme: 'dark', skin: 'aurora' };
+}
+
+function _vizSpecThemeCssSafe() {
+  if (typeof vizThemeCss === 'function') {
+    try { return vizThemeCss(); } catch (e) {}
+  }
+  return ':root{--vz-bg:#f5f7fb;--vz-panel:#fff;--vz-panel-2:#eef3fb;--vz-text:#172231;--vz-muted:#5b6b80;--vz-border:#d9e2ee;--vz-grid:#e8eef7;--vz-axis:#7d8ca0;--vz-accent:#2f6fed;--vz-accent-soft:rgba(47,111,237,.12);--vz-shadow:0 8px 24px rgba(23,34,49,.08);--vz-series-1:#2f6fed;--vz-series-2:#e0563f;--vz-series-3:#1f9d74;--vz-series-4:#8a5cf6;--vz-series-5:#d08a00;--vz-series-6:#0f8fa8;--vz-font-ui:system-ui,sans-serif;--vz-font-display:var(--vz-font-ui);--vz-font-mono:ui-monospace,monospace;--vz-radius:12px;--vz-radius-sm:8px;--vz-glow:none}';
+}
+
+function _vizSpecLayoutOf(spec) {
+  if (VIZ_SPEC_LAYOUTS.indexOf(spec.layout) !== -1) return spec.layout;
+  const tpl = VIZ_SPEC_TEMPLATES[spec.template];
+  return (tpl && tpl.defaultLayout) || 'stack';
+}
+
+function _vizSpecBaseCss() {
+  return [
+    '*{box-sizing:border-box}',
+    'body{margin:0;padding:14px;background:var(--vz-bg);color:var(--vz-text);font:14px/1.55 var(--vz-font-ui)}',
+    '.vz-wrap{max-width:1080px;margin:0 auto}',
+    '.vz-head h1{margin:0 0 2px;font:600 20px/1.3 var(--vz-font-display);letter-spacing:.01em}',
+    '.vz-sub{margin:0 0 12px;color:var(--vz-muted);font-size:12px}',
+    '.vz-main{display:grid;gap:10px;align-items:start;margin-bottom:10px}',
+    '.vz-layout-split .vz-main{grid-template-columns:minmax(0,1.62fr) minmax(250px,.92fr)}',
+    '.vz-layout-focus .vz-main,.vz-layout-stack .vz-main{grid-template-columns:1fr}',
+    '.vz-side{display:flex;flex-direction:column;gap:10px;min-width:0}',
+    '.vz-layout-stack .vz-side{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}',
+    '.vz-layout-focus .vz-side{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}',
+    '.vz-side>.vz-panel,.vz-side>.vz-controls-wrap,.vz-side>.vz-readouts-wrap{margin-bottom:0}',
+    '.vz-figure{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px}',
+    '.vz-block,.vz-panel,.vz-controls-wrap,.vz-readouts-wrap{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:var(--vz-radius);padding:9px 11px;box-shadow:var(--vz-shadow)}',
+    '.vz-block h2,.vz-panel h2,.vz-controls-wrap h2,.vz-readouts-wrap h2{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--vz-muted);letter-spacing:.02em}',
+    '.vz-block p{margin:0;font-size:13px}',
+    '.vz-block ol{margin:0;padding-left:18px;font-size:13px}',
+    '.vz-quiz{border-color:color-mix(in srgb,var(--vz-accent) 35%,var(--vz-border));background:var(--vz-accent-soft)}',
+    '.vz-stage,.vz-chartbox{background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:var(--vz-radius);padding:8px 10px 10px;box-shadow:var(--vz-shadow)}',
+    '.vz-chart-toolbar{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 2px 4px;color:var(--vz-muted);font-size:12px;flex-wrap:wrap}',
+    '.vz-chart-toolbar button{border:1px solid var(--vz-border);background:var(--vz-panel-2);color:var(--vz-text);border-radius:calc(var(--vz-radius-sm) - 2px);padding:3px 10px;font:inherit;cursor:pointer}',
+    '.vz-chart-toolbar button:hover{border-color:var(--vz-accent);color:var(--vz-accent)}',
+    '.vz-toolbar-actions{display:inline-flex;gap:6px}',
+    '.vz-canvas-wrap{position:relative;width:100%;overflow:hidden;border-radius:var(--vz-radius-sm)}',
+    '#vzCanvas{display:block;width:100%;height:380px;touch-action:none;cursor:crosshair}',
+    '.vz-stage-osc #vzCanvas{height:360px}',
+    '.vz-stage-vec #vzCanvas{height:400px}',
+    '.vz-layout-focus #vzCanvas{height:460px}',
+    '#vzCanvas.is-dragging{cursor:grabbing}',
+    '.vz-tip{display:none;position:absolute;z-index:2;min-width:120px;max-width:240px;background:var(--vz-panel);border:1px solid var(--vz-border);border-radius:var(--vz-radius-sm);box-shadow:var(--vz-shadow);padding:6px 8px;font-size:12px;pointer-events:none}',
+    '.vz-tip-x{color:var(--vz-muted);margin-bottom:3px}',
+    '.vz-tip-row{display:flex;align-items:center;gap:5px}',
+    '.vz-tip-row i{width:7px;height:7px;border-radius:50%;flex:0 0 auto}',
+    '.vz-tip-row span{flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.vz-tip-row b{font-variant-numeric:tabular-nums}',
+    '.vz-legend{display:flex;flex-wrap:wrap;gap:10px;margin:4px 2px 0;color:var(--vz-muted);font-size:12px}',
+    '.vz-legend-item{display:inline-flex;align-items:center;gap:5px}',
+    '.vz-legend-item i{width:9px;height:9px;border-radius:2px}',
+    '.vz-control{display:block;margin:0 0 7px}',
+    '.vz-control:last-child{margin-bottom:0}',
+    '.vz-control-head{display:flex;align-items:baseline;gap:5px;font-size:13px}',
+    '.vz-control-head em{color:var(--vz-muted);font-style:normal;font-size:12px}',
+    '.vz-control-head code{margin-left:auto;color:var(--vz-muted);font-size:11px}',
+    '.vz-control-line{display:flex;align-items:center;gap:9px;margin-top:2px}',
+    '.vz-control input[type=range]{flex:1 1 auto;accent-color:var(--vz-accent);min-width:80px}',
+    '.vz-control output{min-width:52px;text-align:right;font-variant-numeric:tabular-nums;font-size:12px;color:var(--vz-muted)}',
+    '.vz-readouts{display:flex;flex-wrap:wrap;gap:8px}',
+    '.vz-readout{display:flex;align-items:baseline;gap:5px;background:var(--vz-panel-2);border-radius:var(--vz-radius-sm);padding:5px 9px;font-size:12px}',
+    '.vz-readout span{color:var(--vz-muted)}',
+    '.vz-readout b{font-size:15px;font-variant-numeric:tabular-nums}',
+    '.vz-readout em{color:var(--vz-muted);font-style:normal}',
+    '.vz-formula{font-size:15px;text-align:center;margin:3px 0;overflow-x:auto}',
+    '.vz-symbols table{width:100%;border-collapse:collapse;font-size:12px}',
+    '.vz-symbols th,.vz-symbols td{text-align:left;padding:3px 6px;border-bottom:1px solid var(--vz-border)}',
+    '.vz-symbols th{color:var(--vz-muted);font-weight:600}',
+    '.vz-tex{font-family:var(--vz-font-mono)}',
+    '.vz-terms dl{margin:0}',
+    '.vz-term{display:grid;grid-template-columns:max-content 1fr;gap:8px;font-size:12px;margin:3px 0}',
+    '.vz-term dt{font-weight:600}',
+    '.vz-term dd{margin:0;color:var(--vz-muted)}',
+    '@media(max-width:760px){.vz-main{grid-template-columns:1fr!important}.vz-side,.vz-layout-focus .vz-side,.vz-layout-stack .vz-side{display:flex!important}}',
+    '@media(max-width:640px){#vzCanvas{height:300px!important}.vz-figure{grid-template-columns:1fr}body{padding:10px}.vz-head h1{font-size:18px}}'
+  ].join('\n');
+}
+
+function _vizSpecStageHtml(spec, tpl) {
+  const stageClass = spec.template === 'oscillator' ? ' vz-stage-osc'
+    : (spec.template === 'vector' ? ' vz-stage-vec' : ' vz-stage-line');
+  if (spec.template === 'oscillator') {
+    return '<section class="vz-stage vz-chartbox' + stageClass + '">'
+      + '<div class="vz-chart-toolbar"><span>' + VIZ_UI_WORDS.oscHint + '</span>'
+      + '<span class="vz-toolbar-actions"><button type="button" id="vzPlay">' + VIZ_UI_WORDS.play + '</button>'
+      + '<button type="button" id="vzReset">' + VIZ_UI_WORDS.replay + '</button></span></div>'
+      + '<div class="vz-canvas-wrap"><canvas id="vzCanvas"></canvas></div>'
+      + _vizSpecLegendHtml() + '</section>';
+  }
+  return '<section class="vz-stage vz-chartbox' + stageClass + '">'
+    + '<div class="vz-chart-toolbar"><span>' + VIZ_UI_WORDS.panZoomHint + '</span>'
+    + '<button type="button" id="vzReset">' + VIZ_UI_WORDS.reset + '</button></div>'
     + '<div class="vz-canvas-wrap"><canvas id="vzCanvas"></canvas><div id="vzTip" class="vz-tip"></div></div>'
-    + '<div id="vzLegend" class="vz-legend"></div></section>'
-    + controls
-    + readouts
-    + _vizSpecFormulaHtml(spec)
-    + _vizSpecSymbolsHtml(spec)
-    + _vizSpecTermsHtml(spec)
+    + _vizSpecLegendHtml() + '</section>';
+}
+
+function _vizSpecSideHtml(spec, tpl) {
+  return _vizSpecControlsHtml(spec, tpl) + _vizSpecReadoutsHtml(spec, tpl) + _vizSpecRefsHtml(spec);
+}
+
+function vizSpecRenderHtml(spec) {
+  const check = vizSpecValidate(spec);
+  if (!check.ok) return vizSpecRenderErrorHtml(check.errors.join('；'), JSON.stringify(spec));
+  const tpl = VIZ_SPEC_TEMPLATES[spec.template] || { label: spec.template, defaultLayout: 'stack' };
+  const layout = _vizSpecLayoutOf(spec);
+  const attrs = _vizSpecThemeAttrsSafe();
+  const title = _vizSpecEsc(spec.title);
+  const json = _vizSpecJsonForScript(spec);
+  const words = _vizSpecJsonForScript(
+    (typeof VIZ_UI_WORDS === 'object' && VIZ_UI_WORDS) ? VIZ_UI_WORDS : {}
+  );
+  const runtime = spec.template === 'oscillator' ? String(_vizSpecOscRuntime)
+    : (spec.template === 'vector' ? String(_vizSpecVectorRuntime) : String(_vizSpecRuntime));
+  const evaluator = String(_vizSpecEvalExpr);
+  return '<!DOCTYPE html>\n<html lang="zh-CN" data-theme="' + attrs.theme + '" data-vz-skin="' + attrs.skin + '">\n<head>\n'
+    + '<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+    + '<title>' + title + '</title>\n<style>\n'
+    + _vizSpecThemeCssSafe() + '\n' + _vizSpecBaseCss() + '\n'
+    + '</style>\n</head>\n<body>\n'
+    + '<div class="vz-wrap vz-layout-' + layout + '">'
+    + '<header class="vz-head"><h1>' + title + '</h1><p class="vz-sub">交互式图表 · ' +
+      _vizSpecEsc(tpl.label) + ' · schema v' + VIZ_SPEC_SCHEMA_VERSION + '</p></header>'
+    + '<div class="vz-main">' + _vizSpecStageHtml(spec, tpl)
+    + '<aside class="vz-side">' + _vizSpecSideHtml(spec, tpl) + '</aside></div>'
+    + _vizSpecFigureHtml(spec)
     + '</div>\n<script>(function(){\n'
     + 'var SPEC=' + json + ';\n'
+    + 'var VZ_WORDS=' + words + ';\n'
     + 'var evalExpr=' + evaluator + ';\n'
     + '(' + runtime + ')();\n'
     + '})();</script>\n</body>\n</html>';
 }
 
 function vizSpecRenderErrorHtml(error, raw) {
-  var msg = _vizSpecEsc(error || '内容单格式有误');
-  var source = _vizSpecEsc(String(raw || '').slice(0, 2000));
-  return '<!DOCTYPE html>\n<html lang="zh-CN"><head><meta charset="utf-8">'
+  const msg = _vizSpecEsc(error || '内容单格式有误');
+  const source = _vizSpecEsc(String(raw || '').slice(0, 2000));
+  const attrs = _vizSpecThemeAttrsSafe();
+  return '<!DOCTYPE html>\n<html lang="zh-CN" data-theme="' + attrs.theme + '" data-vz-skin="' + attrs.skin + '"><head><meta charset="utf-8">'
     + '<meta name="viewport" content="width=device-width, initial-scale=1"><title>可视化内容单有误</title>'
-    + '<style>body{margin:0;padding:16px;background:#f5f7fb;color:#172231;font:14px/1.6 system-ui,-apple-system,"Segoe UI","PingFang SC",sans-serif}'
-    + 'html[data-theme="dark"] body{background:#0f141c;color:#e8eef7}'
-    + '.vz-error{max-width:760px;margin:0 auto;background:#fff;border:1px solid #e3b4ac;border-radius:10px;padding:14px 16px}'
-    + 'html[data-theme="dark"] .vz-error{background:#161d27;border-color:#6b3a35}'
-    + 'h1{font-size:17px;margin:0 0 6px;color:#b23a2a}'
-    + 'p{margin:6px 0}.vz-hint{color:#5b6b80;font-size:13px}'
-    + 'pre{white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;background:#f3f5f9;border-radius:8px;padding:8px;font-size:12px}'
-    + 'html[data-theme="dark"] pre{background:#0f141c}'
+    + '<style>' + _vizSpecThemeCssSafe()
+    + 'body{margin:0;padding:16px;background:var(--vz-bg);color:var(--vz-text);font:14px/1.6 var(--vz-font-ui)}'
+    + '.vz-error{max-width:760px;margin:0 auto;background:var(--vz-panel);border:1px solid var(--vz-warm,#b23a2a);border-radius:var(--vz-radius);padding:14px 16px;box-shadow:var(--vz-shadow)}'
+    + 'h1{font-size:17px;margin:0 0 6px;color:var(--vz-warm,#b23a2a)}'
+    + 'p{margin:6px 0}.vz-hint{color:var(--vz-muted);font-size:13px}'
+    + 'pre{white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;background:var(--vz-panel-2);border-radius:var(--vz-radius-sm);padding:8px;font-size:12px}'
     + '</style></head><body><div class="vz-error"><h1>可视化内容单格式有误</h1><p>' + msg + '</p>'
     + '<p class="vz-hint">可以点卡片上的「重新生成」；关掉模板开关后重试会回到完整网页路径。</p>'
     + '<details><summary>原始内容</summary><pre>' + source + '</pre></details>'

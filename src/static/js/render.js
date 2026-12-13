@@ -204,11 +204,15 @@ const _VIZ_THEME_BRIDGE = '<script>(function(){'
   + 'if(typeof window.applyTheme==="function"){window.applyTheme(t);return;}'
   + 'if(typeof window.setTheme==="function"){window.setTheme(t);return;}'
   + '}catch(e){}}'
+  // 风格家族（2026-12-13，模板化第 2 步）：模板的 --vz-* token 按 data-vz-skin 选一套。
+  // 只挂属性、不碰页面自己的配色——旧通道 HTML 没有 --vz-* 引用，挂上去零影响。
+  + 'function applyS(s){try{document.documentElement.setAttribute("data-vz-skin",s);}catch(e){}}'
   + 'try{var p=window["parent"];if(p&&p.document&&p.document.documentElement){'
   + 'var pt=p.document.documentElement.getAttribute("data-theme");'
   + 'if(pt==="light"||pt==="dark")applyT(pt);}}catch(e){}'
   + 'window.addEventListener("message",function(e){var d=e.data;'
-  + 'if(d&&d.type==="phymathia-theme"&&(d.theme==="light"||d.theme==="dark"))applyT(d.theme);});'
+  + 'if(d&&d.type==="phymathia-theme"){if(d.theme==="light"||d.theme==="dark")applyT(d.theme);'
+  + 'if(d.skin)applyS(d.skin);}});'
   + 'var has=false;'
   + 'function _vizNativeDetect(){'
   + 'try{'
@@ -718,13 +722,18 @@ window.addEventListener("message",function(ev){
 },false);
 })();` + '</script>';
 
-// 父页面主题切换时，向所有可视化 iframe（含全屏 iframe）广播
+// 父页面主题切换时（含风格家族），向所有可视化 iframe（含全屏 iframe）广播。
+// skin 与 theme 同一条消息（2026-12-13，模板化第 2 步）：模板只认 --vz-* token，
+// 换家族＝换一整套 token，不需要重新生成内容。
 // （第四轮曾拆成全屏/卡片两路配合 ui.js 延后 250ms 广播卡片，同批撤回——iframe 本就在
 // 消息任务里翻、叠不进主文档那一帧，推测收益不实现，卡片若有时按需再拆）
 function syncVizThemes(theme) {
+  const t = (theme === 'light' || theme === 'dark') ? theme
+    : (typeof vizThemeCurrentTheme === 'function' ? vizThemeCurrentTheme() : 'dark');
+  const skin = (typeof vizThemeCurrentSkin === 'function') ? vizThemeCurrentSkin(t) : 'aurora';
   const frames = document.querySelectorAll('.viz-iframe, #vizFullscreenIframe');
   frames.forEach(f => {
-    try { f.contentWindow.postMessage({ type: 'phymathia-theme', theme: theme }, '*'); } catch (e) {}
+    try { f.contentWindow.postMessage({ type: 'phymathia-theme', theme: t, skin: skin }, '*'); } catch (e) {}
   });
 }
 
@@ -963,6 +972,13 @@ let _vizMountObserver = null;
 const _VIZ_MOUNT_ROOT_MARGIN = '400px 0px';
 function _vizMountSrcdoc(iframe) {
   const html = _vizStore[iframe.getAttribute('data-viz-id')];
+  // 载入完成后再补一次主题/家族消息：主题可能在 iframe 等待进视口期间已经切换，
+  // 而 srcdoc 里烘焙的是生成时的那一套；沙箱 origin 读不到父页 data-theme。
+  // 用元素扩展属性记绑定状态（不碰 dataset：单测桩对象没有 DOM 属性面）。
+  if (typeof syncVizThemes === 'function' && iframe.addEventListener && !iframe.__vzThemeReplay) {
+    iframe.__vzThemeReplay = 1;
+    iframe.addEventListener('load', function () { syncVizThemes(); });
+  }
   if (html) iframe.srcdoc = html;
   iframe.removeAttribute('data-viz-id');
   iframe.removeAttribute('data-viz-pending');
@@ -1021,6 +1037,11 @@ function toggleVizFullscreen(vizId) {
   if (!html) return;
   const overlay = _ensureVizFullscreenOverlay();
   const iframe = document.getElementById('vizFullscreenIframe');
+  // 全屏 iframe 每次重载都补发当前主题/家族（见 _vizMountSrcdoc 同因）。
+  if (typeof syncVizThemes === 'function' && iframe.addEventListener && !iframe.__vzThemeReplay) {
+    iframe.__vzThemeReplay = 1;
+    iframe.addEventListener('load', function () { syncVizThemes(); });
+  }
   iframe.srcdoc = html;
   overlay.dataset.vizId = vizId;
   overlay.classList.add('active');

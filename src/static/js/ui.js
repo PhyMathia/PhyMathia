@@ -1095,6 +1095,8 @@ function currentStyleFamily() {
 
 function applyStyleFamily(key) {
   const fam = STYLE_FAMILIES.some(f => f.key === key) ? key : STYLE_FAMILIES[0].key;
+  const prevFam = document.documentElement.getAttribute('data-panel-skin')
+    || document.documentElement.getAttribute('data-node-skin') || STYLE_FAMILIES[0].key;
   try {
     if (themeSplitEnabled()) {
       localStorage.setItem(_familyModeKey(currentTheme), fam);
@@ -1115,6 +1117,9 @@ function applyStyleFamily(key) {
     document.documentElement.setAttribute('data-panel-skin', fam);
   }
   updateThemePanelUI();
+  // 家族变了才广播：可视化模板换一整套 --vz-* token（2026-12-13，模板化第 2 步）。
+  // 切深浅时家族通常不变，applyTheme 末尾另有主题广播，这里避免同一帧重复重绘。
+  if (prevFam !== fam && typeof syncVizThemes === 'function') syncVizThemes(currentTheme);
 }
 
 // 控制台兼容（node-skins.md 真机自验口径沿用）：setNodeSkin('key') 现在等价换整个家族

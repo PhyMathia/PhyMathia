@@ -9,7 +9,9 @@
    review/resolve 两端点的 payload.context 优先级保持「显式非空优先、缺省回退」。
 """
 
+import json
 import os
+import re
 import sys
 import unittest
 from unittest import mock
@@ -84,7 +86,30 @@ class VizSpecPromptTest(unittest.TestCase):
         self.assertIn("<viz-spec>", tail)
         self.assertIn("schema_version", tail)
         self.assertIn("template", tail)
-        self.assertIn("不适合 line 模板", tail)
+        # 第 2 步起是三类模板；断言模板名与回落口径都随提示词同步
+        for name in ('"line"', '"oscillator"', '"vector"'):
+            self.assertIn(name, tail)
+        self.assertIn("不适合这三种模板", tail)
+
+    def test_prompt_example_is_valid_json_and_vars_defined(self):
+        """提示词里的示例单是模型首先照抄的模板：JSON 必须可解析，派生表达式引用的
+        参数必须真的在参数表里（第 1 步示例漏了 k，第 2 步收尾时抓到）。"""
+        add = server_prompts.VIZ_SPEC_SYSTEM_ADDENDUM
+        m = re.search(r"(\{\"schema_version\":1,[^\n]*\})", add)
+        self.assertIsNotNone(m, "内容单提示词里找不到示例 JSON")
+        spec = json.loads(m.group(1))
+        ids = {str(p.get("id")) for p in spec.get("parameters") or []}
+        derived_ids = {str(d.get("id")) for d in spec.get("derived") or []}
+        self.assertIn("m", ids)
+        self.assertIn("k", ids)
+        for item in (spec.get("derived") or []) + (spec.get("readouts") or []):
+            expr = str(item.get("expr") or "")
+            for var in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", expr):
+                if var in ("sqrt", "sin", "cos", "tan", "exp", "log", "ln", "log10",
+                           "abs", "pow", "min", "max", "floor", "ceil", "round", "sign",
+                           "pi", "e"):
+                    continue
+                self.assertIn(var, ids | derived_ids, f"示例表达式引用了未定义变量 {var}")
 
     def test_workflow_prompt_addendum_only_for_viz_target(self):
         from server import context as context_mod
