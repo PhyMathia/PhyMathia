@@ -254,6 +254,22 @@ try {
   console.warn('[build_frontend] index.html version bump skipped:', e.message);
 }
 
+// 2026-12-14：预览页 viz-preview-phi.js 同样带内容指纹。此前它没有 ?v=，走
+// no-cache+ETag，预览窗口在缓存状态下可能复用旧包——出现「URL 已带 theme=dark、
+// 外壳也变了，但 iframe 内容还是生成时的浅色」。与主包同口径按产物哈希刷新。
+const previewHtmlFile = resolve(root, 'src', 'static', 'viz-preview.html');
+try {
+  const html = await readFile(previewHtmlFile, 'utf8');
+  const version = createHash('sha256').update(previewBundle.code).digest('hex').slice(0, 8);
+  const updated = html.replace(/(viz-preview-phi\.js\?v=)[0-9A-Za-z]+/, `$1${version}`);
+  if (updated !== html) {
+    await writeFile(previewHtmlFile, updated, 'utf8');
+    console.log(`[build_frontend] viz-preview.html cache version -> ${version}`);
+  }
+} catch (e) {
+  console.warn('[build_frontend] viz-preview.html version bump skipped:', e.message);
+}
+
 // 静态资源同机制：按内容哈希刷新 index.html 的 ?v=。phi-pet.js 无构建产物直接对源文件取哈希；
 // CSS 走下面的压缩产物链路（min 版哈希），不再对源文件取哈希。
 // 改了任一文件后跑一次 npm run build:js，版本号自动刷新——不再需要手 bump（以前忘了就是「改了 CSS 却没反应」）。

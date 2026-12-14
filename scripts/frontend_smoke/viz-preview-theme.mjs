@@ -31,13 +31,71 @@ export function run() {
 
   check('viz-preview 主题：初始 srcdoc 与改图重渲染都注入上报桥', () => {
     const src = read('src/static/js/viz-preview-phi.js');
-    if (!/frame\.srcdoc\s*=\s*previewHtmlWithThemeReport\(html\)/.test(src)) throw new Error('初始 srcdoc 未注入主题上报桥');
+    if (!/frame\.srcdoc\s*=\s*previewHtmlWithThemeReport\(previewHtmlWithTheme\(html, entryTheme\)\)/.test(src)) {
+      throw new Error('初始 srcdoc 未按当前主题覆写并注入上报桥');
+    }
     const start = src.indexOf('function applyPreviewHtml');
     const end = src.indexOf('window.vizPhiWriteBack', start);
     if (start < 0 || end < 0) throw new Error('找不到 applyPreviewHtml');
     const body = src.slice(start, end);
-    if (!body.includes('previewHtmlWithThemeReport(withBridges)')) throw new Error('重渲染未注入主题上报桥');
-    if (!body.includes('previewThemeFromHtml(raw)')) throw new Error('重渲染未按新页默认深浅更新外壳');
+    if (!body.includes('previewHtmlWithThemeReport(previewHtmlWithTheme(withBridges, keepTheme))')) {
+      throw new Error('重渲染未按当前主题覆写并注入主题上报桥');
+    }
+    if (!body.includes('previewThemeFromHtml(raw)')) throw new Error('重渲染缺新页主题兜底');
+    return true;
+  });
+
+  check('viz-preview 主题：新窗口跟随主应用当前深浅（打开带参 + 实时同步 + 首帧覆写）', () => {
+    const render = read('src/static/js/render.js');
+    if (!/\/viz-preview\.html\?theme=/.test(render)) throw new Error('新窗口打开未带当前主题参数');
+    const html = read('src/static/viz-preview.html');
+    if (!/location\.search\.match\(\/\[\?&\]theme=\(light\|dark\)/.test(html)) {
+      throw new Error('预览页 head 未从 URL 读 theme');
+    }
+    if (!/viz-preview-phi\.js\?v=[0-9A-Za-z]+/.test(html)) {
+      throw new Error('预览页产物缺 ?v= 内容指纹（缓存 stale 会让主题修复不生效）');
+    }
+    const build = read('scripts/build_frontend.mjs');
+    if (!build.includes('previewHtmlFile') || !/viz-preview\.html cache version/.test(build)) {
+      throw new Error('构建脚本未自动刷新预览产物指纹');
+    }
+    const src = read('src/static/js/viz-preview-phi.js');
+    for (const needle of [
+      'previewHtmlWithTheme', 'previewCurrentTheme', 'previewOnMainThemeChange',
+      "e.key !== STORAGE_KEY_THEME", "type: 'phymathia-theme'", 'addEventListener(\'storage\'',
+      'if(!d||d.type!=="phymathia-theme")return;',
+    ]) {
+      if (!src.includes(needle)) throw new Error('跟随当前主题缺：' + needle);
+    }
+    return true;
+  });
+
+  check('viz-preview 主题：无原生机制的生成页走滤镜兜底（与主应用同判据）', () => {
+    const src = read('src/static/js/viz-preview-phi.js');
+    for (const needle of [
+      'phymathia-viz-theme-native', 'previewOnNativeReport', 'previewFrameNeedsFilter',
+      "classList.toggle('viz-theme-filtered'",
+    ]) {
+      if (!src.includes(needle)) throw new Error('预览页缺深浅兜底：' + needle);
+    }
+    // 判据必须与主应用桥接脚本同口径，否则同一张图在卡片/新窗口里深浅会不一致
+    const render = read('src/static/js/render.js');
+    for (const needle of ['typeof window.toggleTheme==="function"', 'if(!has&&st)has=true', '🌙|☀️|深色|浅色|暗色|亮色|dark|light']) {
+      if (!render.includes(needle)) throw new Error('主应用桥判据变了，预览页需同步：' + needle);
+      if (!src.includes(needle)) throw new Error('预览页桥判据与主应用不一致：' + needle);
+    }
+    // 滤镜规则本身来自主应用样式（预览页也加载 styles-panels）
+    if (!/html\[data-theme="dark"\] \.viz-iframe\.viz-theme-filtered/.test(read('src/static/css/styles-panels.css'))) {
+      throw new Error('styles-panels 的 viz-theme-filtered 规则不见了');
+    }
+    return true;
+  });
+
+  check('viz-preview 主题：iframe 首报等外壳推主题后再上报（不预顶 ?theme）', () => {
+    const src = read('src/static/js/viz-preview-phi.js');
+    if (!/var last="",pending=true,has=false;/.test(src)) throw new Error('桥接脚本未在推主题前挂起上报');
+    if (!/function detect\(\)\{if\(pending\)return;/.test(src)) throw new Error('detect 未受 pending 门控');
+    if (!/pending=false;applyT\(d\.theme\);detect\(\)/.test(src)) throw new Error('收到 phymathia-theme 后未解除 pending 并回测');
     return true;
   });
 

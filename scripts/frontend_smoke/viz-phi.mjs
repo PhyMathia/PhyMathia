@@ -482,6 +482,12 @@ export function run() {
       for (const needle of ['vizPhiHtmlProvider', 'proxyChatWithModel', 'renderMarkdown', 'renderMath', 'getActiveModelForRole']) {
         if (!previewJs.includes(needle)) throw new Error('轻量预览入口缺：' + needle);
       }
+      // 2026-12-14：可视化 Φ 只在节点全屏/可视化全屏/新窗口出现，主页卡片不挂。
+      if (!viz.includes('__PHYMATHIA_VIZ_PREVIEW')) throw new Error('缺卡片场景放行开关 __PHYMATHIA_VIZ_PREVIEW');
+      if (!viz.includes("scope === 'card' && !_vizPhiCardScopeAllowed()")) {
+        throw new Error('扫描/挂载没按 _vizPhiCardScopeAllowed() 挡住主页卡片');
+      }
+      if (!previewHtml.includes('__PHYMATHIA_VIZ_PREVIEW = true')) throw new Error('预览页未放行可视化 Φ');
       return true;
     });
   } finally {

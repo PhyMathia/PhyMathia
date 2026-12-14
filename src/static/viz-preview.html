@@ -15,6 +15,8 @@
 // 内容先放进全局，由 defer 的轻量入口设置 srcdoc（常驻 Φ 也在那边启动）。
 // 初始深浅只认生成页 <html>/<body> 上的完整 data-theme 值（不收 dark-mode）。
 (function () {
+  // 2026-12-14：主页卡片不再挂可视化 Φ；预览页是独立窗口，显式放行（viz-phi.js 读这个标记）。
+  window.__PHYMATHIA_VIZ_PREVIEW = true;
   try {
     var html = sessionStorage.getItem('phymathia_viz_preview') || '';
     sessionStorage.removeItem('phymathia_viz_preview');
@@ -22,7 +24,12 @@
     var m = html.match(/<html\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i)
       || html.match(/<body\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i);
     var theme = m ? m[1].toLowerCase() : '';
+    // 2026-12-14：主应用当前深浅优先（新窗口跟随当前主题，与全屏一致）。
+    // 只认地址里显式的 light/dark，非法值忽略、回退生成页烘焙值——避免手改地址出错时闪白。
+    var q = (location.search.match(/[?&]theme=(light|dark)(?:&|$)/i) || [])[1];
+    if (q) theme = q.toLowerCase();
     window.__VIZ_PREVIEW_ENTRY_THEME = theme;
+    window.__VIZ_PREVIEW_URL_THEME = q ? q.toLowerCase() : '';
     if (theme) document.documentElement.setAttribute('data-theme', theme);
   } catch (e) {
     window.__VIZ_PREVIEW_HTML = '';
@@ -69,7 +76,7 @@
 <script defer src="/vendor/marked/marked.min.js"></script>
 <script defer src="/vendor/dompurify/purify.min.js"></script>
 <script defer src="/phi/phi-pet.js"></script>
-<script defer src="/dist/viz-preview-phi.js"></script>
+<script defer src="/dist/viz-preview-phi.js?v=38383652"></script>
 </head>
 <body>
 <header>

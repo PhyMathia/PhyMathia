@@ -44,6 +44,27 @@
   function applyPreviewChromeTheme(theme) {
     if (theme !== 'light' && theme !== 'dark') return;
     document.documentElement.setAttribute('data-theme', theme);
+    applyPreviewFrameFilter();
+  }
+
+  // 2026-12-14（二）：生成页没有原生主题机制时（AI 图文页多为硬编码浅色），主应用靠
+  // html[data-theme=dark] .viz-iframe.viz-theme-filtered 的反相滤镜兜底深色化。
+  // 预览页用的是同一套 styles-panels 规则，这里补上同一个开关：只有 iframe 明确
+  // 上报 has=false 且外壳是深色才挂类，切回浅色立即摘掉（规则本身也是 dark 限定）。
+  let previewFrameNeedsFilter = null;  // null=未上报，true=自带主题机制，false=需滤镜
+
+  function applyPreviewFrameFilter() {
+    const frame = document.getElementById('vizFrame');
+    if (!frame || !frame.classList || typeof frame.classList.toggle !== 'function') return;
+    const on = previewCurrentTheme() === 'dark' && previewFrameNeedsFilter === false;
+    frame.classList.toggle('viz-theme-filtered', on);
+  }
+
+  // 2026-12-14：外壳当前深浅（首帧来自 URL/head，之后由 storage 事件更新），
+  // 供 iframe srcdoc 首帧烘焙用——别让可视化内容停在「生成时」的旧主题。
+  function previewCurrentTheme() {
+    const v = String(document.documentElement.getAttribute('data-theme') || '').toLowerCase();
+    return (v === 'light' || v === 'dark') ? v : '';
   }
 
   function applyPreviewChromeFamily(theme) {
@@ -54,13 +75,44 @@
     }
   }
 
-  // 预览页专用第五座桥：只上报，不接收。不复用 render.js 的 _VIZ_THEME_BRIDGE——
-  // 那座桥是主应用卡片/全屏共用的，改它会波及主应用；这里只需要 iframe → 外壳。
+  // 预览页专用第五座桥：iframe → 外壳上报 + 接收主应用推来的主题（2026-12-14）。
+  // 不复用 render.js 的 _VIZ_THEME_BRIDGE——那座桥是主应用卡片/全屏共用的，改它会
+  // 波及主应用；这里自含一份：上报仍走 phymathia-viz-theme，接收 phymathia-theme。
+  //
+  // 2026-12-14（二）：① 上报要等外壳先把主题推下来（pending）——生成页先在 DOMContentLoaded
+  // 自报「自己生成时的深浅」，比父页 load 后的推主题还早，会把 ?theme=dark 顶回浅色；
+  // ② 补一份「无原生主题机制」检测（与 render.js 同判据），父页据此给 iframe 挂
+  // .viz-theme-filtered 走滤镜兜底——AI 生成的图文页多为硬编码浅色，主应用卡片靠
+  // 这一层滤镜才显深色，预览页原来漏了，于是「URL 写 dark、内容还是白底」。
   const _VIZ_PREVIEW_THEME_BRIDGE = '<script>(function(){'
     + 'if(window.__pmVizThemeReport)return;window.__pmVizThemeReport=true;'
-    + 'var last="";'
+    + 'var last="",pending=true,has=false;'
+    + 'var st=null;try{st=document.documentElement.getAttribute("data-theme");}catch(e){}'
     + 'function send(t){if(t!=="light"&&t!=="dark")return;if(t===last)return;last=t;'
     + 'try{window["parent"].postMessage({type:"phymathia-viz-theme",theme:t},"*");}catch(e){}}'
+    + 'function applyT(t){if(t!=="light"&&t!=="dark")return;'
+    + 'try{var h=document.documentElement,b=document.body;'
+    + 'if(h)h.setAttribute("data-theme",t);if(b)b.setAttribute("data-theme",t);'
+    + 'var bs=document.querySelectorAll("button,[class*=theme i],[id*=theme i]");'
+    + 'for(var i=0;i<bs.length;i++){var q=bs[i],x=(q.textContent||"")+(q.title||"");'
+    + 'if(t==="light"&&/🌙|暗|深色/.test(x)){q.click();return;}'
+    + 'if(t==="dark"&&/☀️|亮|浅色/.test(x)){q.click();return;}}'
+    + 'if(typeof window.applyTheme==="function"){window.applyTheme(t);}'
+    + 'else if(typeof window.setTheme==="function"){window.setTheme(t);}'
+    + '}catch(e){}}'
+    + 'window.addEventListener("message",function(e){var d=e.data;'
+    + 'if(!d||d.type!=="phymathia-theme")return;'
+    + 'pending=false;applyT(d.theme);detect();setTimeout(detect,60);});'
+    + 'function native(){'
+    + 'try{'
+    + 'var nodes=document.querySelectorAll("button,[class*=theme i],[id*=theme i]");'
+    + 'for(var i=0;i<nodes.length;i++){var x=(nodes[i].textContent||"")+(nodes[i].title||"");'
+    + 'if(/🌙|☀️|深色|浅色|暗色|亮色|dark|light/i.test(x)){has=true;break;}}'
+    + 'if(!has&&(typeof window.applyTheme==="function"||typeof window.setTheme==="function"||typeof window.toggleTheme==="function"))has=true;'
+    + 'if(!has&&st)has=true;'
+    + '}catch(e){}'
+    + 'try{window["parent"].postMessage({type:"phymathia-viz-theme-native",has:has},"*");}catch(e){}'
+    + '}'
     + 'function attr(){'
     + 'try{var h=document.documentElement,b=document.body;'
     + 'var v=(h&&h.getAttribute("data-theme"))||(b&&b.getAttribute("data-theme"))||"";'
@@ -77,9 +129,10 @@
     + 'if(!p)return"";'
     + 'var L=(0.2126*p[0]+0.7152*p[1]+0.0722*p[2])/255;'
     + 'return L>0.6?"light":(L<0.4?"dark":"");}catch(e){return"";}}'
-    + 'function detect(){send(attr()||lum());}'
+    + 'function detect(){if(pending)return;send(attr()||lum());}'
     + 'var timer=0;function soon(){if(timer)return;timer=setTimeout(function(){timer=0;detect();},16);}'
-    + 'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",detect);}else{detect();}'
+    + 'function boot(){native();detect();}'
+    + 'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",boot);}else{boot();}'
     + 'window.addEventListener("load",detect);'
     + 'try{var mo=new MutationObserver(soon);'
     + 'mo.observe(document.documentElement,{attributes:true,attributeFilter:["data-theme","class","style"]});'
@@ -104,6 +157,15 @@
     return s + add;
   }
 
+  // 2026-12-14：把生成页烘焙的 data-theme 覆写成指定主题。新窗口首帧必须跟主应用
+  // 当前深浅，否则第五座桥 detect() 会把 iframe 里的「生成时」主题上报、外壳闪回去。
+  function previewHtmlWithTheme(html, theme) {
+    if (theme !== 'light' && theme !== 'dark') return String(html || '');
+    return String(html || '')
+      .replace(/(<html\b[^>]*\bdata-theme\s*=\s*["']?)(light|dark)/i, (m, pre) => pre + theme)
+      .replace(/(<body\b[^>]*\bdata-theme\s*=\s*["']?)(light|dark)/i, (m, pre) => pre + theme);
+  }
+
   function previewOnThemeReport(e) {
     const d = e && e.data;
     if (!d || d.type !== 'phymathia-viz-theme') return;
@@ -113,6 +175,34 @@
     applyPreviewChromeTheme(d.theme);
   }
   window.addEventListener('message', previewOnThemeReport);
+
+  // 2026-12-14（二）：iframe 报「有没有原生主题机制」——没有就走滤镜兜底（同主应用口径，
+  // 判据在桥接脚本 native() 里）。只认自己那只 iframe 的消息。
+  function previewOnNativeReport(e) {
+    const d = e && e.data;
+    if (!d || d.type !== 'phymathia-viz-theme-native') return;
+    const frame = document.getElementById('vizFrame');
+    if (!frame || e.source !== frame.contentWindow) return;
+    previewFrameNeedsFilter = !!d.has;
+    applyPreviewFrameFilter();
+  }
+  window.addEventListener('message', previewOnNativeReport);
+
+  // 2026-12-14：新窗口跟随主应用当前主题。新窗口是独立 browsing context，
+  // 但与主应用同源共享 localStorage；主应用 applyTheme() 每次写 phymathia_theme，
+  // 这里收 storage 事件把「当前主题」同步到外壳 + sandbox iframe，与全屏口径一致。
+  // 不写回 localStorage（storage 事件只在别的文档写入时触发，本页写不会再回传）。
+  function previewOnMainThemeChange(e) {
+    if (!e || e.key !== STORAGE_KEY_THEME) return;
+    const v = String(e.newValue || '').toLowerCase();
+    if (v !== 'light' && v !== 'dark') return;
+    applyPreviewChromeTheme(v);
+    const frame = document.getElementById('vizFrame');
+    if (frame && frame.contentWindow) {
+      try { frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: v }, '*'); } catch (err) {}
+    }
+  }
+  window.addEventListener('storage', previewOnMainThemeChange);
 
   function readJson(key, fallback) {
     try {
@@ -255,16 +345,19 @@
     const frame = document.getElementById('vizFrame');
     const raw = String(rawHtml || '');
     window.__VIZ_PREVIEW_HTML = raw;
-    // 新页自带默认深浅就跟过去；没有就保持当前外壳，等第五座桥上报。
-    const nextTheme = previewThemeFromHtml(raw);
-    if (nextTheme) applyPreviewChromeTheme(nextTheme);
+    // 2026-12-14：改图仍在当前主题下进行，别让模型新页的自带主题把外壳/图带跑。
+    const keepTheme = previewCurrentTheme() || previewThemeFromHtml(raw);
+    if (keepTheme) applyPreviewChromeTheme(keepTheme);
     if (!frame) return;
+    // 重渲染是新文档：原生态未知，先摘滤镜，等新桥重新上报再定。
+    previewFrameNeedsFilter = null;
+    try { frame.classList.remove('viz-theme-filtered'); } catch (e) {}
     // 模型返回的是净页（无桥）；重渲染必须补回四座桥，否则下一次点选/答疑失联。
     const bridges = String(window.__VIZ_PREVIEW_BRIDGES || '');
     const withBridges = bridges && typeof window.vizPhiAttachBridges === 'function'
       ? window.vizPhiAttachBridges(raw, bridges)
       : raw;
-    frame.srcdoc = previewHtmlWithThemeReport(withBridges);
+    frame.srcdoc = previewHtmlWithThemeReport(previewHtmlWithTheme(withBridges, keepTheme));
   }
 
   window.vizPhiWriteBack = async function (vizId, nextHtml) {
@@ -350,7 +443,19 @@
     if (card) card.style.display = '';
     if (frame) {
       frame.style.display = '';
-      frame.srcdoc = previewHtmlWithThemeReport(html);
+      // 新文档：原生态未知，先摘滤镜，等新桥 native() 上报再定。
+      previewFrameNeedsFilter = null;
+      try { frame.classList.remove('viz-theme-filtered'); } catch (e) {}
+      // 2026-12-14：烘焙当前主题 + load 后再推一次，双保险对齐主应用深浅。
+      // 2026-12-14（二）：推完再按外壳深浅重新评估一次滤镜（同主应用 load 后补发口径）。
+      frame.addEventListener('load', function () {
+        try {
+          const t = previewCurrentTheme();
+          if (t) frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: t }, '*');
+        } catch (err) { /* iframe 未就绪，桥自身也会 detect */ }
+        applyPreviewFrameFilter();
+      });
+      frame.srcdoc = previewHtmlWithThemeReport(previewHtmlWithTheme(html, entryTheme));
     }
     if (hint) hint.style.display = 'none';
     // 等 defer 顺序里的 viz-phi.js 初始化完；再扫一次，保证 iframe 进 DOM 后立刻挂 Φ。

@@ -1139,7 +1139,11 @@ function openVizNewTab(vizId) {
     if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
     return;
   }
-  const win = window.open('/viz-preview.html', '_blank');
+  // 2026-12-14：新窗口跟随主应用「当前」深浅（与全屏一致）——URL 带上当前主题，
+  // 预览页 head 优先用它定首帧；之后主应用切主题由预览页的 storage 事件实时同步。
+  // 真相源与全屏的 syncVizThemes() 同为 vizThemeCurrentTheme()（viz-theme.js）。
+  const t = (typeof vizThemeCurrentTheme === 'function') ? vizThemeCurrentTheme() : 'dark';
+  const win = window.open('/viz-preview.html?theme=' + encodeURIComponent(t), '_blank');
   if (!win) {
     try { sessionStorage.removeItem('phymathia_viz_preview'); } catch (e2) {}
     if (typeof showToast === 'function') showToast('浏览器拦截了弹出窗口，请允许弹窗后重试');

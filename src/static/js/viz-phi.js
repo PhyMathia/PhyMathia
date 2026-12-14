@@ -1,7 +1,10 @@
 // ===== Φ 可视化助手（2026-12-13，第 2.5 期：常驻形态） =====
-// 每张交互式可视化旁边常驻一只 Φ：形象/动画复用 phi-pet.js（与主页面桌宠同一份），
+// 交互式可视化旁边常驻一只 Φ：形象/动画复用 phi-pet.js（与主页面桌宠同一份），
 // 默认折叠成只剩形象（2026-12-13 用户拍板：不再默认展开挡住可视化），点 Φ
 // 展开/收起对话窗，拖 Φ 移动整个助手，位置按「vizId + 场景」记住。
+// 2026-12-14 用户拍板：主页（画布/消息里的卡片）不显示可视化 Φ，主页只留主页面
+// 自己的桌宠；这只 Φ 只在「节点全屏 / 可视化全屏 / 新窗口」出现——卡片那一份由
+// _vizPhiCardScopeAllowed() 统一挡住，预览页（viz-preview.html）显式放行。
 // 采集仍全部在 iframe 内的 _VIZ_PHI_BRIDGE（render.js）完成——iframe 是
 // sandbox="allow-scripts" 无 allow-same-origin，父页面读不到里面；本文件只发指令、
 // 收 postMessage、把结果变成标签/上下文。
@@ -65,6 +68,14 @@ function vizPhiClamp(s, n) {
 
 function _vizPhiScopeKey(vizId, scope) {
   return String(scope || 'card') + ':' + String(vizId || '');
+}
+
+// 主页卡片上不挂常驻 Φ（2026-12-14 用户拍板）：主页只留主页面自己的桌宠，
+// 可视化 Φ 只在节点全屏 / 可视化全屏 / 新窗口三个场景出现。新窗口
+// （viz-preview.html）在 head 里显式置 __PHYMATHIA_VIZ_PREVIEW=true 放行——
+// 那里的 .viz-card 就是整个窗口，与主页卡片不是一回事。
+function _vizPhiCardScopeAllowed() {
+  return typeof window !== 'undefined' && window.__PHYMATHIA_VIZ_PREVIEW === true;
 }
 
 // ===== 截图（纯函数，冒烟直测） =====
@@ -1099,6 +1110,8 @@ function _vizPhiDestroyMount(mount) {
 
 function _vizPhiEnsureMount(anchor) {
   if (!anchor || !anchor.vizId) return null;
+  // 兜底：桥回传（ready/error/picked）也会走到这里，主页卡片一律不建 mount。
+  if (String(anchor.scope || 'card') === 'card' && !_vizPhiCardScopeAllowed()) return null;
   const key = _vizPhiScopeKey(anchor.vizId, anchor.scope);
   let mount = _vizPhiMounts.get(key);
   const st = _vizPhiState(anchor.vizId);
@@ -1623,6 +1636,7 @@ function _vizPhiCollectAnchors() {
     if (!card.id) continue;
     if (card.closest && card.closest('.graph-node-fs-offscreen')) continue;
     const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
+    if (scope === 'card' && !_vizPhiCardScopeAllowed()) continue;
     anchors.push({ vizId: card.id, scope, card, iframe: card.querySelector('.viz-iframe'), rectEl: card });
   }
   const overlay = document.getElementById('vizFullscreenOverlay');
@@ -1669,6 +1683,7 @@ function vizPhiMountWithin(container) {
     if (!card.id) continue;
     if (card.closest && card.closest('.graph-node-fs-offscreen')) continue;
     const scope = (card.closest && card.closest('.graph-node-fs-overlay')) ? 'nodefs' : 'card';
+    if (scope === 'card' && !_vizPhiCardScopeAllowed()) continue;
     _vizPhiEnsureMount({ vizId: card.id, scope, card, iframe: card.querySelector('.viz-iframe'), rectEl: card });
   }
   _vizPhiScheduleSync();
