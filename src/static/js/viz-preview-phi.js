@@ -30,15 +30,52 @@
     return previewThemeFromHtml(html) || previewStoredTheme();
   }
 
-  function previewEntryFamily(theme) {
+  // 2026-12-14：风格家族（data-vz-skin）跟随。主应用打开新窗口时 URL 带 skin，
+  // 预览页是「跟随主应用当前家族」；查看器/快照页不传 skin，保留生成页烘焙的家族，
+  // 不能被浏览器 localStorage 里的主应用家族覆盖（快照不是主应用）。
+  const previewFollowSkin = !!String(window.__VIZ_PREVIEW_URL_SKIN || '');
+  let previewLockedSkin = 'aurora';  // 非主应用来源时锁定的烘焙家族
+
+  function previewSkinFromHtml(html) {
+    const m = String(html || '').match(/<(?:html|body)\b[^>]*\bdata-vz-skin\s*=\s*["']?([a-z0-9_-]+)/i);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  function previewKnownSkin(skin) {
+    if (typeof vizThemeKnownSkin === 'function') {
+      try { return vizThemeKnownSkin(skin); } catch (e) {}
+    }
+    const list = ['aurora', 'blueprint', 'inkstone', 'neon', 'candy'];
+    return list.indexOf(skin) !== -1 ? skin : 'aurora';
+  }
+
+  function previewStoredSkin(theme) {
+    if (typeof vizThemeCurrentSkin === 'function') {
+      try { return previewKnownSkin(vizThemeCurrentSkin(theme)); } catch (e) {}
+    }
     let fam = '';
     try {
       if (localStorage.getItem(STORAGE_KEY_THEME_SPLIT) === '1') {
         fam = localStorage.getItem(theme === 'light' ? STORAGE_KEY_STYLE_FAMILY_LIGHT : STORAGE_KEY_STYLE_FAMILY_DARK) || '';
       }
       if (!fam) fam = localStorage.getItem(STORAGE_KEY_STYLE_FAMILY) || '';
+      if (!fam) fam = localStorage.getItem(STORAGE_KEY_NODE_SKIN) || '';
     } catch (e) { fam = ''; }
-    return fam;
+    return previewKnownSkin(fam);
+  }
+
+  function previewEntryFamily(theme) {
+    // 主应用来源优先 URL；查看器/快照页没有 URL skin，保留生成页烘焙值（storage 只兜底）。
+    const fromUrl = String(window.__VIZ_PREVIEW_ENTRY_SKIN || '');
+    if (fromUrl) return previewKnownSkin(fromUrl);
+    const baked = previewSkinFromHtml(window.__VIZ_PREVIEW_HTML);
+    if (baked) return previewKnownSkin(baked);
+    return previewStoredSkin(theme);
+  }
+
+  function previewCurrentSkin(theme) {
+    // 打开后主应用换家族走 storage；查看器预览锁定进入时的烘焙家族，不被主应用带跑。
+    return previewFollowSkin ? previewStoredSkin(theme) : previewLockedSkin;
   }
 
   function applyPreviewChromeTheme(theme) {
@@ -67,11 +104,16 @@
     return (v === 'light' || v === 'dark') ? v : '';
   }
 
-  function applyPreviewChromeFamily(theme) {
-    const fam = previewEntryFamily(theme);
-    if (fam && fam !== 'aurora') {
-      document.documentElement.setAttribute('data-panel-skin', fam);
-      document.documentElement.setAttribute('data-node-skin', fam);
+  function applyPreviewChromeFamily(skin) {
+    const fam = previewKnownSkin(skin);
+    const root = document.documentElement;
+    if (fam === 'aurora') {
+      // 切回默认族要摘属性，否则预览页会一直停在上一套材质（旧版只加不减）。
+      root.removeAttribute('data-panel-skin');
+      root.removeAttribute('data-node-skin');
+    } else {
+      root.setAttribute('data-panel-skin', fam);
+      root.setAttribute('data-node-skin', fam);
     }
   }
 
@@ -100,9 +142,12 @@
     + 'if(typeof window.applyTheme==="function"){window.applyTheme(t);}'
     + 'else if(typeof window.setTheme==="function"){window.setTheme(t);}'
     + '}catch(e){}}'
+    // 风格家族：模板的 --vz-* token 按 data-vz-skin 选一套。第五桥自含一份，
+    // 老页面里烘焙的主题桥可能还没有 applyS；只挂属性，不碰页面自己的配色。
+    + 'function applyS(s){if(!s)return;try{document.documentElement.setAttribute("data-vz-skin",s);}catch(e){}}'
     + 'window.addEventListener("message",function(e){var d=e.data;'
     + 'if(!d||d.type!=="phymathia-theme")return;'
-    + 'pending=false;applyT(d.theme);detect();setTimeout(detect,60);});'
+    + 'pending=false;applyT(d.theme);applyS(d.skin);detect();setTimeout(detect,60);});'
     + 'function native(){'
     + 'try{'
     + 'var nodes=document.querySelectorAll("button,[class*=theme i],[id*=theme i]");'
@@ -166,6 +211,16 @@
       .replace(/(<body\b[^>]*\bdata-theme\s*=\s*["']?)(light|dark)/i, (m, pre) => pre + theme);
   }
 
+  // 2026-12-14：把生成页烘焙的 data-vz-skin 覆写成主应用当前风格家族。刷新主页时
+  // <viz-spec> 会按当前家族重渲染；不刷新时 _vizStore 里仍是生成时那份，必须在这里覆写，
+  // 否则「刷新后才跟、不刷新不跟」。查看器/快照页没有 URL skin，传进来的就是烘焙值。
+  function previewHtmlWithSkin(html, skin) {
+    const s = previewKnownSkin(skin);
+    return String(html || '')
+      .replace(/(<html\b[^>]*\bdata-vz-skin\s*=\s*["']?)([a-z0-9_-]+)/i, (m, pre) => pre + s)
+      .replace(/(<body\b[^>]*\bdata-vz-skin\s*=\s*["']?)([a-z0-9_-]+)/i, (m, pre) => pre + s);
+  }
+
   function previewOnThemeReport(e) {
     const d = e && e.data;
     if (!d || d.type !== 'phymathia-viz-theme') return;
@@ -188,21 +243,44 @@
   }
   window.addEventListener('message', previewOnNativeReport);
 
-  // 2026-12-14：新窗口跟随主应用当前主题。新窗口是独立 browsing context，
-  // 但与主应用同源共享 localStorage；主应用 applyTheme() 每次写 phymathia_theme，
-  // 这里收 storage 事件把「当前主题」同步到外壳 + sandbox iframe，与全屏口径一致。
+  // 2026-12-14：新窗口跟随主应用当前主题 + 风格家族。新窗口是独立 browsing context，
+  // 但与主应用同源共享 localStorage；主应用 applyTheme()/applyStyleFamily() 写键后，
+  // 这里收 storage 事件把「当前主题+家族」同步到外壳 + sandbox iframe，与全屏口径一致。
   // 不写回 localStorage（storage 事件只在别的文档写入时触发，本页写不会再回传）。
-  function previewOnMainThemeChange(e) {
-    if (!e || e.key !== STORAGE_KEY_THEME) return;
-    const v = String(e.newValue || '').toLowerCase();
-    if (v !== 'light' && v !== 'dark') return;
-    applyPreviewChromeTheme(v);
+  // 账号垫片：非 default 账号的物理键带 u<id8>_ 前缀，事件 key 是物理键——
+  // 比较前先剥前缀，逻辑键与物理键都认。e.key=null 是 clear()，也当一次全量同步。
+  const PREVIEW_STATE_STORAGE_KEYS = [
+    STORAGE_KEY_THEME, STORAGE_KEY_THEME_SPLIT,
+    STORAGE_KEY_STYLE_FAMILY, STORAGE_KEY_STYLE_FAMILY_DARK,
+    STORAGE_KEY_STYLE_FAMILY_LIGHT, STORAGE_KEY_NODE_SKIN,
+  ];
+  function previewStorageKeyMatches(key) {
+    if (key === null) return true;
+    if (PREVIEW_STATE_STORAGE_KEYS.indexOf(key) !== -1) return true;
+    const prefix = (typeof ACCOUNT_LS_PREFIX === 'string') ? ACCOUNT_LS_PREFIX : '';
+    if (!prefix || key.indexOf(prefix) !== 0) return false;
+    return PREVIEW_STATE_STORAGE_KEYS.indexOf(key.slice(prefix.length)) !== -1;
+  }
+  function previewSyncMainState() {
+    const theme = previewStoredTheme();
+    const skin = previewCurrentSkin(theme);
+    applyPreviewChromeTheme(theme);
+    applyPreviewChromeFamily(skin);
     const frame = document.getElementById('vizFrame');
     if (frame && frame.contentWindow) {
-      try { frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: v }, '*'); } catch (err) {}
+      try {
+        frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: theme, skin: skin }, '*');
+      } catch (err) { /* iframe 尚未就绪，桥自身也会 detect */ }
     }
   }
-  window.addEventListener('storage', previewOnMainThemeChange);
+  function previewOnMainStateChange(e) {
+    // 查看器/快照来源（URL 无 skin）保持快照原貌：主应用在别的标签页切主题/换家族
+    // 不该把「这份快照当时的样子」带跑。
+    if (!previewFollowSkin) return;
+    if (!e || !previewStorageKeyMatches(e.key)) return;
+    previewSyncMainState();
+  }
+  window.addEventListener('storage', previewOnMainStateChange);
 
   function readJson(key, fallback) {
     try {
@@ -345,9 +423,16 @@
     const frame = document.getElementById('vizFrame');
     const raw = String(rawHtml || '');
     window.__VIZ_PREVIEW_HTML = raw;
-    // 2026-12-14：改图仍在当前主题下进行，别让模型新页的自带主题把外壳/图带跑。
+    // 2026-12-14：改图仍在当前主题/家族下进行，别让模型新页的自带主题把外壳/图带跑。
     const keepTheme = previewCurrentTheme() || previewThemeFromHtml(raw);
+    // 查看器/快照页不跟随主应用家族：新页若带烘焙家族则更新锁定值（主应用来源锁定值不用）。
+    if (!previewFollowSkin) {
+      const baked = previewSkinFromHtml(raw);
+      if (baked) previewLockedSkin = previewKnownSkin(baked);
+    }
+    const keepSkin = previewCurrentSkin(keepTheme);
     if (keepTheme) applyPreviewChromeTheme(keepTheme);
+    applyPreviewChromeFamily(keepSkin);
     if (!frame) return;
     // 重渲染是新文档：原生态未知，先摘滤镜，等新桥重新上报再定。
     previewFrameNeedsFilter = null;
@@ -357,7 +442,9 @@
     const withBridges = bridges && typeof window.vizPhiAttachBridges === 'function'
       ? window.vizPhiAttachBridges(raw, bridges)
       : raw;
-    frame.srcdoc = previewHtmlWithThemeReport(previewHtmlWithTheme(withBridges, keepTheme));
+    frame.srcdoc = previewHtmlWithThemeReport(
+      previewHtmlWithSkin(previewHtmlWithTheme(withBridges, keepTheme), keepSkin)
+    );
   }
 
   window.vizPhiWriteBack = async function (vizId, nextHtml) {
@@ -418,11 +505,13 @@
     const frame = document.getElementById('vizFrame');
     const hint = document.getElementById('hint');
     const html = String(window.__VIZ_PREVIEW_HTML || '');
-    // 外壳深浅跟生成页的默认值（head 已先设过一次，避免首帧闪错）；家族只在进入时
-    // 读一次——之后 iframe 内怎么切深浅都不动 data-panel-skin / data-node-skin。
+    // 外壳深浅/家族：head 已先按 URL 设过首帧；这里按同一真相源再落一次，兜住
+    // 旧链接/无 URL 参数的情况。主应用来源跟随 storage，查看器来源锁烘焙家族。
     const entryTheme = previewEntryTheme(html);
+    const entrySkin = previewEntryFamily(entryTheme);
+    previewLockedSkin = entrySkin;
     applyPreviewChromeTheme(entryTheme);
-    applyPreviewChromeFamily(entryTheme);
+    applyPreviewChromeFamily(entrySkin);
     // 成品 HTML 里带着四座桥；拆出来备用，改图重渲染时再注入（净页 → 可交互）。
     try {
       window.__VIZ_PREVIEW_BRIDGES = (typeof window.vizPhiBridgeScriptsFrom === 'function')
@@ -446,16 +535,19 @@
       // 新文档：原生态未知，先摘滤镜，等新桥 native() 上报再定。
       previewFrameNeedsFilter = null;
       try { frame.classList.remove('viz-theme-filtered'); } catch (e) {}
-      // 2026-12-14：烘焙当前主题 + load 后再推一次，双保险对齐主应用深浅。
+      // 2026-12-14：烘焙当前主题+家族 + load 后再推一次，双保险对齐主应用。
       // 2026-12-14（二）：推完再按外壳深浅重新评估一次滤镜（同主应用 load 后补发口径）。
       frame.addEventListener('load', function () {
         try {
           const t = previewCurrentTheme();
-          if (t) frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: t }, '*');
+          const s = previewCurrentSkin(t);
+          if (t) frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: t, skin: s }, '*');
         } catch (err) { /* iframe 未就绪，桥自身也会 detect */ }
         applyPreviewFrameFilter();
       });
-      frame.srcdoc = previewHtmlWithThemeReport(previewHtmlWithTheme(html, entryTheme));
+      frame.srcdoc = previewHtmlWithThemeReport(
+        previewHtmlWithSkin(previewHtmlWithTheme(html, entryTheme), entrySkin)
+      );
     }
     if (hint) hint.style.display = 'none';
     // 等 defer 顺序里的 viz-phi.js 初始化完；再扫一次，保证 iframe 进 DOM 后立刻挂 Φ。

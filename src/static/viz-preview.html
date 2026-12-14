@@ -28,12 +28,33 @@
     // 只认地址里显式的 light/dark，非法值忽略、回退生成页烘焙值——避免手改地址出错时闪白。
     var q = (location.search.match(/[?&]theme=(light|dark)(?:&|$)/i) || [])[1];
     if (q) theme = q.toLowerCase();
+    // 2026-12-14：风格家族（data-vz-skin）同样走 URL 首帧。值只收字母数字下划线，
+    // 未知家族由入口按 VIZ_THEME_SKINS 归一；空值不覆盖生成页烘焙值（查看器快照不传）。
+    var qs = (location.search.match(/[?&]skin=([a-z0-9_-]+)(?:&|$)/i) || [])[1];
+    var skin = qs ? qs.toLowerCase() : '';
+    // 查看器/快照页不传 skin：沿用生成页烘焙的家族定首帧（不拿浏览器里主应用的家族），
+    // 与 theme 的回退口径一致，避免先闪一下默认极光再跳。
+    if (!skin) {
+      var ms = html.match(/<html\b[^>]*\bdata-vz-skin\s*=\s*["']?([a-z0-9_-]+)/i)
+        || html.match(/<body\b[^>]*\bdata-vz-skin\s*=\s*["']?([a-z0-9_-]+)/i);
+      if (ms) skin = ms[1].toLowerCase();
+    }
     window.__VIZ_PREVIEW_ENTRY_THEME = theme;
     window.__VIZ_PREVIEW_URL_THEME = q ? q.toLowerCase() : '';
+    // 入口按 URL 判断「是否主应用来源」（查看器不传 skin）；首帧属性用上面归一后的 skin。
+    window.__VIZ_PREVIEW_ENTRY_SKIN = qs ? qs.toLowerCase() : '';
+    window.__VIZ_PREVIEW_URL_SKIN = qs ? qs.toLowerCase() : '';
     if (theme) document.documentElement.setAttribute('data-theme', theme);
+    if (skin && skin !== 'aurora') {
+      document.documentElement.setAttribute('data-panel-skin', skin);
+      document.documentElement.setAttribute('data-node-skin', skin);
+    }
   } catch (e) {
     window.__VIZ_PREVIEW_HTML = '';
     window.__VIZ_PREVIEW_ENTRY_THEME = '';
+    window.__VIZ_PREVIEW_URL_THEME = '';
+    window.__VIZ_PREVIEW_ENTRY_SKIN = '';
+    window.__VIZ_PREVIEW_URL_SKIN = '';
   }
 })();
 </script>
@@ -76,7 +97,7 @@
 <script defer src="/vendor/marked/marked.min.js"></script>
 <script defer src="/vendor/dompurify/purify.min.js"></script>
 <script defer src="/phi/phi-pet.js"></script>
-<script defer src="/dist/viz-preview-phi.js?v=38383652"></script>
+<script defer src="/dist/viz-preview-phi.js?v=520dab0f"></script>
 </head>
 <body>
 <header>

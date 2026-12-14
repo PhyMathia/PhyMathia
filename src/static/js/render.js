@@ -1139,11 +1139,21 @@ function openVizNewTab(vizId) {
     if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
     return;
   }
-  // 2026-12-14：新窗口跟随主应用「当前」深浅（与全屏一致）——URL 带上当前主题，
-  // 预览页 head 优先用它定首帧；之后主应用切主题由预览页的 storage 事件实时同步。
-  // 真相源与全屏的 syncVizThemes() 同为 vizThemeCurrentTheme()（viz-theme.js）。
+  // 2026-12-14：新窗口跟随主应用「当前」深浅 + 风格家族（与全屏一致）。
+  // URL 带上 theme + skin，预览页 head 优先用它定首帧；之后主应用切主题/换家族由
+  // 预览页的 storage 事件实时同步。真相源与全屏的 syncVizThemes() 同源：
+  // vizThemeCurrentTheme() / vizThemeCurrentSkin()（viz-theme.js）。
+  // 查看器/快照页（没有 .app-container）不传 skin：那里没有「当前风格家族」概念，
+  // 不能拿浏览器 localStorage 里的家族把快照烘焙的 data-vz-skin 覆盖掉。
   const t = (typeof vizThemeCurrentTheme === 'function') ? vizThemeCurrentTheme() : 'dark';
-  const win = window.open('/viz-preview.html?theme=' + encodeURIComponent(t), '_blank');
+  const inMainApp = (function () {
+    try { return !!document.querySelector('.app-container'); } catch (e) { return false; }
+  })();
+  const s = (inMainApp && typeof vizThemeCurrentSkin === 'function')
+    ? vizThemeCurrentSkin(t) : '';
+  let url = '/viz-preview.html?theme=' + encodeURIComponent(t);
+  if (s) url += '&skin=' + encodeURIComponent(s);
+  const win = window.open(url, '_blank');
   if (!win) {
     try { sessionStorage.removeItem('phymathia_viz_preview'); } catch (e2) {}
     if (typeof showToast === 'function') showToast('浏览器拦截了弹出窗口，请允许弹窗后重试');

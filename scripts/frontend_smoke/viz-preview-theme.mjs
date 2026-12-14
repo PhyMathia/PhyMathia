@@ -31,17 +31,18 @@ export function run() {
 
   check('viz-preview 主题：初始 srcdoc 与改图重渲染都注入上报桥', () => {
     const src = read('src/static/js/viz-preview-phi.js');
-    if (!/frame\.srcdoc\s*=\s*previewHtmlWithThemeReport\(previewHtmlWithTheme\(html, entryTheme\)\)/.test(src)) {
-      throw new Error('初始 srcdoc 未按当前主题覆写并注入上报桥');
+    if (!/frame\.srcdoc\s*=\s*previewHtmlWithThemeReport\(\s*previewHtmlWithSkin\(previewHtmlWithTheme\(html, entryTheme\), entrySkin\)/.test(src)) {
+      throw new Error('初始 srcdoc 未按当前主题+家族覆写并注入上报桥');
     }
     const start = src.indexOf('function applyPreviewHtml');
     const end = src.indexOf('window.vizPhiWriteBack', start);
     if (start < 0 || end < 0) throw new Error('找不到 applyPreviewHtml');
     const body = src.slice(start, end);
-    if (!body.includes('previewHtmlWithThemeReport(previewHtmlWithTheme(withBridges, keepTheme))')) {
-      throw new Error('重渲染未按当前主题覆写并注入主题上报桥');
+    if (!body.includes('previewHtmlWithSkin(previewHtmlWithTheme(withBridges, keepTheme), keepSkin)')) {
+      throw new Error('重渲染未按当前主题+家族覆写并注入主题上报桥');
     }
     if (!body.includes('previewThemeFromHtml(raw)')) throw new Error('重渲染缺新页主题兜底');
+    if (!body.includes('previewSkinFromHtml(raw)')) throw new Error('重渲染缺新页家族兜底');
     return true;
   });
 
@@ -61,11 +62,54 @@ export function run() {
     }
     const src = read('src/static/js/viz-preview-phi.js');
     for (const needle of [
-      'previewHtmlWithTheme', 'previewCurrentTheme', 'previewOnMainThemeChange',
-      "e.key !== STORAGE_KEY_THEME", "type: 'phymathia-theme'", 'addEventListener(\'storage\'',
+      'previewHtmlWithTheme', 'previewCurrentTheme', 'previewSyncMainState',
+      'previewOnMainStateChange', 'PREVIEW_STATE_STORAGE_KEYS', 'STORAGE_KEY_THEME',
+      "type: 'phymathia-theme'", 'addEventListener(\'storage\'',
       'if(!d||d.type!=="phymathia-theme")return;',
     ]) {
       if (!src.includes(needle)) throw new Error('跟随当前主题缺：' + needle);
+    }
+    return true;
+  });
+
+  check('viz-preview 主题：风格家族（data-vz-skin）跟随主应用当前家族', () => {
+    const render = read('src/static/js/render.js');
+    if (!/&skin=' \+ encodeURIComponent\(s\)/.test(render)) {
+      throw new Error('新窗口打开未带当前风格家族参数');
+    }
+    if (!render.includes('vizThemeCurrentSkin(t)')) throw new Error('新窗口未取当前家族');
+    if (!render.includes("querySelector('.app-container')")) {
+      throw new Error('查看器/快照来源应跳过传 skin（不能覆盖快照烘焙家族）');
+    }
+    const html = read('src/static/viz-preview.html');
+    if (!/location\.search\.match\(\/\[\?&\]skin=\(\[a-z0-9_-\]\+\)/.test(html)) {
+      throw new Error('预览页 head 未从 URL 读 skin');
+    }
+    if (!/data-panel-skin/.test(html) || !/data-vz-skin/.test(html)) {
+      throw new Error('预览页 head 未按 skin 定首帧');
+    }
+    const src = read('src/static/js/viz-preview-phi.js');
+    for (const needle of [
+      'previewFollowSkin', 'previewLockedSkin', 'previewSkinFromHtml', 'previewKnownSkin',
+      'previewStoredSkin', 'previewEntryFamily', 'previewCurrentSkin',
+      'previewHtmlWithSkin', 'applyPreviewChromeFamily',
+      'STORAGE_KEY_STYLE_FAMILY', 'STORAGE_KEY_STYLE_FAMILY_DARK',
+      'STORAGE_KEY_STYLE_FAMILY_LIGHT', 'STORAGE_KEY_NODE_SKIN', 'STORAGE_KEY_THEME_SPLIT',
+      'ACCOUNT_LS_PREFIX', "type: 'phymathia-theme', theme: theme, skin: skin",
+      'function applyS(s)', 'applyS(d.skin)',
+    ]) {
+      if (!src.includes(needle)) throw new Error('跟随当前家族缺：' + needle);
+    }
+    // 切回默认极光要摘属性；否则预览页会停在上一套材质
+    if (!/if \(fam === 'aurora'\)[\s\S]{0,200}removeAttribute\('data-panel-skin'\)/.test(src)) {
+      throw new Error('切回 aurora 未摘 data-panel-skin');
+    }
+    if (!/if \(fam === 'aurora'\)[\s\S]{0,240}removeAttribute\('data-node-skin'\)/.test(src)) {
+      throw new Error('切回 aurora 未摘 data-node-skin');
+    }
+    // 查看器来源不跟随主应用 storage（快照不是主应用）
+    if (!/if \(!previewFollowSkin\) return;/.test(src)) {
+      throw new Error('查看器来源未隔离主应用 storage 广播');
     }
     return true;
   });
@@ -95,7 +139,7 @@ export function run() {
     const src = read('src/static/js/viz-preview-phi.js');
     if (!/var last="",pending=true,has=false;/.test(src)) throw new Error('桥接脚本未在推主题前挂起上报');
     if (!/function detect\(\)\{if\(pending\)return;/.test(src)) throw new Error('detect 未受 pending 门控');
-    if (!/pending=false;applyT\(d\.theme\);detect\(\)/.test(src)) throw new Error('收到 phymathia-theme 后未解除 pending 并回测');
+    if (!/pending=false;applyT\(d\.theme\);applyS\(d\.skin\);detect\(\)/.test(src)) throw new Error('收到 phymathia-theme 后未解除 pending 并回测');
     return true;
   });
 
