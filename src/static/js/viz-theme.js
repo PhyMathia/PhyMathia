@@ -110,6 +110,9 @@ function vizThemeCss() {
     'ok': '#059669', 'warn': '#d97706', 'bad': '#e11d48', 'info': '#2563eb',
     'series-1': '#0284c7', 'series-2': '#e11d48', 'series-3': '#059669',
     'series-4': '#7c3aed', 'series-5': '#d97706', 'series-6': '#0d9488',
+    // 读数语义色（P0 2026-12-14）：按物理量固定，不随卡片顺序轮换。
+    'sem-kinetic': '#0e7490', 'sem-potential': '#7c3aed', 'sem-total': '#b45309',
+    'sem-f1': '#0e7490', 'sem-f2': '#047857', 'sem-sum': '#c2410c',
     'font-ui': F['font-ui'], 'font-display': 'var(--vz-font-ui)', 'font-mono': F['font-mono']
   }));
   blocks.push(_vizThemeBlock('html[data-theme="dark"]', {
@@ -135,6 +138,8 @@ function vizThemeCss() {
     'ok': '#34d399', 'warn': '#fbbf24', 'bad': '#fb7185', 'info': '#60a5fa',
     'series-1': '#38bdf8', 'series-2': '#fb4d63', 'series-3': '#34d399',
     'series-4': '#a78bfa', 'series-5': '#fbbf24', 'series-6': '#2dd4bf',
+    'sem-kinetic': '#22d3ee', 'sem-potential': '#a78bfa', 'sem-total': '#fbbf24',
+    'sem-f1': '#22d3ee', 'sem-f2': '#34d399', 'sem-sum': '#fb923c',
     'font-ui': F['font-ui'], 'font-display': 'var(--vz-font-ui)', 'font-mono': F['font-mono']
   }));
 
@@ -162,6 +167,8 @@ function vizThemeCss() {
     'ok': '#3f7d52', 'warn': '#a8751a', 'bad': '#b03a2e', 'info': '#2f7f8f',
     'series-1': '#8a5d1f', 'series-2': '#b03a2e', 'series-3': '#3f7d52',
     'series-4': '#5b4a8a', 'series-5': '#a8751a', 'series-6': '#2f7f8f',
+    'sem-kinetic': '#2f7f8f', 'sem-potential': '#5b4a8a', 'sem-total': '#a8751a',
+    'sem-f1': '#2f7f8f', 'sem-f2': '#3f7d52', 'sem-sum': '#b03a2e',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_SERIF, 'font-mono': F['font-mono']
   }));
   blocks.push(_vizThemeBlock('html[data-theme="dark"][data-vz-skin="blueprint"]', {
@@ -187,6 +194,8 @@ function vizThemeCss() {
     'ok': '#79b58d', 'warn': '#e8c066', 'bad': '#e07a63', 'info': '#64b3c0',
     'series-1': '#d8a94e', 'series-2': '#e07a63', 'series-3': '#79b58d',
     'series-4': '#a98fe0', 'series-5': '#e8c066', 'series-6': '#64b3c0',
+    'sem-kinetic': '#64b3c0', 'sem-potential': '#a98fe0', 'sem-total': '#e8c066',
+    'sem-f1': '#64b3c0', 'sem-f2': '#79b58d', 'sem-sum': '#e07a63',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_SERIF, 'font-mono': F['font-mono']
   }));
 
@@ -214,6 +223,8 @@ function vizThemeCss() {
     'ok': '#3f7468', 'warn': '#8a6b2f', 'bad': '#9e3e28', 'info': '#397786',
     'series-1': '#4f6b74', 'series-2': '#9e3e28', 'series-3': '#3f7468',
     'series-4': '#6b5a8a', 'series-5': '#8a6b2f', 'series-6': '#397786',
+    'sem-kinetic': '#397786', 'sem-potential': '#6b5a8a', 'sem-total': '#8a6b2f',
+    'sem-f1': '#397786', 'sem-f2': '#3f7468', 'sem-sum': '#9e3e28',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_SERIF, 'font-mono': F['font-mono']
   }));
   blocks.push(_vizThemeBlock('html[data-theme="dark"][data-vz-skin="inkstone"]', {
@@ -239,6 +250,8 @@ function vizThemeCss() {
     'ok': '#7fb0a5', 'warn': '#d8c08a', 'bad': '#c25b42', 'info': '#79a8b8',
     'series-1': '#cfdde0', 'series-2': '#c25b42', 'series-3': '#7fb0a5',
     'series-4': '#b7a6d0', 'series-5': '#d8c08a', 'series-6': '#79a8b8',
+    'sem-kinetic': '#79a8b8', 'sem-potential': '#b7a6d0', 'sem-total': '#d8c08a',
+    'sem-f1': '#79a8b8', 'sem-f2': '#7fb0a5', 'sem-sum': '#c25b42',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_SERIF, 'font-mono': F['font-mono']
   }));
 
@@ -266,6 +279,8 @@ function vizThemeCss() {
     'ok': '#0f766e', 'warn': '#a16207', 'bad': '#c2410c', 'info': '#2563eb',
     'series-1': '#8e40d9', 'series-2': '#c2410c', 'series-3': '#0f766e',
     'series-4': '#2563eb', 'series-5': '#a16207', 'series-6': '#0e7490',
+    'sem-kinetic': '#0e7490', 'sem-potential': '#6b3fa0', 'sem-total': '#a16207',
+    'sem-f1': '#0e7490', 'sem-f2': '#0f766e', 'sem-sum': '#c2410c',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_MONO_DISPLAY, 'font-mono': F['font-mono']
   }));
   blocks.push(_vizThemeBlock('html[data-theme="dark"][data-vz-skin="neon"]', {
@@ -291,6 +306,8 @@ function vizThemeCss() {
     'ok': '#34d399', 'warn': '#f2c14e', 'bad': '#ff5d8f', 'info': '#38bdf8',
     'series-1': '#b06cff', 'series-2': '#ff5d8f', 'series-3': '#34d399',
     'series-4': '#38bdf8', 'series-5': '#f2c14e', 'series-6': '#22d3ee',
+    'sem-kinetic': '#22d3ee', 'sem-potential': '#b06cff', 'sem-total': '#f2c14e',
+    'sem-f1': '#22d3ee', 'sem-f2': '#34d399', 'sem-sum': '#fb923c',
     'font-ui': F['font-ui'], 'font-display': _VIZ_THEME_MONO_DISPLAY, 'font-mono': F['font-mono']
   }));
 
@@ -318,6 +335,8 @@ function vizThemeCss() {
     'ok': '#2f7d5c', 'warn': '#a8751a', 'bad': '#b45309', 'info': '#6b52b8',
     'series-1': '#c9557f', 'series-2': '#b45309', 'series-3': '#2f7d5c',
     'series-4': '#6b52b8', 'series-5': '#a8751a', 'series-6': '#1f7f95',
+    'sem-kinetic': '#1f7f95', 'sem-potential': '#6b52b8', 'sem-total': '#a8751a',
+    'sem-f1': '#1f7f95', 'sem-f2': '#2f7d5c', 'sem-sum': '#b45309',
     'font-ui': F['font-ui'], 'font-display': 'var(--vz-font-ui)', 'font-mono': F['font-mono']
   }));
   blocks.push(_vizThemeBlock('html[data-theme="dark"][data-vz-skin="candy"]', {
@@ -343,6 +362,8 @@ function vizThemeCss() {
     'ok': '#7fd8b0', 'warn': '#f2c14e', 'bad': '#ffb38a', 'info': '#b794f6',
     'series-1': '#f08fb4', 'series-2': '#ffb38a', 'series-3': '#7fd8b0',
     'series-4': '#b794f6', 'series-5': '#f2c14e', 'series-6': '#7fd3e6',
+    'sem-kinetic': '#7fd3e6', 'sem-potential': '#b794f6', 'sem-total': '#f2c14e',
+    'sem-f1': '#7fd3e6', 'sem-f2': '#7fd8b0', 'sem-sum': '#ffb38a',
     'font-ui': F['font-ui'], 'font-display': 'var(--vz-font-ui)', 'font-mono': F['font-mono']
   }));
 

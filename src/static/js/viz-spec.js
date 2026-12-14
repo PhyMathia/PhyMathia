@@ -1612,7 +1612,20 @@ function _vizSpecRuntime() {
   var userView = false;
   var drag = null;
   var hover = null;
+  var lastRo = null;
   var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+
+  // 读数按物理量固定语义色（与 viz-theme.js 的 --vz-sem-* 对应），不按卡片顺序轮换。
+  function roSem(label) {
+    var s = String(label || '');
+    if (s.indexOf('动能') >= 0) return ' ro-kinetic';
+    if (s.indexOf('势能') >= 0) return ' ro-potential';
+    if (/机械能|总能量/.test(s)) return ' ro-total';
+    if (/合力|合矢量|合速度|合成|总量/.test(s)) return ' ro-sum';
+    if (/^F\s*1\b|^F₁|分力\s*1|切向/.test(s)) return ' ro-f1';
+    if (/^F\s*2\b|^F₂|分力\s*2|法向/.test(s)) return ' ro-f2';
+    return '';
+  }
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -1849,6 +1862,7 @@ function _vizSpecRuntime() {
   function updateReadouts() {
     if (!readouts) return;
     var vars = derivedValues();
+    var next = [];
     readouts.innerHTML = (SPEC.readouts || []).map(function (r, i) {
       var value;
       if (r.expr) {
@@ -1856,10 +1870,15 @@ function _vizSpecRuntime() {
       } else {
         value = Number(r.value);
       }
-      return '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
-        '</span><b data-vz-field="readouts.' + i + '.value">' + fmt(value, r.digits) +
+      var text = fmt(value, r.digits);
+      next[i] = text;
+      var flash = !!(lastRo && lastRo[i] != null && lastRo[i] !== text);
+      return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
+        (flash ? ' is-flash' : '') + '"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + text +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
+    lastRo = next;
   }
   function hideTip() {
     if (tip) tip.style.display = 'none';
@@ -2278,6 +2297,7 @@ function _vizSpecOscRuntime() {
     return { period: period, small: small, frequency: isFinite(period) ? 1 / period : NaN, category: category };
   }
   function dampingLabel(c) {
+    if (zeta() < 1e-9) return WORDS.undamped || '无阻尼';
     if (c === 'under') return WORDS.underdamped || '欠阻尼';
     if (c === 'critical') return WORDS.critical || '临界阻尼';
     return WORDS.overdamped || '过阻尼';
@@ -2286,6 +2306,9 @@ function _vizSpecOscRuntime() {
   var playing = false;
   var raf = 0;
   var last = 0;
+  var trail = [];
+  var ripples = [];
+  var lastDir = 0;
   var reduceMotion = false;
   try { reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
   if (kind === 'pendulum') pendReset();
@@ -2325,46 +2348,70 @@ function _vizSpecOscRuntime() {
       controls.appendChild(row);
     });
   }
-  function readoutHtml(key, label, unit, value) {
-    return '<div class="vz-readout"><span>' + esc(label) + '</span><b data-ro="' + key + '">' +
+  function readoutHtml(key, label, unit, value, cls, primary, badge) {
+    return '<div class="vz-readout' + (cls || '') + (primary ? ' is-primary' : '') + '">' +
+      (badge ? '<i class="vz-ro-badge" data-ro-badge="' + esc(key) + '">' + esc(badge) + '</i>' : '') +
+      '<span>' + esc(label) + '</span><b data-ro="' + key + '">' +
       fmtAny(value, 3) + '</b><em>' + esc(unit || '') + '</em></div>';
   }
+  // 读数按物理量固定语义色（动能青 / 势能紫 / 总能量琥珀），与主题 --vz-sem-* 对应。
+  function roSem(label) {
+    var s = String(label || '');
+    if (s.indexOf('动能') >= 0) return ' ro-kinetic';
+    if (s.indexOf('势能') >= 0) return ' ro-potential';
+    if (/机械能|总能量/.test(s)) return ' ro-total';
+    return '';
+  }
+  var roSynced = false;
   function buildReadouts() {
     if (!readouts) return;
     var info = periodInfo();
     var e0 = energyOf(initialState());
     var html = '';
-    html += readoutHtml('period', WORDS.period || '周期', 's', info.period);
+    html += readoutHtml('period', WORDS.period || '周期', 's', info.period, '', true, dampingLabel(info.category));
     if (kind === 'pendulum') html += readoutHtml('small', WORDS.smallAnglePeriod || '小角周期', 's', info.small);
     html += readoutHtml('frequency', WORDS.frequency || '频率', 'Hz', info.frequency);
     html += readoutHtml('damping', WORDS.dampingState || '阻尼状态', '', dampingLabel(info.category));
-    html += readoutHtml('initialEnergy', WORDS.initialEnergy || '初始机械能', 'J', e0.kinetic + e0.potential);
-    html += readoutHtml('kinetic', WORDS.kinetic || '当前动能', 'J', 0);
-    html += readoutHtml('potential', WORDS.potential || '当前势能', 'J', 0);
-    html += readoutHtml('totalEnergy', WORDS.totalEnergy || '当前机械能', 'J', 0);
+    html += readoutHtml('initialEnergy', WORDS.initialEnergy || '初始机械能', 'J', e0.kinetic + e0.potential, ' ro-total');
+    html += readoutHtml('kinetic', WORDS.kinetic || '当前动能', 'J', 0, ' ro-kinetic');
+    html += readoutHtml('potential', WORDS.potential || '当前势能', 'J', 0, ' ro-potential');
+    html += readoutHtml('totalEnergy', WORDS.totalEnergy || '当前机械能', 'J', 0, ' ro-total');
     (SPEC.readouts || []).forEach(function (r, i) {
-      html += '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
-        '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i + '">—</b><em>' +
-        esc(r.unit || '') + '</em></div>';
+      html += '<div class="vz-readout' + roSem(r.label) + '"><span data-vz-field="readouts.' + i + '.label">' +
+        esc(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
+        '">—</b><em>' + esc(r.unit || '') + '</em></div>';
     });
     readouts.innerHTML = html;
+    roSynced = false;
     updateReadouts(currentState(), true);
   }
-  function setRo(key, value) {
+  function setRo(key, value, flash) {
     if (!readouts) return;
     var el = readouts.querySelector('[data-ro="' + key + '"]');
-    if (el) el.textContent = fmtAny(value, 3);
+    if (!el) return;
+    var text = fmtAny(value, 3);
+    if (el.textContent === text) return;
+    el.textContent = text;
+    // 只在参数驱动的整表刷新时闪；播放中的动能/势能每帧都变，闪会变成常亮。
+    if (flash && roSynced && el.parentNode) {
+      var card = el.parentNode;
+      card.classList.remove('is-flash');
+      void card.offsetWidth;
+      card.classList.add('is-flash');
+    }
   }
   function updateReadouts(s, full) {
     if (!readouts) return;
     if (full) {
       var info = periodInfo();
       var e0 = energyOf(initialState());
-      setRo('period', info.period);
-      setRo('small', info.small);
-      setRo('frequency', info.frequency);
-      setRo('damping', dampingLabel(info.category));
-      setRo('initialEnergy', e0.kinetic + e0.potential);
+      setRo('period', info.period, true);
+      setRo('small', info.small, true);
+      setRo('frequency', info.frequency, true);
+      setRo('damping', dampingLabel(info.category), true);
+      setRo('initialEnergy', e0.kinetic + e0.potential, true);
+      var badge = readouts.querySelector('[data-ro-badge="period"]');
+      if (badge) badge.textContent = dampingLabel(info.category);
       var vars = derivedValues();
       (SPEC.readouts || []).forEach(function (r, i) {
         var el = readouts.querySelector('[data-ro-custom="' + i + '"]');
@@ -2372,13 +2419,251 @@ function _vizSpecOscRuntime() {
         var value;
         if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
         else value = Number(r.value);
-        el.textContent = fmt(value, r.digits);
+        var text = fmt(value, r.digits);
+        if (el.textContent === text) return;
+        el.textContent = text;
+        if (roSynced && el.parentNode) {
+          var card = el.parentNode;
+          card.classList.remove('is-flash');
+          void card.offsetWidth;
+          card.classList.add('is-flash');
+        }
       });
     }
     var e = energyOf(s);
     setRo('kinetic', e.kinetic);
     setRo('potential', e.potential);
     setRo('totalEnergy', e.kinetic + e.potential);
+    if (full) roSynced = true;
+  }
+
+  // 圆角矩形路径：振动台架里反复用（质量块、油缸、能量条底）。
+  function roundRectPath(x, y, w, h, r) {
+    var rr = Math.max(0, Math.min(r || 0, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+  // 斜线阴影：左墙/天花板/导轨的机械工程感都靠它，避免大面积实心色块。
+  function drawHatchRect(x, y, w, h, gap, color) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    var step = Math.max(4, gap || 7);
+    for (var i = -h; i < w + h; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(x + i, y + h);
+      ctx.lineTo(x + i + h, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  // 画布底：细网格 22px + 主网格 110px + 中心聚光 + 四角暗角。
+  function drawStageBg(w, h) {
+    fillCanvasBg(w, h);
+    var gl = css('--vz-gridline', 'rgba(120,150,190,.10)');
+    ctx.save();
+    ctx.strokeStyle = gl;
+    ctx.lineWidth = 1;
+    var x, y;
+    for (x = 0.5; x < w; x += 22) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 22) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.globalAlpha = 0.8;
+    for (x = 0.5; x < w; x += 110) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 110) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.restore();
+    var spot = ctx.createRadialGradient(w * 0.5, h * 0.42, 8, w * 0.5, h * 0.42, Math.max(w, h) * 0.62);
+    spot.addColorStop(0, css('--vz-accent-soft', 'rgba(47,111,237,.10)'));
+    spot.addColorStop(0.55, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+    var vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.30, w / 2, h / 2, Math.max(w, h) * 0.74);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,.17)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+  }
+  function niceStep(span) {
+    var raw = Math.max(1e-9, span / 6);
+    var pow = Math.pow(10, Math.floor(Math.log(raw) / Math.LN10));
+    var n = raw / pow;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+  }
+  // 质量块：渐变金属面 + 顶部高光 + 握把纹 + 描边；拖影复用同一轮廓。
+  function drawMassBlock(cx, cy, bw, bh, color, alpha) {
+    ctx.save();
+    ctx.globalAlpha = alpha == null ? 1 : alpha;
+    roundRectPath(cx - bw / 2, cy - bh / 2, bw, bh, 7);
+    ctx.fillStyle = color;
+    ctx.fill();
+    var g = ctx.createLinearGradient(0, cy - bh / 2, 0, cy + bh / 2);
+    g.addColorStop(0, 'rgba(255,255,255,.36)');
+    g.addColorStop(0.34, 'rgba(255,255,255,.04)');
+    g.addColorStop(1, 'rgba(0,0,0,.26)');
+    ctx.fillStyle = g;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.28)';
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    if (alpha == null || alpha > 0.5) {
+      ctx.strokeStyle = 'rgba(0,0,0,.24)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      for (var k = -1; k <= 1; k++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + k * bw * 0.18, cy - bh * 0.22);
+        ctx.lineTo(cx + k * bw * 0.18, cy + bh * 0.22);
+        ctx.stroke();
+      }
+      ctx.fillStyle = 'rgba(255,255,255,.45)';
+      ctx.beginPath();
+      ctx.arc(cx - bw * 0.28, cy - bh * 0.30, 1.6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+  function drawSpring(x1, x2, cy, color) {
+    var coils = 16;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.4;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    var lead = Math.max(6, Math.min(16, (x2 - x1) * 0.10));
+    ctx.moveTo(x1, cy);
+    ctx.lineTo(x1 + lead, cy);
+    var span = Math.max(10, x2 - x1 - lead * 2);
+    for (var i = 1; i <= coils; i++) {
+      var px = x1 + lead + span * i / coils;
+      ctx.lineTo(px, cy + (i % 2 ? -14 : 14));
+    }
+    ctx.lineTo(x2, cy);
+    ctx.stroke();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.restore();
+  }
+  // 阻尼器：墙上一段油缸 + 两根伸缩杆，缸体随质量块移动到中段。
+  function drawDashpot(wallX, massLeft, cy, color) {
+    var y = cy + 24;
+    var x1 = wallX + 4;
+    var x2 = massLeft - 4;
+    if (x2 - x1 < 46) return;
+    var cw = Math.min(58, (x2 - x1) * 0.34);
+    var cx = (x1 + x2) / 2 - cw / 2;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(x1, y);
+    ctx.lineTo(cx, y);
+    ctx.moveTo(cx + cw, y);
+    ctx.lineTo(x2, y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    roundRectPath(cx, y - 7, cw, 14, 4);
+    ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.22;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(cx + cw * 0.54, y - 6);
+    ctx.lineTo(cx + cw * 0.54, y + 6);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function drawRuler(x0, x1, y, eq, scale, accent, muted) {
+    ctx.save();
+    ctx.strokeStyle = muted;
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(x0, y);
+    ctx.lineTo(x1, y);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    var span = (x1 - x0) / scale;
+    var step = niceStep(span);
+    var digits = Math.max(0, Math.ceil(-Math.log(step) / Math.LN10));
+    var start = Math.ceil((x0 - eq) / scale / step) * step;
+    ctx.font = font(9.5, 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    for (var v = start; v * scale + eq <= x1 + 0.5; v += step) {
+      var px = eq + v * scale;
+      if (px < x0 - 0.5) continue;
+      var zero = Math.abs(v) < step * 1e-6;
+      ctx.strokeStyle = zero ? accent : muted;
+      ctx.globalAlpha = zero ? 1 : 0.5;
+      ctx.beginPath();
+      ctx.moveTo(px, y);
+      ctx.lineTo(px, y + (zero ? 9 : 5));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      if (!zero) {
+        ctx.fillStyle = muted;
+        ctx.fillText(fmt(v, digits), px, y + 8);
+      }
+    }
+    ctx.fillStyle = muted;
+    ctx.font = font(9.5, 600);
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('x / m', x1, y - 3);
+    ctx.restore();
+  }
+  function drawHudPill(rightX, y, text, color) {
+    ctx.save();
+    ctx.font = font(10.5, 700);
+    var tw = ctx.measureText(text).width;
+    var pw = tw + 16;
+    var x = rightX - pw;
+    roundRectPath(x, y, pw, 19, 9.5);
+    ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.14;
+    ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + pw / 2, y + 9.8);
+    ctx.restore();
   }
 
   function drawEnergyBar(w, h, e) {
@@ -2386,134 +2671,437 @@ function _vizSpecOscRuntime() {
     var total0 = e0.kinetic + e0.potential;
     var total = e.kinetic + e.potential;
     if (!isFinite(total0) || total0 <= 0) return;
-    var x = 16, y = h - 24, bw = Math.min(220, w * 0.38), bh = 8;
+    var x = 14, y = h - 22, bw = Math.min(270, w * 0.52), bh = 9;
     var frac = Math.max(0, Math.min(1, total / total0));
     var tw = bw * frac;
+    var kinetic = css('--vz-sem-kinetic', css('--vz-series-1', '#0e7490'));
+    var potential = css('--vz-sem-potential', css('--vz-series-4', '#7c3aed'));
+    var totalColor = css('--vz-sem-total', css('--vz-series-5', '#b45309'));
+    var muted = css('--vz-muted', '#5b6b80');
+    // 底槽＝初始机械能；彩色段＝当前动能 + 当前势能，剩下的暗段就是耗散掉的部分。
+    roundRectPath(x, y, bw, bh, bh / 2);
     ctx.fillStyle = css('--vz-panel-2', '#1d2633');
-    ctx.fillRect(x, y, bw, bh);
-    if (tw > 0) {
+    ctx.fill();
+    ctx.strokeStyle = css('--vz-line-2', muted);
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (tw > 0.5) {
       var kf = total > 0 ? e.kinetic / total : 0;
-      ctx.fillStyle = css('--vz-series-2', '#e0563f');
-      ctx.fillRect(x, y, tw * kf, bh);
-      ctx.fillStyle = css('--vz-series-3', '#4fd1a5');
-      ctx.fillRect(x + tw * kf, y, tw * (1 - kf), bh);
+      var kw = Math.max(0, Math.min(tw, tw * kf));
+      ctx.save();
+      roundRectPath(x, y, bw, bh, bh / 2);
+      ctx.clip();
+      ctx.fillStyle = kinetic;
+      ctx.fillRect(x, y, kw, bh);
+      ctx.fillStyle = potential;
+      ctx.fillRect(x + kw, y, tw - kw, bh);
+      ctx.restore();
+      ctx.strokeStyle = totalColor;
+      ctx.globalAlpha = 0.8;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x + tw, y - 2);
+      ctx.lineTo(x + tw, y + bh + 2);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
     }
-    ctx.fillStyle = css('--vz-muted', '#5b6b80');
-    ctx.font = font(11);
+    ctx.font = font(10.5, 600);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillText((WORDS.kinetic || '当前动能') + ' / ' + (WORDS.potential || '当前势能'), x, y - 2);
+    ctx.fillStyle = totalColor;
+    ctx.fillText((WORDS.totalEnergy || '当前机械能') + ' ' + fmt(total, 2) + ' / ' + fmt(total0, 2) + ' J', x, y - 4);
+    if (w > 470) {
+      ctx.textAlign = 'right';
+      ctx.fillStyle = muted;
+      ctx.fillText((WORDS.kinetic || '当前动能') + ' ' + fmt(e.kinetic, 2) + ' · ' +
+        (WORDS.potential || '当前势能') + ' ' + fmt(e.potential, 2), x + bw, y - 4);
+    }
   }
 
   function draw() {
     var size = resize();
     var w = size.w, h = size.h;
     ctx.clearRect(0, 0, w, h);
-    fillCanvasBg(w, h);
+    drawStageBg(w, h);
     var s = currentState();
     var e = energyOf(s);
     var accent = css('--vz-accent', '#2f6fed');
-    var warm = css('--vz-series-2', '#e0563f');
-    var green = css('--vz-series-3', '#4fd1a5');
+    var accent2 = css('--vz-accent-2', '#2563eb');
     var muted = css('--vz-muted', '#5b6b80');
-    ctx.font = font(12);
+    var dim = css('--vz-dim', '#6a7f9f');
+    var line2 = css('--vz-line-2', css('--vz-line', '#d7e0ee'));
+    var panel2 = css('--vz-panel-2', '#1d2633');
+    var kinetic = css('--vz-sem-kinetic', css('--vz-series-1', '#0e7490'));
+    var potential = css('--vz-sem-potential', css('--vz-series-4', '#7c3aed'));
+    var totalColor = css('--vz-sem-total', css('--vz-series-5', '#b45309'));
+    var info = periodInfo();
+    var stateColor = info.category === 'critical' ? css('--vz-warn', '#d97706')
+      : (info.category === 'over' ? css('--vz-bad', '#e11d48') : accent);
+    var dampingText = zeta() < 1e-9 ? (WORDS.undamped || '无阻尼') : dampingLabel(info.category);
+
+    // 拖影与端点涟漪：只在播放时累积，暂停/重置后清掉。
+    if (playing) {
+      if (!trail.length || Math.abs(trail[trail.length - 1].x - s.x) > 1e-7) trail.push({ x: s.x });
+      while (trail.length > 8) trail.shift();
+      var dir = s.v >= 0 ? 1 : -1;
+      if (lastDir !== 0 && dir !== lastDir) ripples.push({ x: s.x, age: 0 });
+      lastDir = dir;
+      for (var ri = ripples.length - 1; ri >= 0; ri--) {
+        ripples[ri].age += 1 / 60;
+        if (ripples[ri].age > 0.7) ripples.splice(ri, 1);
+      }
+    }
+
     if (kind === 'spring') {
       var w0 = omega0();
-      var amp = Math.max(0.05, Math.abs(num('x0', 0)) + Math.abs(num('v0', 0)) / w0, Math.abs(s.x));
-      var scale = (w * 0.32) / amp;
-      var wall = w * 0.12;
-      var eq = w * 0.52;
+      var cy = Math.round(h * 0.46);
+      var wallX = Math.round(Math.max(34, w * 0.10));
+      var eq = Math.round(w * 0.54);
+      var bw = Math.max(50, Math.min(86, w * 0.13));
+      var bh = Math.round(bw * 0.80);
+      var amp = Math.max(0.06, Math.abs(num('x0', 0)) + Math.abs(num('v0', 0)) / Math.max(0.2, w0), Math.abs(s.x));
+      var leftRoom = Math.max(32, eq - wallX - bw / 2 - 28);
+      var rightRoom = Math.max(32, w - 46 - bw / 2 - eq);
+      var scale = Math.min((w * 0.34) / amp, leftRoom / amp, rightRoom / amp);
       var mx = eq + s.x * scale;
-      var cy = h * 0.46;
-      ctx.strokeStyle = css('--vz-grid', '#e8eef7');
+      var massLeft = mx - bw / 2;
+      var railY = cy + bh / 2 + 12;
+      var dispY = railY + 22;
+      // 刻度尺沉到画布底部，用一条投影虚线把质量块的位置引下来——高画布下不留整块空白。
+      var rulerY = Math.max(dispY + 30, h - 78);
+      var springX1 = wallX + 4;
+      var springX2 = Math.max(springX1 + 26, massLeft - 3);
+
+      // 墙：面板 + 斜线阴影 + 上下端盖。
+      var wallTop = cy - Math.min(120, h * 0.28);
+      var wallBot = cy + Math.min(120, h * 0.28);
+      ctx.fillStyle = panel2;
+      ctx.fillRect(wallX - 13, wallTop, 13, wallBot - wallTop);
+      drawHatchRect(wallX - 13, wallTop, 13, wallBot - wallTop, 6, line2);
+      ctx.strokeStyle = line2;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(wallX, wallTop - 5);
+      ctx.lineTo(wallX, wallBot + 5);
+      ctx.stroke();
+      ctx.fillStyle = panel2;
+      ctx.fillRect(wallX - 16, wallTop - 5, 19, 4);
+      ctx.fillRect(wallX - 16, wallBot + 1, 19, 4);
+
+      // 导轨与地面阴影。
+      ctx.strokeStyle = line2;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(wallX, railY);
+      ctx.lineTo(w - 30, railY);
+      ctx.stroke();
+      ctx.globalAlpha = 0.45;
       ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
       ctx.beginPath();
-      ctx.moveTo(eq, cy - h * 0.20);
-      ctx.lineTo(eq, cy + h * 0.20);
+      ctx.moveTo(wallX, railY + 4);
+      ctx.lineTo(w - 30, railY + 4);
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = css('--vz-panel-2', '#1d2633');
-      ctx.fillRect(wall - 10, cy - 70, 10, 140);
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
+      ctx.globalAlpha = 1;
+      drawHatchRect(wallX, railY + 4, w - 30 - wallX, 8, 6, line2);
+
+      // 平衡位置虚线 + 刻度尺。
+      ctx.save();
+      ctx.strokeStyle = line2;
+      ctx.globalAlpha = 0.8;
+      ctx.setLineDash([5, 5]);
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      var coils = 14, x1 = wall, x2 = Math.max(wall + 20, mx - 22);
-      ctx.moveTo(x1, cy);
-      for (var i = 1; i <= coils; i++) {
-        var px = x1 + (x2 - x1) * i / coils;
-        ctx.lineTo(px, cy + (i % 2 ? -12 : 12));
-      }
-      ctx.lineTo(x2, cy);
+      ctx.moveTo(eq, cy - bh / 2 - 46);
+      ctx.lineTo(eq, rulerY);
       ctx.stroke();
-      ctx.fillStyle = css('--vz-panel-2', '#1d2633');
-      ctx.strokeStyle = accent;
-      ctx.lineWidth = 2;
+      ctx.restore();
+      drawRuler(wallX, w - 30, rulerY, eq, scale, accent, muted);
+      // 质量块位置投影到刻度尺：一条虚线 + 小三角指针。
+      ctx.save();
+      ctx.strokeStyle = line2;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([3, 5]);
+      ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.rect(mx - 18, cy - 26, 36, 52);
+      ctx.moveTo(mx, cy + bh / 2 + 5);
+      ctx.lineTo(mx, rulerY - 3);
+      ctx.stroke();
+      ctx.restore();
+      ctx.fillStyle = accent;
+      ctx.beginPath();
+      ctx.moveTo(mx, rulerY - 1);
+      ctx.lineTo(mx - 4, rulerY - 7);
+      ctx.lineTo(mx + 4, rulerY - 7);
+      ctx.closePath();
       ctx.fill();
-      ctx.stroke();
-      drawArrow(eq, cy + 42, mx, cy + 42, warm, 2, false, 8);
-      ctx.fillStyle = muted;
+      ctx.fillStyle = accent;
+      ctx.font = font(9.5, 700);
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
-      ctx.fillText(WORDS.displacement || '位移', (eq + mx) / 2, cy + 46);
-      var vlen = Math.max(-1, Math.min(1, s.v / Math.max(0.1, amp * w0))) * 70;
-      drawArrow(mx, cy - 46, mx + vlen, cy - 46, green, 2, false, 8);
+      ctx.textBaseline = 'bottom';
+      ctx.fillText('0', eq, rulerY - 2);
+
+      // 拖影（先画，压在实体下面）。
+      for (var ti = 0; ti < trail.length - 1; ti++) {
+        var tx = eq + trail[ti].x * scale;
+        drawMassBlock(tx, cy, bw, bh, accent, 0.05 + 0.02 * ti);
+      }
+      // 端点涟漪。
+      for (var rj = 0; rj < ripples.length; rj++) {
+        var rp = ripples[rj];
+        var age = rp.age / 0.7;
+        ctx.strokeStyle = totalColor;
+        ctx.globalAlpha = 0.34 * (1 - age);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(eq + rp.x * scale, cy, 12 + age * 60, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+      // 阻尼器（ζ>0 才有）。
+      if (zeta() > 1e-3) drawDashpot(wallX, massLeft, cy, stateColor);
+      // 弹簧 + 质量块。
+      drawSpring(springX1, springX2, cy, stateColor);
+      ctx.fillStyle = 'rgba(0,0,0,.16)';
+      ctx.beginPath();
+      ctx.ellipse(mx, railY + 1, bw * 0.52, 5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      drawMassBlock(mx, cy, bw, bh, stateColor, 1);
+
+      // 位移箭头（平衡位置 → 质量块中心）。
+      var dpx = mx - eq;
+      if (Math.abs(dpx) > 2) {
+        drawArrow(eq, dispY, mx, dispY, accent, 1.8, false, 7);
+        ctx.fillStyle = accent;
+        ctx.font = font(10.5, 600);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText((WORDS.displacement || '位移') + ' ' + (s.x >= 0 ? '+' : '') + fmt(s.x, 2) + ' m',
+          (eq + mx) / 2, dispY + 3);
+      } else {
+        ctx.fillStyle = muted;
+        ctx.font = font(10.5, 600);
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'top';
+        ctx.fillText((WORDS.displacement || '位移') + ' 0 m', eq + 6, dispY + 3);
+      }
+
+      // 速度 / 加速度箭头（画在质量块上方，长度归一化）。
+      var vmax = Math.max(0.12, amp * w0);
+      var vlen = Math.max(-1, Math.min(1, s.v / vmax)) * Math.min(72, w * 0.13);
+      if (Math.abs(vlen) > 2) {
+        drawArrow(mx, cy - bh / 2 - 22, mx + vlen, cy - bh / 2 - 22, kinetic, 2, false, 8);
+        ctx.fillStyle = kinetic;
+        ctx.font = font(10, 700);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(WORDS.velocity || '速度', mx + vlen / 2, cy - bh / 2 - 26);
+      }
+      var alen = Math.max(-1, Math.min(1, -s.x / Math.max(0.001, amp))) * Math.min(54, w * 0.10);
+      if (Math.abs(alen) > 2) {
+        drawArrow(mx, cy - bh / 2 - 46, mx + alen, cy - bh / 2 - 46, totalColor, 1.6, true, 7);
+        ctx.fillStyle = totalColor;
+        ctx.font = font(9.5, 600);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText('a', mx + alen / 2, cy - bh / 2 - 50);
+      }
+
+      // HUD：左上时刻与状态，右上阻尼状态胶囊。
       ctx.fillStyle = muted;
-      ctx.fillText(WORDS.velocity || '速度', mx + vlen / 2, cy - 62);
+      ctx.font = font(10.5, 600);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'top';
+      ctx.fillText('t = ' + fmt(state.t, 2) + ' s', 13, 11);
+      ctx.fillStyle = dim;
+      ctx.fillText('x = ' + (s.x >= 0 ? '+' : '') + fmt(s.x, 3) + ' m · v = ' +
+        (s.v >= 0 ? '+' : '') + fmt(s.v, 3) + ' m/s', 13, 27);
+      drawHudPill(w - 12, 10, 'ζ ' + fmt(zeta(), 2) + ' · ' + dampingText, stateColor);
     } else {
-      var pivotX = w / 2, pivotY = h * 0.16;
-      var lenPx = Math.min(h * 0.62, w * 0.36);
+      var pivotX = Math.round(w / 2);
+      var pivotY = Math.round(Math.max(48, Math.min(h * 0.14, 82)));
+      // 摆长按画布高度吃满，同时按最大摆角反推上限，避免摆球甩出画布。
+      var thAmp = Math.abs(num('theta0', 20)) * Math.PI / 180 +
+        Math.abs(num('omega0', 0)) / Math.max(0.2, omega0());
+      var maxLen = (w / 2 - 50) / Math.max(0.18, Math.sin(Math.min(1.45, thAmp)));
+      var lenPx = Math.max(120, Math.min(h - pivotY - 96, maxLen, 380));
       var th = s.x;
       var bx = pivotX + Math.sin(th) * lenPx;
       var by = pivotY + Math.cos(th) * lenPx;
-      ctx.strokeStyle = css('--vz-grid', '#e8eef7');
+
+      // 天花板横梁 + 斜线阴影 + 支点。
+      var beamW = Math.min(w * 0.42, 220);
+      ctx.fillStyle = panel2;
+      ctx.fillRect(pivotX - beamW / 2, pivotY - 15, beamW, 11);
+      drawHatchRect(pivotX - beamW / 2, pivotY - 15, beamW, 11, 5, line2);
+      ctx.strokeStyle = line2;
+      ctx.lineWidth = 1.4;
+      ctx.strokeRect(pivotX - beamW / 2, pivotY - 15, beamW, 11);
+
+      // 平衡位置虚线。
+      ctx.save();
+      ctx.strokeStyle = line2;
+      ctx.globalAlpha = 0.8;
+      ctx.setLineDash([5, 5]);
       ctx.lineWidth = 1;
-      ctx.setLineDash([4, 4]);
       ctx.beginPath();
       ctx.moveTo(pivotX, pivotY);
       ctx.lineTo(pivotX, pivotY + lenPx + 18);
       ctx.stroke();
-      ctx.setLineDash([]);
+      ctx.restore();
+
+      // 角度弧 + 端点刻度 + θ 标注。
       var a0 = Math.PI / 2, a1 = Math.PI / 2 - th;
       ctx.strokeStyle = css('--vz-accent-soft', 'rgba(47,111,237,.14)');
-      ctx.lineWidth = 2;
+      ctx.lineWidth = 8;
       ctx.beginPath();
-      ctx.arc(pivotX, pivotY, lenPx * 0.62, Math.min(a0, a1), Math.max(a0, a1));
+      ctx.arc(pivotX, pivotY, lenPx * 0.52, Math.min(a0, a1), Math.max(a0, a1));
       ctx.stroke();
-      ctx.strokeStyle = css('--vz-axis', '#7d8ca0');
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = accent;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(pivotX, pivotY, lenPx * 0.52, Math.min(a0, a1), Math.max(a0, a1));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      var arcR = lenPx * 0.52;
+      ctx.fillStyle = accent;
+      ctx.font = font(10.5, 700);
+      ctx.textAlign = th >= 0 ? 'left' : 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('θ ' + fmt(th * 180 / Math.PI, 1) + '°',
+        pivotX + Math.sin(th / 2) * (arcR + 14), pivotY + Math.cos(th / 2) * (arcR + 14));
+
+      // 拖影与涟漪。
+      for (var pti = 0; pti < trail.length - 1; pti++) {
+        var pth = trail[pti].x;
+        var pxg = pivotX + Math.sin(pth) * lenPx;
+        var pyg = pivotY + Math.cos(pth) * lenPx;
+        ctx.globalAlpha = 0.05 + 0.02 * pti;
+        ctx.fillStyle = stateColor;
+        ctx.beginPath();
+        ctx.arc(pxg, pyg, Math.max(10, lenPx * 0.065), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      for (var prj = 0; prj < ripples.length; prj++) {
+        var prp = ripples[prj];
+        var page = prp.age / 0.7;
+        var prx = pivotX + Math.sin(prp.x) * lenPx;
+        var pry = pivotY + Math.cos(prp.x) * lenPx;
+        ctx.strokeStyle = totalColor;
+        ctx.globalAlpha = 0.34 * (1 - page);
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(prx, pry, 20 + page * 56, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      // 摆线：双层描边做出绳的质感。
+      ctx.strokeStyle = 'rgba(0,0,0,.18)';
+      ctx.lineWidth = 4;
       ctx.beginPath();
       ctx.moveTo(pivotX, pivotY);
       ctx.lineTo(bx, by);
       ctx.stroke();
-      ctx.fillStyle = accent;
+      ctx.strokeStyle = css('--vz-axis', '#7d8ca0');
+      ctx.lineWidth = 1.8;
       ctx.beginPath();
-      ctx.arc(pivotX, pivotY, 4, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = warm;
+      ctx.moveTo(pivotX, pivotY);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+
+      // 支点轴 + 阻尼轴套（ζ>0 时出现）。
+      ctx.fillStyle = panel2;
+      ctx.strokeStyle = line2;
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(bx, by, 16, 0, Math.PI * 2);
+      ctx.arc(pivotX, pivotY, 6, 0, Math.PI * 2);
       ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = stateColor;
+      ctx.beginPath();
+      ctx.arc(pivotX, pivotY, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      if (zeta() > 1e-3) {
+        ctx.strokeStyle = stateColor;
+        ctx.globalAlpha = 0.55;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(pivotX, pivotY, 11, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.arc(pivotX, pivotY, 11, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 摆球：径向渐变 + 左上高光 + 阴影。
+      var bobR = Math.max(13, Math.min(22, lenPx * 0.075));
+      ctx.fillStyle = 'rgba(0,0,0,.16)';
+      ctx.beginPath();
+      ctx.ellipse(bx, by + bobR + 8, bobR * 0.8, 4, th, 0, Math.PI * 2);
+      ctx.fill();
+      var bg = ctx.createRadialGradient(bx - bobR * 0.35, by - bobR * 0.4, bobR * 0.15, bx, by, bobR);
+      bg.addColorStop(0, 'rgba(255,255,255,.55)');
+      bg.addColorStop(0.42, stateColor);
+      bg.addColorStop(1, 'rgba(0,0,0,.18)');
+      ctx.fillStyle = stateColor;
+      ctx.beginPath();
+      ctx.arc(bx, by, bobR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = bg;
+      ctx.beginPath();
+      ctx.arc(bx, by, bobR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(0,0,0,.24)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(bx, by, bobR, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // 速度箭头沿切线方向；长度归一化。
+      var vmaxP = Math.max(0.15, Math.abs(num('theta0', 20)) * Math.PI / 180 * omega0());
+      var vlenP = Math.max(-1, Math.min(1, s.v / vmaxP)) * Math.min(74, w * 0.14);
+      if (Math.abs(vlenP) > 2) {
+        drawArrow(bx, by, bx + Math.cos(th) * vlenP, by - Math.sin(th) * vlenP, kinetic, 2, false, 8);
+        ctx.fillStyle = kinetic;
+        ctx.font = font(10, 700);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(WORDS.velocity || '速度',
+          bx + Math.cos(th) * vlenP * 0.55, by - Math.sin(th) * vlenP * 0.55 - 6);
+      }
+
+      // HUD：左上时刻与角状态，右上周期/阻尼状态。
       ctx.fillStyle = muted;
+      ctx.font = font(10.5, 600);
       ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText((WORDS.angle || '角位移') + ' = ' + fmt(th * 180 / Math.PI, 1) + '°', pivotX + 12, pivotY + 18);
-      var vs = 30;
-      drawArrow(bx, by, bx + Math.cos(th) * s.v * vs, by - Math.sin(th) * s.v * vs, green, 2, false, 8);
+      ctx.textBaseline = 'top';
+      ctx.fillText('t = ' + fmt(state.t, 2) + ' s', 13, 11);
+      ctx.fillStyle = dim;
+      ctx.fillText('θ = ' + (th >= 0 ? '+' : '') + fmt(th * 180 / Math.PI, 2) + '° · ω = ' +
+        (s.v >= 0 ? '+' : '') + fmt(s.v, 3) + ' rad/s', 13, 27);
+      drawHudPill(w - 12, 10, (info.period ? 'T ' + fmt(info.period, 2) + ' s · ' : '') + dampingText, stateColor);
     }
     drawEnergyBar(w, h, e);
     if (legend) {
-      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + warm + '"></i>' +
-        (WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + green +
-        '"></i>' + (WORDS.potential || '当前势能') + '</span>';
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + kinetic + '"></i>' +
+        (WORDS.kinetic || '当前动能') + '</span><span class="vz-legend-item"><i style="background:' + potential +
+        '"></i>' + (WORDS.potential || '当前势能') + '</span><span class="vz-legend-item"><i style="background:' +
+        totalColor + '"></i>' + (WORDS.totalEnergy || '当前机械能') + '</span>';
     }
   }
 
   function resetSim() {
     state.t = 0;
     if (kind === 'pendulum') pendReset();
+    trail.length = 0;
+    ripples.length = 0;
+    lastDir = 0;
     last = 0;
     draw();
     updateReadouts(currentState(), true);
@@ -2632,11 +3220,23 @@ function _vizSpecVectorRuntime() {
   var drag = null;
   var hover = null;
   var lastT = null;
+  var lastRo = null;
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
+  }
+  // 读数按物理量固定语义色：F₁ 青、F₂ 绿、合力橙红（分力/切向/法向按顺序归位）。
+  function roSem(label) {
+    var s = String(label || '');
+    if (/合力|合矢量|合速度|合成|总量/.test(s)) return ' ro-sum';
+    if (/^F\s*1\b|^F₁|分力\s*1|切向/.test(s)) return ' ro-f1';
+    if (/^F\s*2\b|^F₂|分力\s*2|法向/.test(s)) return ' ro-f2';
+    if (s.indexOf('动能') >= 0) return ' ro-kinetic';
+    if (s.indexOf('势能') >= 0) return ' ro-potential';
+    if (/机械能|总能量/.test(s)) return ' ro-total';
+    return '';
   }
   // 画布底：优先用主题的上下渐变 token（家族差异在 viz-theme.js），缺 token 时退回纯色面板。
   function fillCanvasBg(w, h) {
@@ -2984,14 +3584,20 @@ function _vizSpecVectorRuntime() {
   }
   function updateReadouts(vars) {
     if (!readouts) return;
+    var next = [];
     readouts.innerHTML = (SPEC.readouts || []).map(function (r, i) {
       var value;
       if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
       else value = Number(r.value);
-      return '<div class="vz-readout"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
-        '</span><b data-vz-field="readouts.' + i + '.value">' + fmt(value, r.digits) +
+      var text = fmt(value, r.digits);
+      next[i] = text;
+      var flash = !!(lastRo && lastRo[i] != null && lastRo[i] !== text);
+      return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
+        (flash ? ' is-flash' : '') + '"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        '</span><b data-vz-field="readouts.' + i + '.value">' + text +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
+    lastRo = next;
   }
   function buildControls() {
     if (!controls) return;
@@ -3202,6 +3808,8 @@ function _vizSpecThemeCssSafe() {
     + '--vz-blob-blend:multiply;--vz-blob-opacity:.5;--vz-gridline:rgba(30,75,155,.06);--vz-grid-size:40px;'
     + '--vz-ok:#059669;--vz-warn:#d97706;--vz-bad:#e11d48;--vz-info:#2563eb;'
     + '--vz-series-1:#0284c7;--vz-series-2:#e11d48;--vz-series-3:#059669;--vz-series-4:#7c3aed;--vz-series-5:#d97706;--vz-series-6:#0d9488;'
+    + '--vz-sem-kinetic:#0e7490;--vz-sem-potential:#7c3aed;--vz-sem-total:#b45309;'
+    + '--vz-sem-f1:#0e7490;--vz-sem-f2:#047857;--vz-sem-sum:#c2410c;'
     + '--vz-font-ui:system-ui,sans-serif;--vz-font-display:var(--vz-font-ui);--vz-font-mono:ui-monospace,monospace}';
 }
 
@@ -3322,13 +3930,24 @@ function _vizSpecBaseCss() {
     '.vz-eyebrow{display:inline-flex;align-items:center;gap:8px;font:700 10.5px var(--vz-font-mono);'
       + 'letter-spacing:.2em;color:var(--vz-accent);text-transform:uppercase}',
     '.vz-eyebrow::before{content:"";width:22px;height:1.5px;background:linear-gradient(90deg,var(--vz-accent),transparent)}',
-    '.vz-head h1{margin:5px 0 4px;font:700 clamp(19px,2.5vw,25px)/1.26 var(--vz-font-display);letter-spacing:.01em;'
-      + 'background:linear-gradient(96deg,var(--vz-text) 30%,var(--vz-accent) 78%,var(--vz-accent-2));'
+    '.vz-head h1{margin:5px 0 4px;font:700 clamp(19px,2.5vw,25px)/1.26 var(--vz-font-display);letter-spacing:.01em;color:var(--vz-text)}',
+    // 标题只给冒号后的关键词做渐变：整句渐变在浅色下会糊成一片。
+    '.vz-title-key{background:linear-gradient(96deg,var(--vz-accent),var(--vz-accent-2));'
       + '-webkit-background-clip:text;background-clip:text;color:transparent}',
-    '.vz-sub{margin:0;color:var(--vz-muted);font-size:12.5px}',
-    '.vz-specs{display:flex;gap:6px;flex-wrap:wrap;align-items:center}',
-    '.vz-spec-tag{font:600 11px var(--vz-font-mono);color:var(--vz-muted);background:var(--vz-chip);'
-      + 'border:1px solid var(--vz-line);padding:4px 9px;border-radius:var(--vz-radius-sm);white-space:nowrap}',
+    '.vz-sub{display:flex;align-items:baseline;gap:0;flex-wrap:wrap;margin:0;color:var(--vz-muted);font-size:12.5px;min-width:0}',
+    '.vz-sub-model{font:700 10px var(--vz-font-mono);letter-spacing:.08em;color:var(--vz-accent);'
+      + 'background:var(--vz-accent-soft);border:1px solid var(--vz-line);padding:1px 7px;'
+      + 'border-radius:999px;white-space:nowrap;margin-right:8px}',
+    '.vz-sub-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}',
+    '.vz-specs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:flex-end;padding-bottom:1px}',
+    '.vz-specs:empty{display:none}',
+    '.vz-pcap{display:inline-flex;align-items:baseline;gap:4px;font:600 10.5px var(--vz-font-mono);'
+      + 'color:var(--vz-muted);background:var(--vz-chip);border:1px solid var(--vz-line);'
+      + 'padding:3px 8px;border-radius:var(--vz-radius-sm);white-space:nowrap}',
+    '.vz-pcap em{font-style:normal;font-weight:700;color:var(--vz-accent)}',
+    '.vz-pcap .vz-pcap-eq{color:var(--vz-dim);font-weight:400}',
+    '.vz-pcap b{font-weight:700;color:var(--vz-text);font-variant-numeric:tabular-nums}',
+    '.vz-pcap i{font-style:normal;color:var(--vz-dim);font-size:9.5px}',
     '.vz-repair-note{margin:8px 0 0;color:var(--vz-muted);font-size:11.5px}',
     '.vz-selfcheck{margin-top:10px;background:var(--vz-panel);border:1px dashed var(--vz-line-2);'
       + 'border-radius:var(--vz-radius-sm);padding:7px 10px;font-size:12px;color:var(--vz-muted)}',
@@ -3337,6 +3956,8 @@ function _vizSpecBaseCss() {
     // ---- 主区栅格（三种布局）----
     '.vz-main{display:grid;gap:12px;align-items:start;margin-bottom:12px;animation:vz-rise .55s .1s both}',
     '.vz-layout-split .vz-main{grid-template-columns:minmax(0,1.62fr) minmax(250px,.92fr)}',
+    // 振动模板读数多（周期/频率/阻尼/三项能量），右栏加宽到能排三列，画布不被撑成大竖条。
+    '.vz-tpl-oscillator.vz-layout-split .vz-main{grid-template-columns:minmax(0,1.34fr) minmax(300px,1.12fr)}',
     '.vz-layout-focus .vz-main,.vz-layout-stack .vz-main{grid-template-columns:1fr}',
     '.vz-solo .vz-main{grid-template-columns:1fr}',
     '.vz-side{display:flex;flex-direction:column;gap:12px;min-width:0}',
@@ -3430,18 +4051,37 @@ function _vizSpecBaseCss() {
     '.vz-control output{min-width:54px;text-align:right;font:600 11.5px var(--vz-font-mono);'
       + 'font-variant-numeric:tabular-nums;color:var(--ac);background:var(--vz-chip);'
       + 'border:1px solid var(--vz-line);border-radius:var(--vz-radius-sm);padding:2px 7px}',
-    // ---- 读数仪表：左缘色条 + 等宽数字 ----
-    '.vz-readouts{display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:8px}',
-    '.vz-readout{position:relative;display:flex;flex-direction:column;gap:1px;min-width:0;'
-      + 'background:var(--vz-panel-2);border:1px solid var(--vz-line);border-left:3px solid var(--vz-accent);'
-      + 'border-radius:var(--vz-radius-sm);padding:6px 10px 7px;transition:transform .2s,border-color .2s}',
-    '.vz-readout:nth-child(3n+2){border-left-color:var(--vz-accent-2)}',
-    '.vz-readout:nth-child(3n+3){border-left-color:var(--vz-warm)}',
+    // ---- 读数仪表：语义色左缘 + 等宽数字 + 主指标卡 ----
+    '.vz-readouts{display:grid;grid-template-columns:repeat(auto-fill,minmax(112px,1fr));gap:6px}',
+    '.vz-readout{--ro:var(--vz-accent);position:relative;display:flex;flex-direction:column;gap:0;min-width:0;'
+      + 'background:var(--vz-panel-2);border:1px solid var(--vz-line);border-left:3px solid var(--ro);'
+      + 'border-radius:var(--vz-radius-sm);padding:5px 9px 6px;transition:transform .2s,border-color .2s,box-shadow .2s}',
+    // 颜色按物理量固定（动能青 / 势能紫 / 总能量琥珀；F₁ 青 / F₂ 绿 / 合力橙红），
+    // 不再按 nth-child 顺序轮换，同一读数换位置也不换色。
+    '.vz-readout.ro-kinetic{--ro:var(--vz-sem-kinetic,#0e7490)}',
+    '.vz-readout.ro-potential{--ro:var(--vz-sem-potential,#7c3aed)}',
+    '.vz-readout.ro-total{--ro:var(--vz-sem-total,#b45309)}',
+    '.vz-readout.ro-f1{--ro:var(--vz-sem-f1,#0e7490)}',
+    '.vz-readout.ro-f2{--ro:var(--vz-sem-f2,#047857)}',
+    '.vz-readout.ro-sum{--ro:var(--vz-sem-sum,#c2410c)}',
     '.vz-readout:hover{transform:translateY(-1px);border-color:var(--vz-line-2)}',
     '.vz-readout span{color:var(--vz-muted);font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.vz-readout b{font:600 16px/1.4 var(--vz-font-mono);font-variant-numeric:tabular-nums;color:var(--vz-text);'
+    '.vz-readout b{font:600 15px/1.35 var(--vz-font-mono);font-variant-numeric:tabular-nums;color:var(--vz-text);'
       + 'word-break:break-word}',
+    '.vz-readout.ro-kinetic b,.vz-readout.ro-potential b,.vz-readout.ro-total b,'
+      + '.vz-readout.ro-f1 b,.vz-readout.ro-f2 b,.vz-readout.ro-sum b{color:var(--ro)}',
     '.vz-readout em{color:var(--vz-dim);font-style:normal;font-size:10.5px}',
+    // 主读数跨两列：24px 数字 + 状态徽章，其余读数自然降为辅助。
+    '.vz-readout.is-primary{grid-column:span 2;background:var(--vz-card-key);border-left-width:4px;'
+      + 'padding:8px 12px 9px;box-shadow:var(--vz-shadow-sm),var(--vz-inset)}',
+    '.vz-readout.is-primary span{padding-right:58px}',
+    '.vz-readout.is-primary b{font-size:24px;line-height:1.24;color:var(--ro)}',
+    '.vz-ro-badge{position:absolute;top:7px;right:8px;max-width:56px;overflow:hidden;text-overflow:ellipsis;'
+      + 'font:700 9px/1.5 var(--vz-font-mono);letter-spacing:.04em;color:var(--ro);background:var(--vz-chip);'
+      + 'border:1px solid var(--vz-line);border-radius:999px;padding:1px 6px;white-space:nowrap;pointer-events:none}',
+    '@keyframes vz-ro-flash{0%{box-shadow:inset 0 0 0 2px var(--ro)}100%{box-shadow:none}}',
+    '.vz-readout.is-flash{animation:vz-ro-flash .15s ease-out}',
+    '@media (prefers-reduced-motion: reduce){.vz-readout.is-flash{animation:none}}',
     // ---- 公式 / 符号表 / 术语 ----
     '.vz-formula{font-size:15px;text-align:center;margin:4px 0;padding:6px 8px;overflow-x:auto;'
       + 'background:var(--vz-panel-2);border:1px solid var(--vz-line);border-radius:var(--vz-radius-sm)}',
@@ -3482,7 +4122,7 @@ function _vizSpecBaseCss() {
       + 'border:1px solid var(--vz-line-2);background:var(--vz-chip);padding:3px 10px;border-radius:999px}',
     // ---- 响应式 ----
     '@media(max-width:760px){.vz-main{grid-template-columns:1fr!important}.vz-side,.vz-layout-focus .vz-side,.vz-layout-stack .vz-side{display:flex!important}}',
-    '@media(max-width:640px){#vzCanvas{height:300px!important}.vz-figure{grid-template-columns:1fr}.vz-wrap{padding:11px 11px 20px}.vz-head h1{font-size:18px}.vz-specs{display:none}}',
+    '@media(max-width:640px){#vzCanvas{height:300px!important}.vz-figure{grid-template-columns:1fr}.vz-wrap{padding:11px 11px 20px}.vz-head h1{font-size:18px}.vz-specs{gap:4px}.vz-pcap:nth-child(n+5){display:none}.vz-readout.is-primary{grid-column:1/-1}}',
     // 用户要求减少动效时：关掉光斑漂移与入场动画（截图/静态阅读也更稳）。
     '@media (prefers-reduced-motion: reduce){.vz-bg i,.vz-head,.vz-main,.vz-refs,.vz-figure{animation:none!important}}'
   ].join('\n');
@@ -3522,6 +4162,72 @@ function _vizSpecRefsSectionHtml(spec) {
   return body ? '<section class="vz-refs">' + body + '</section>' : '';
 }
 
+// 页头去开发味（P0 2026-12-14）：schema/模板版本角标撤掉，换成参数胶囊；
+// 标题只给冒号后的关键词做渐变；副标题写「模型 + 这在看什么」。
+const _VIZ_SPEC_GREEK = {
+  alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', zeta: 'ζ',
+  theta: 'θ', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π',
+  rho: 'ρ', sigma: 'σ', tau: 'τ', phi: 'φ', chi: 'χ', psi: 'ψ', omega: 'ω'
+};
+const _VIZ_SPEC_SUBSCRIPT = {
+  '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄', '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉'
+};
+
+function _vizSpecParamSymbol(id) {
+  const s = String(id == null ? '' : id);
+  const m = s.match(/^([A-Za-z]+)([0-9]*)$/);
+  if (!m) return s;
+  const base = m[1];
+  const greek = _VIZ_SPEC_GREEK[base.toLowerCase()];
+  const suffix = m[2].split('').map(function (d) { return _VIZ_SPEC_SUBSCRIPT[d] || d; }).join('');
+  return (greek || base) + suffix;
+}
+
+function _vizSpecParamValue(p) {
+  const n = Number(p && p.value);
+  if (!isFinite(n)) return '—';
+  const abs = Math.abs(n);
+  if (abs >= 1000 || (abs > 0 && abs < 0.001)) return n.toExponential(2);
+  return String(_vizSpecRound(n, 3));
+}
+
+function _vizSpecParamCapsulesHtml(spec) {
+  const list = (spec.parameters || []).filter(function (p) { return p && p.id; });
+  return list.map(function (p) {
+    return '<span class="vz-pcap"><em>' + _vizSpecEsc(_vizSpecParamSymbol(p.id)) + '</em>'
+      + '<span class="vz-pcap-eq">=</span>'
+      + '<b data-pcap="' + _vizSpecEsc(p.id) + '">' + _vizSpecEsc(_vizSpecParamValue(p)) + '</b>'
+      + (p.unit ? '<i>' + _vizSpecEsc(p.unit) + '</i>' : '') + '</span>';
+  }).join('');
+}
+
+function _vizSpecModelLabel(spec) {
+  if (spec.template === 'oscillator') {
+    return (spec.model && spec.model.kind === 'pendulum') ? '单摆' : '弹簧振子';
+  }
+  if (spec.template === 'vector') return '矢量';
+  const ser = (spec.data && spec.data.series) || [];
+  return ser.length > 1 ? ('函数曲线 ×' + ser.length) : '函数曲线';
+}
+
+function _vizSpecTitleHtml(title) {
+  const s = String(title == null ? '' : title);
+  let cut = -1;
+  const full = s.indexOf('：');
+  const half = s.indexOf(':');
+  if (full >= 0) cut = full;
+  if (half >= 0 && (cut < 0 || half < cut)) cut = half;
+  if (cut <= 0 || cut >= s.length - 1) return _vizSpecEsc(s);
+  return _vizSpecEsc(s.slice(0, cut + 1))
+    + '<span class="vz-title-key">' + _vizSpecEsc(s.slice(cut + 1)) + '</span>';
+}
+
+// 页头副题：模型徽章之后跟一句「这次看什么」，取图说第一句，超长截断。
+function _vizSpecSubWhat(spec) {
+  const s = String((spec.figure && spec.figure.what) || '').trim();
+  return s.length > 72 ? s.slice(0, 72) + '…' : s;
+}
+
 function _vizSpecRenderPrepared(spec, check) {
   const tpl = VIZ_SPEC_TEMPLATES[spec.template] || { label: spec.template, defaultLayout: 'stack' };
   const layout = _vizSpecLayoutOf(spec);
@@ -3545,12 +4251,13 @@ function _vizSpecRenderPrepared(spec, check) {
       '" data-vz-template-version="' + tplVersion + '">\n'
     // 背景层：极光光斑 + 图纸网格。纯装饰、固定在内容之下，不参与交互。
     + '<div class="vz-bg" aria-hidden="true"><i class="a1"></i><i class="a2"></i><i class="a3"></i><span class="vz-grid"></span></div>'
-    + '<div class="vz-wrap vz-layout-' + layout + (sideHtml ? '' : ' vz-solo') + '">'
+    + '<div class="vz-wrap vz-layout-' + layout + ' vz-tpl-' + _vizSpecEsc(spec.template) + (sideHtml ? '' : ' vz-solo') + '">'
     + '<header class="vz-head"><div class="vz-head-top"><div class="vz-head-main">'
     + '<div class="vz-eyebrow">INTERACTIVE · ' + _vizSpecEsc(tpl.label) + '</div>'
-    + '<h1 data-vz-field="title">' + title + '</h1></div>'
-    + '<div class="vz-specs"><span class="vz-spec-tag">schema v' + VIZ_SPEC_SCHEMA_VERSION + '</span>'
-    + '<span class="vz-spec-tag">模板 v' + tplVersion + '</span></div></div>'
+    + '<h1 data-vz-field="title">' + _vizSpecTitleHtml(spec.title) + '</h1>'
+    + '<p class="vz-sub"><span class="vz-sub-model">' + _vizSpecEsc(_vizSpecModelLabel(spec)) + '</span>'
+    + '<span class="vz-sub-what">' + _vizSpecEsc(_vizSpecSubWhat(spec)) + '</span></p></div>'
+    + '<div class="vz-specs">' + _vizSpecParamCapsulesHtml(spec) + '</div></div>'
     + _vizSpecRepairNoteHtml(check && check.changes) + '</header>'
     + '<div class="vz-main">' + _vizSpecStageHtml(spec, tpl)
     + (sideHtml ? '<aside class="vz-side">' + sideHtml + '</aside>' : '')
@@ -3572,9 +4279,16 @@ function _vizSpecRenderPrepared(spec, check) {
     + 'function paintRange(el){if(!el||el.type!=="range")return;'
     + 'var mn=Number(el.min),mx=Number(el.max);var span=mx-mn;'
     + 'el.style.setProperty("--p",(span>0?((Number(el.value)-mn)/span*100):0)+"%");}\n'
+    // 页头参数胶囊跟随滑块：data-vz-field="parameters.<id>.value" → [data-pcap="<id>"]。
+    + 'function paintPcap(el){try{var f=el&&el.getAttribute?el.getAttribute("data-vz-field"):"";'
+    + 'if(!f||f.indexOf("parameters.")!==0||f.slice(-6)!==".value")return;'
+    + 'var id=f.slice(11,f.length-6);var b=document.querySelector(\'[data-pcap="\'+id+\'"]\');'
+    + 'if(!b)return;var v=Number(el.value);if(!isFinite(v))return;'
+    + 'var a=Math.abs(v);b.textContent=(a>=1000||(a>0&&a<0.001))?v.toExponential(2):String(Math.round(v*1000)/1000);'
+    + '}catch(e){}}\n'
     + 'function paintAll(){var rs=document.querySelectorAll(".vz-control input[type=range]");'
     + 'for(var i=0;i<rs.length;i++)paintRange(rs[i]);}\n'
-    + 'document.addEventListener("input",function(e){paintRange(e&&e.target);},true);\n'
+    + 'document.addEventListener("input",function(e){paintRange(e&&e.target);paintPcap(e&&e.target);},true);\n'
     + 'paintAll();\n'
     + 'try{var ctl=document.getElementById("vzControls");'
     + 'if(ctl&&window.MutationObserver){new MutationObserver(paintAll).observe(ctl,{childList:true,subtree:true});}}catch(e){}\n'

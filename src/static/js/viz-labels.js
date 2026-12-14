@@ -41,6 +41,7 @@ const VIZ_UI_WORDS = {
   underdamped: '欠阻尼',
   critical: '临界阻尼',
   overdamped: '过阻尼',
+  undamped: '无阻尼',
   velocity: '速度',
   displacement: '位移',
   angle: '角位移'
