@@ -46,17 +46,24 @@ const VIZ_UI_WORDS = {
   angle: '角位移'
 };
 
+// 图说四段：序号水印 + 图标块 + 顶部色线（外观），正文与 data-vz-field 一字不动——
+// Φ 字段映射按 `.vz-figure .vz-block:nth-child(n) p/ol` 定位，装饰元素都塞在块内、不改选择器语义。
 function _vizSpecFigureHtml(spec) {
   const fig = spec.figure || {};
   const how = (fig.how || []).map(function (x) { return '<li>' + _vizSpecEsc(x) + '</li>'; }).join('');
   return '<section class="vz-figure">'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.what + '</h2><p data-vz-field="figure.what">' +
-      _vizSpecEsc(fig.what) + '</p></div>'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.how + '</h2><ol data-vz-field="figure.how">' + how + '</ol></div>'
-    + '<div class="vz-block"><h2>' + VIZ_FIGURE_TITLES.formula_link + '</h2><p data-vz-field="figure.formula_link">' +
-      _vizSpecEsc(fig.formula_link) + '</p></div>'
-    + '<div class="vz-block vz-quiz"><h2>' + VIZ_FIGURE_TITLES.quiz + '</h2><p data-vz-field="figure.quiz">' +
-      _vizSpecEsc(fig.quiz) + '</p></div>'
+    + '<div class="vz-block"><span class="vz-num">01</span>'
+      + '<div class="vz-chead"><span class="vz-cicon">?</span><h2>' + VIZ_FIGURE_TITLES.what + '</h2></div>'
+      + '<p data-vz-field="figure.what">' + _vizSpecEsc(fig.what) + '</p></div>'
+    + '<div class="vz-block"><span class="vz-num">02</span>'
+      + '<div class="vz-chead"><span class="vz-cicon">≡</span><h2>' + VIZ_FIGURE_TITLES.how + '</h2></div>'
+      + '<ol data-vz-field="figure.how">' + how + '</ol></div>'
+    + '<div class="vz-block"><span class="vz-num">03</span>'
+      + '<div class="vz-chead"><span class="vz-cicon">Σ</span><h2>' + VIZ_FIGURE_TITLES.formula_link + '</h2></div>'
+      + '<p data-vz-field="figure.formula_link">' + _vizSpecEsc(fig.formula_link) + '</p></div>'
+    + '<div class="vz-block vz-quiz"><span class="vz-num">04</span>'
+      + '<div class="vz-chead"><span class="vz-cicon">!</span><h2>' + VIZ_FIGURE_TITLES.quiz + '</h2></div>'
+      + '<p data-vz-field="figure.quiz">' + _vizSpecEsc(fig.quiz) + '</p></div>'
     + '</section>';
 }
 
