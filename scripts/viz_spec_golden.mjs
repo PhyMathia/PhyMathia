@@ -6,7 +6,7 @@
 //
 // 口径：
 // - 样例住在 scripts/viz_spec_golden/：3 个黄金样例（line-damped / line-pressure /
-//   vector-decompose）＋ 每个模板 3 个例子，共 9 张；
+//   vector-decompose）＋ 每个模板 3 个例子，共 12 张（P2 2026-12-14 加机构 3 张）；
 // - 每张图拍三套主题：dark+aurora / light+aurora / dark+blueprint；
 // - 图片按 1000px 宽、deviceScaleFactor 1、JPEG 82 出图，fullPage 拍整张卡片；
 // - 打开 prefers-reduced-motion：oscillator 不自动播放，截图停在 t=0，结果确定；
@@ -47,6 +47,9 @@ const SAMPLES = [
   { name: 'oscillator-spring', template: 'oscillator', golden: false },
   { name: 'oscillator-pendulum', template: 'oscillator', golden: false },
   { name: 'oscillator-damped', template: 'oscillator', golden: false },
+  { name: 'mechanism-gears', template: 'mechanism', golden: false },
+  { name: 'mechanism-slider-crank', template: 'mechanism', golden: false },
+  { name: 'mechanism-four-bar', template: 'mechanism', golden: false },
 ];
 
 const MODE = process.argv.includes('--record') ? 'record'
@@ -203,7 +206,7 @@ async function main() {
   const renderer = loadRenderer();
   if (typeof renderer.vizSpecRenderHtml !== 'function') throw new Error('viz-spec.js 没暴露 vizSpecRenderHtml');
 
-  // 先校验 9 张单：格式/一致性不过就不进浏览器，错误指向具体字段。
+  // 先校验 12 张单：格式/一致性不过就不进浏览器，错误指向具体字段。
   const failures = [];
   for (const sample of SAMPLES) {
     const spec = readSpec(sample.name);

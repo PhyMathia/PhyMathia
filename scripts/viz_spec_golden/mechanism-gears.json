@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "template": "mechanism",
+  "layout": "split",
+  "title": "齿轮传动：齿数与转速怎么换",
+  "figure": {
+    "what": "两个外啮合齿轮靠渐开线齿廓推动，主动轮转得快、从动轮转得慢；传动比等于齿数比的倒数。",
+    "how": [
+      "点播放 → 看两轮反向转动，接触点沿啮合线移动。",
+      "拖动 z₂ 或转速 → 从动轮转速、中心距与节线速度立刻跟着变。"
+    ],
+    "formula_link": "i=z₂/z₁，n₂=n₁·z₁/z₂；中心距 a=m(z₁+z₂)/2 由模数和齿数决定。",
+    "quiz": "只把主动轮转速加倍、齿数不变，传动比会变吗？"
+  },
+  "formula": [
+    "i=\\frac{z_2}{z_1}",
+    "a=\\frac{m(z_1+z_2)}{2}",
+    "v=\\frac{\\pi m z_1 n_1}{60000}"
+  ],
+  "symbols": [
+    { "tex": "m", "name": "模数", "unit": "mm" },
+    { "tex": "z_1", "name": "主动轮齿数", "unit": "" },
+    { "tex": "z_2", "name": "从动轮齿数", "unit": "" },
+    { "tex": "\\alpha", "name": "压力角", "unit": "°" },
+    { "tex": "n_1", "name": "主动轮转速", "unit": "r/min" }
+  ],
+  "terms": [
+    { "term": "模数", "def": "分度圆直径与齿数之比，决定轮齿的大小。" },
+    { "term": "传动比", "def": "从动轮齿数与主动轮齿数之比，也等于两轮转速的反比。" }
+  ],
+  "model": { "kind": "gears", "duration": 8 },
+  "parameters": [
+    { "id": "m", "label": "模数", "unit": "mm", "min": 1, "max": 10, "step": 0.5, "value": 4 },
+    { "id": "z1", "label": "主动轮齿数", "unit": "", "min": 8, "max": 80, "step": 1, "value": 18 },
+    { "id": "z2", "label": "从动轮齿数", "unit": "", "min": 8, "max": 80, "step": 1, "value": 36 },
+    { "id": "alpha", "label": "压力角", "unit": "°", "min": 14.5, "max": 25, "step": 0.5, "value": 20 },
+    { "id": "rpm", "label": "主动轮转速", "unit": "r/min", "min": 0, "max": 300, "step": 5, "value": 60 }
+  ]
+}

@@ -25,7 +25,8 @@ const VIZ_SPEC_SOURCES = ['formula', 'parameter', 'data', 'given', 'text'];
 // 每个模板只允许这三个布局变体：focus＝大图、split＝左右分栏、stack＝上下堆叠。
 const VIZ_SPEC_LAYOUTS = ['focus', 'split', 'stack'];
 // 第 2 步实现三类：line（函数与数据曲线）、oscillator（振动与波）、
-// vector（几何与矢量，含矢量场）。未登记的模板一律按「未实现」拒绝并回退旧 HTML。
+// vector（几何与矢量，含矢量场）。P2（2026-12-14）加第四类 mechanism（机构与传动：
+// 齿轮对 / 曲柄滑块 / 四连杆）。未登记的模板一律按「未实现」拒绝并回退旧 HTML。
 const VIZ_SPEC_TEMPLATES = {
   line: { label: '函数与数据曲线', status: 'ready', defaultLayout: 'stack' },
   oscillator: {
@@ -35,16 +36,30 @@ const VIZ_SPEC_TEMPLATES = {
     autoControls: true,
     hasBuiltinReadouts: true
   },
-  vector: { label: '几何与矢量', status: 'ready', defaultLayout: 'split' }
+  vector: { label: '几何与矢量', status: 'ready', defaultLayout: 'split' },
+  mechanism: {
+    label: '机构与传动',
+    status: 'ready',
+    defaultLayout: 'split',
+    autoControls: true,
+    hasBuiltinReadouts: true
+  }
 };
 // 振动模板的固定参数 id：模型只能填这些，模板据此算运动、周期与能量。
 const VIZ_SPEC_OSC_PARAMS = {
   spring: ['m', 'k', 'x0', 'v0', 'zeta'],
   pendulum: ['m', 'L', 'g', 'theta0', 'omega0', 'zeta']
 };
+// 机构模板的固定参数 id：三类平面机构各自一套，模板据此算几何与读数。
+// gears：模数 mm / 齿数 / 压力角 ° / 主动轮转速 r/min；中心距由模板按 m(z1+z2)/2 算。
+const VIZ_SPEC_MECH_PARAMS = {
+  gears: ['m', 'z1', 'z2', 'alpha', 'rpm'],
+  'slider-crank': ['r', 'l', 'rpm'],
+  'four-bar': ['a', 'b', 'c', 'd', 'rpm']
+};
 // 第 3 步（2026-12-13）：模板版本单独记账。schema_version 管字段格式，
 // template_version 管同一模板的渲染升级；旧内容单没有这个字段时按 1 处理。
-const VIZ_SPEC_TEMPLATE_VERSIONS = { line: 1, oscillator: 1, vector: 1 };
+const VIZ_SPEC_TEMPLATE_VERSIONS = { line: 1, oscillator: 1, vector: 1, mechanism: 1 };
 // 内置模型的固定 id → 国际单位。与 docs 契约 3.6 同表；模板按 SI 计算，
 // 除非模型明确换算，否则单位不匹配就是错单（自动修正常见缺省/别名）。
 const VIZ_SPEC_OSC_UNITS = {
@@ -59,6 +74,23 @@ const VIZ_SPEC_OSC_PHYS = {
 // 模板自带读数（振动模板）：内容单重复填写这些词＝重复 UI，自动删除。
 const VIZ_SPEC_OSC_BUILTIN_READOUTS = [
   '周期', '频率', '阻尼状态', '初始机械能', '当前动能', '当前势能', '当前机械能', '小角周期'
+];
+// 机构模板的固定 id → 单位与物理合理范围。齿数是无量纲整数，转速用 r/min。
+const VIZ_SPEC_MECH_UNITS = {
+  m: 'mm', z1: '', z2: '', alpha: '°', rpm: 'r/min',
+  r: 'mm', l: 'mm', a: 'mm', b: 'mm', c: 'mm', d: 'mm'
+};
+const VIZ_SPEC_MECH_PHYS = {
+  m: [0.2, 50], z1: [5, 200], z2: [5, 200], alpha: [10, 35], rpm: [0, 1200],
+  r: [1, 500], l: [2, 2000],
+  a: [1, 1000], b: [1, 2000], c: [1, 1000], d: [1, 2000]
+};
+// 机构模板自带读数：传动比/中心距/转速/节线速度，行程/连杆比/最大速度，类型/摆角。
+// 内容单重复填写这些词会被自动删除，避免同一读数出现两次。
+const VIZ_SPEC_MECH_BUILTIN_READOUTS = [
+  '传动比', '中心距', '从动轮转速', '节线速度',
+  '行程', '连杆比', '滑块最大速度',
+  '机构类型', '摇杆摆角'
 ];
 // 常见物理量 → 期望单位。只认“标签去掉尾部符号”后的精确词，避免把
 // “概率密度”误判成密度。自动修复只填补缺失；明确写错时留给一致性检查报错。
@@ -152,8 +184,9 @@ function _vizSpecUnitSyntaxError(unit) {
 
 function _vizSpecExpectedUnitForParameter(p, template) {
   if (!p || typeof p !== 'object') return null;
-  // 固定 id 的单位只在振动模板成立：line 里的 m 可能表示米，不能按质量 kg 判。
+  // 固定 id 的单位只在对应的内置模型成立：line 里的 m 可能表示米，不能按质量 kg 判。
   if (template === 'oscillator' && VIZ_SPEC_OSC_UNITS[p.id] != null) return VIZ_SPEC_OSC_UNITS[p.id];
+  if (template === 'mechanism' && VIZ_SPEC_MECH_UNITS[p.id] != null) return VIZ_SPEC_MECH_UNITS[p.id];
   const key = _vizSpecLabelKey(p.label);
   return Object.prototype.hasOwnProperty.call(VIZ_SPEC_LABEL_UNITS, key) ? VIZ_SPEC_LABEL_UNITS[key] : null;
 }
@@ -308,6 +341,35 @@ function vizSpecRepair(spec) {
             if (clamped !== value) { p.value = clamped; changes.push('parameters.' + p.id + ' 的 value 夹到 ' + clamped); }
           }
         }
+      } else if (out.template === 'mechanism') {
+        const expected = VIZ_SPEC_MECH_UNITS[p.id];
+        if (expected != null) {
+          if (typeof p.unit !== 'string' || p.unit.trim() === '') {
+            if (expected !== '') { p.unit = expected; changes.push('parameters.' + p.id + ' 补单位 ' + expected); }
+          } else if (_vizSpecUnitMismatch(expected, p.unit)) {
+            p.unit = expected;
+            changes.push('parameters.' + p.id + ' 单位改为 ' + expected);
+          }
+        }
+        const range = VIZ_SPEC_MECH_PHYS[p.id];
+        if (range) {
+          if (min != null && min < range[0]) { min = range[0]; p.min = min; changes.push('parameters.' + p.id + ' 的 min 夹到 ' + min); }
+          if (max != null && max > range[1]) { max = range[1]; p.max = max; changes.push('parameters.' + p.id + ' 的 max 夹到 ' + max); }
+          if (value != null) {
+            const clamped = Math.min(range[1], Math.max(range[0], value));
+            if (clamped !== value) { p.value = clamped; changes.push('parameters.' + p.id + ' 的 value 夹到 ' + clamped); }
+          }
+        }
+        // 齿数必须整数：模型给 20.5 颗齿没有物理意义，确定性取整并让滑块按 1 走。
+        if (p.id === 'z1' || p.id === 'z2') {
+          const round2 = function (v) { return v == null ? v : Math.round(v); };
+          const rMin = round2(min), rMax = round2(max), rValue = round2(value);
+          if (rMin != null) p.min = rMin;
+          if (rMax != null) p.max = rMax;
+          if (rValue != null) p.value = rValue;
+          if (p.step !== 1) { p.step = 1; changes.push('parameters.' + p.id + ' 齿数按 1 取整'); }
+          min = rMin; max = rMax; value = rValue;
+        }
       } else {
         const expected = _vizSpecExpectedUnitForParameter(p, out.template);
         if (expected != null && expected !== '' && (typeof p.unit !== 'string' || p.unit.trim() === '')) {
@@ -319,6 +381,24 @@ function vizSpecRepair(spec) {
       list.push(p);
     });
     out.parameters = list;
+  }
+
+  // 机构模板的尺寸关系：曲柄滑块的连杆必须比曲柄长，否则部分转角无法闭合。
+  // 只做确定性修正（按 1.5r 改连杆），修不了的交给校验报错回落旧 HTML。
+  if (out.template === 'mechanism' && _vizSpecIsObj(out.model) && out.model.kind === 'slider-crank') {
+    const byId = Object.create(null);
+    (out.parameters || []).forEach(function (p) { if (p && p.id) byId[p.id] = p; });
+    const r = byId.r ? Number(byId.r.value) : NaN;
+    const l = byId.l;
+    if (l && isFinite(r) && r > 0 && isFinite(Number(l.value)) && Number(l.value) <= r) {
+      const lo = Number(l.min);
+      const hi = Number(l.max);
+      let v = r * 1.5;
+      if (isFinite(lo)) v = Math.max(lo, v);
+      if (isFinite(hi) && v > hi) v = hi;
+      l.value = _vizSpecRound(v, 3);
+      changes.push('parameters.l 必须大于曲柄 r，已改为 ' + l.value);
+    }
   }
 
   // ---- derived / readouts：source、digits、单位、重复标签 ----
@@ -383,10 +463,11 @@ function vizSpecRepair(spec) {
   out.derived = _vizSpecOrderDerived(out.derived, changes);
   repairValueList(out.readouts, 'readouts');
 
-  // 振动模板自带读数：重复填写的自定义读数会让同一读数出现两次。
-  if (out.template === 'oscillator' && Array.isArray(out.readouts)) {
+  // 内置模型自带读数：重复填写的自定义读数会让同一读数出现两次。
+  if ((out.template === 'oscillator' || out.template === 'mechanism') && Array.isArray(out.readouts)) {
     const builtin = Object.create(null);
-    VIZ_SPEC_OSC_BUILTIN_READOUTS.forEach(function (w) { builtin[w] = true; });
+    const words = out.template === 'oscillator' ? VIZ_SPEC_OSC_BUILTIN_READOUTS : VIZ_SPEC_MECH_BUILTIN_READOUTS;
+    words.forEach(function (w) { builtin[w] = true; });
     const kept = out.readouts.filter(function (r) {
       const key = _vizSpecLabelKey(r && r.label);
       if (builtin[key]) { changes.push('读数“' + r.label + '”由模板自带，已删除重复项'); return false; }
@@ -546,6 +627,12 @@ function vizSpecRepair(spec) {
     }
   }
 
+  // 机构模板的运动由内置几何模型算，data 通道没有意义；残留的 data 会误导模型以为能自绘。
+  if (out.template === 'mechanism' && out.data != null) {
+    delete out.data;
+    changes.push('mechanism 由模板算运动，已忽略 data');
+  }
+
   return { spec: out, changes: changes };
 }
 
@@ -637,6 +724,9 @@ function vizSpecConsistency(spec) {
     seenReadout[key] = true;
     if (spec.template === 'oscillator' && VIZ_SPEC_OSC_BUILTIN_READOUTS.indexOf(_vizSpecLabelKey(key)) !== -1) {
       errors.push('readouts 重复了振动模板自带读数：' + key + '（模板已提供，不要在内容单里再填）');
+    }
+    if (spec.template === 'mechanism' && VIZ_SPEC_MECH_BUILTIN_READOUTS.indexOf(_vizSpecLabelKey(key)) !== -1) {
+      errors.push('readouts 重复了机构模板自带读数：' + key + '（模板已提供，不要在内容单里再填）');
     }
     // 同名量在参数与读数里单位必须一致（例如参数“质量” kg，读数不能写成 g 而不换算）。
     const readoutKey = _vizSpecLabelKey(key);
@@ -1177,6 +1267,11 @@ function vizSpecValidate(spec) {
         }
       }
     }
+  } else if (spec.template === 'vector') {
+    // 矢量/场表达式允许用 x、y（场图按网格点求值），与参数/派生量共用白名单求值器。
+    const vprobe = { x: 0.5, y: 0.5 };
+    Object.keys(probe).forEach(function (k) { vprobe[k] = probe[k]; });
+    _vizSpecCheckVectorData(spec.data, errors, vprobe);
   } else if (spec.template === 'oscillator') {
     const model = spec.model;
     if (!_vizSpecIsObj(model)) {
@@ -1199,11 +1294,44 @@ function vizSpecValidate(spec) {
         });
       }
     }
-  } else if (spec.template === 'vector') {
-    // 矢量/场表达式允许用 x、y（场图按网格点求值），与参数/派生量共用白名单求值器。
-    const vprobe = { x: 0.5, y: 0.5 };
-    Object.keys(probe).forEach(function (k) { vprobe[k] = probe[k]; });
-    _vizSpecCheckVectorData(spec.data, errors, vprobe);
+  } else if (spec.template === 'mechanism') {
+    const model = spec.model;
+    if (!_vizSpecIsObj(model)) {
+      errors.push('model 缺失（mechanism 需要指定 gears / slider-crank / four-bar）');
+    } else {
+      const kind = model.kind;
+      if (!VIZ_SPEC_MECH_PARAMS[kind]) {
+        errors.push('model.kind 只能是 gears / slider-crank / four-bar');
+      }
+      if (model.duration != null && (!_vizSpecIsNum(model.duration) || model.duration < 2 || model.duration > 60)) {
+        errors.push('model.duration 必须是 2~60 秒');
+      }
+      const allowed = VIZ_SPEC_MECH_PARAMS[kind];
+      if (allowed && Array.isArray(params)) {
+        params.forEach(function (p, i) {
+          if (p && typeof p.id === 'string' && allowed.indexOf(p.id) === -1) {
+            errors.push('parameters[' + i + '].id 不是 ' + kind + ' 模型支持的参数：' + p.id +
+              '（可用：' + allowed.join(' / ') + '）');
+          }
+        });
+      }
+      // 装配条件：曲柄滑块 l>r；四连杆最长杆必须小于其余三杆之和，否则画不出来。
+      const pv = Object.create(null);
+      params.forEach(function (p) { if (p && typeof p.id === 'string') pv[p.id] = Number(p.value); });
+      if (kind === 'slider-crank' && isFinite(pv.r) && isFinite(pv.l) && pv.l <= pv.r) {
+        errors.push('slider-crank 的连杆 l 必须大于曲柄 r（当前 l=' + pv.l + '，r=' + pv.r + '）');
+      }
+      if (kind === 'four-bar') {
+        const lens = [pv.a, pv.b, pv.c, pv.d];
+        if (lens.every(function (v) { return isFinite(v) && v > 0; })) {
+          const sum = lens.reduce(function (s, v) { return s + v; }, 0);
+          const longest = Math.max.apply(null, lens);
+          if (longest >= sum - longest - 1e-9) {
+            errors.push('four-bar 的最长杆必须小于其余三杆之和，否则四连杆无法装配');
+          }
+        }
+      }
+    }
   }
 
   return { ok: !errors.length, errors: errors, template: spec.template || '' };
@@ -2849,6 +2977,7 @@ function _vizSpecOscRuntime() {
   var last = 0;
   var trail = [];
   var ripples = [];
+  var phase = [];
   var lastDir = 0;
   var reduceMotion = false;
   try { reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
@@ -3212,62 +3341,212 @@ function _vizSpecOscRuntime() {
     var total0 = e0.kinetic + e0.potential;
     var total = e.kinetic + e.potential;
     if (!isFinite(total0) || total0 <= 0) return;
-    var x = 14, y = h - 22, bw = Math.min(270, w * 0.52), bh = 9;
-    var frac = Math.max(0, Math.min(1, total / total0));
-    var tw = bw * frac;
     var kinetic = css('--vz-sem-kinetic', css('--vz-series-1', '#0e7490'));
     var potential = css('--vz-sem-potential', css('--vz-series-4', '#7c3aed'));
     var totalColor = css('--vz-sem-total', css('--vz-series-5', '#b45309'));
     var muted = css('--vz-muted', '#5b6b80');
-    // 底槽＝初始机械能；彩色段＝当前动能 + 当前势能，剩下的暗段就是耗散掉的部分。
-    roundRectPath(x, y, bw, bh, bh / 2);
-    ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+    var x = 14, labelW = 58, rowH = 8, gap = 7;
+    var barW = Math.min(210, Math.max(84, w * 0.40 - labelW));
+    var bx = x + labelW;
+    var top = h - (rowH * 3 + gap * 2) - 26;
+    // 背板：能量条压在坐标轴上方，没有底板会和刻度文字糊成一行。
+    var panelX = 8, panelY = top - 32;
+    var panelW = Math.min(w - 16, labelW + barW + 60);
+    var panelH = rowH * 3 + gap * 2 + 40;
+    ctx.save();
+    roundRectPath(panelX, panelY, panelW, panelH, 9);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.globalAlpha = 0.90;
     ctx.fill();
+    ctx.globalAlpha = 1;
     ctx.strokeStyle = css('--vz-line-2', muted);
-    ctx.globalAlpha = 0.5;
     ctx.lineWidth = 1;
     ctx.stroke();
-    ctx.globalAlpha = 1;
-    if (tw > 0.5) {
-      var kf = total > 0 ? e.kinetic / total : 0;
-      var kw = Math.max(0, Math.min(tw, tw * kf));
-      ctx.save();
-      roundRectPath(x, y, bw, bh, bh / 2);
-      ctx.clip();
-      ctx.fillStyle = kinetic;
-      ctx.fillRect(x, y, kw, bh);
-      ctx.fillStyle = potential;
-      ctx.fillRect(x + kw, y, tw - kw, bh);
-      ctx.restore();
-      ctx.strokeStyle = totalColor;
-      ctx.globalAlpha = 0.8;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(x + tw, y - 2);
-      ctx.lineTo(x + tw, y + bh + 2);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
-    }
-    ctx.font = font(10.5, 600);
+    ctx.restore();
+    var rows = [
+      { label: WORDS.kinetic || '当前动能', value: e.kinetic, color: kinetic },
+      { label: WORDS.potential || '当前势能', value: e.potential, color: potential },
+      { label: WORDS.totalEnergy || '当前机械能', value: total, color: totalColor, total: true }
+    ];
+    // 三条横杠分别对应动能/势能/机械能；机械能一条用初始值虚线做基准，耗散一眼可见。
+    ctx.save();
+    ctx.font = font(9.5, 700);
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
-    ctx.fillStyle = totalColor;
-    ctx.fillText((WORDS.totalEnergy || '当前机械能') + ' ' + fmt(total, 2) + ' / ' + fmt(total0, 2) + ' J', x, y - 4);
-    if (w > 470) {
-      ctx.textAlign = 'right';
+    ctx.fillStyle = muted;
+    ctx.fillText((WORDS.initialEnergy || '初始机械能') + ' ' + fmt(total0, 2) + ' J', panelX + 9, top - 12);
+    ctx.restore();
+    rows.forEach(function (r, i) {
+      var ry = top + i * (rowH + gap);
+      ctx.save();
+      ctx.font = font(9.5, 600);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = r.color;
+      ctx.fillText(r.label, x, ry + rowH / 2);
+      ctx.restore();
+      roundRectPath(bx, ry, barW, rowH, rowH / 2);
+      ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+      ctx.fill();
+      ctx.strokeStyle = css('--vz-line-2', muted);
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      var frac = Math.max(0, Math.min(1, r.value / total0));
+      if (frac > 0.005) {
+        ctx.save();
+        roundRectPath(bx, ry, barW, rowH, rowH / 2);
+        ctx.clip();
+        ctx.fillStyle = r.color;
+        ctx.globalAlpha = r.total ? 0.92 : 0.82;
+        ctx.fillRect(bx, ry, barW * frac, rowH);
+        ctx.restore();
+      }
+      if (r.total) {
+        // 初始机械能基准线：机械能条越过它就是“多了”，低于它就是耗散。
+        ctx.save();
+        ctx.strokeStyle = totalColor;
+        ctx.globalAlpha = 0.85;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.moveTo(bx + barW, ry - 2.5);
+        ctx.lineTo(bx + barW, ry + rowH + 2.5);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      ctx.font = font(9.5, 600);
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = muted;
-      ctx.fillText((WORDS.kinetic || '当前动能') + ' ' + fmt(e.kinetic, 2) + ' · ' +
-        (WORDS.potential || '当前势能') + ' ' + fmt(e.potential, 2), x + bw, y - 4);
+      ctx.fillText(fmt(r.value, 2) + ' J', bx + barW + 7, ry + rowH / 2);
+      ctx.restore();
+    });
+  }
+
+  // 相图（x–v）：左上角 inset，保留整段历史轨迹，最近一小段加粗成“短尾巴”，
+  // 当前状态用发光点标出。放右上会压住弹簧墙/摆球；窗口太窄或太矮时不画。
+  function phasePush(s) {
+    var lastPoint = phase[phase.length - 1];
+    if (lastPoint && Math.abs(lastPoint.x - s.x) < 1e-7 && Math.abs(lastPoint.v - s.v) < 1e-7) return;
+    phase.push({ x: s.x, v: s.v });
+    if (phase.length > 320) phase.shift();
+  }
+  function phaseBounds(s) {
+    var e0 = energyOf(initialState());
+    var total0 = Math.max(1e-9, e0.kinetic + e0.potential);
+    var xAmp, vAmp;
+    if (kind === 'spring') {
+      xAmp = Math.sqrt(2 * total0 / Math.max(1e-9, num('k', 4)));
+      vAmp = Math.sqrt(2 * total0 / Math.max(1e-9, num('m', 1)));
+    } else {
+      var L = Math.max(1e-9, num('L', 1));
+      var mgL = Math.max(1e-9, num('m', 1) * num('g', 9.8) * L);
+      var cosA = 1 - total0 / mgL;
+      xAmp = total0 >= 2 * mgL ? Math.PI : Math.acos(Math.max(-1, Math.min(1, cosA)));
+      vAmp = Math.sqrt(2 * total0 / (Math.max(1e-9, num('m', 1)) * L * L));
     }
+    return {
+      x: Math.max(xAmp * 1.12, Math.abs(s.x) * 1.05, 1e-3),
+      v: Math.max(vAmp * 1.12, Math.abs(s.v) * 1.05, 1e-3)
+    };
+  }
+  function drawPhase(w, h, s) {
+    if (w < 320 || h < 380) return;
+    var pw = Math.max(120, Math.min(178, w * 0.30));
+    var ph = Math.max(96, Math.min(112, h * 0.26));
+    var x = 12;
+    var y = 42;
+    var accent = css('--vz-accent', '#2f6fed');
+    var muted = css('--vz-muted', '#5b6b80');
+    var lim = phaseBounds(s);
+    var px0 = x + 24, px1 = x + pw - 11;
+    var py0 = y + 24, py1 = y + ph - 14;
+    var cx = (px0 + px1) / 2, cy = (py0 + py1) / 2;
+    var hw = Math.max(12, (px1 - px0) / 2), hh = Math.max(10, (py1 - py0) / 2);
+    function mx(v) { return cx + (v / lim.x) * hw; }
+    function my(v) { return cy - (v / lim.v) * hh; }
+    ctx.save();
+    roundRectPath(x, y, pw, ph, 9);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.globalAlpha = 0.92;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = css('--vz-line-2', muted);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.font = font(9.5, 700);
+    ctx.fillStyle = accent;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText((WORDS.phase || '相图') + ' x–v', x + 9, y + 7);
+    // 坐标轴：只画十字与轴名，不标刻度，inset 保持干净。
+    ctx.strokeStyle = css('--vz-line-2', muted);
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(px0, cy + 0.5); ctx.lineTo(px1, cy + 0.5);
+    ctx.moveTo(cx + 0.5, py0); ctx.lineTo(cx + 0.5, py1);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.font = font(9, 600);
+    ctx.fillStyle = muted;
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('x', px1, cy - 2);
+    ctx.textAlign = 'left';
+    ctx.fillText('v', cx + 3, py0 + 1);
+    function pathRange(from) {
+      ctx.beginPath();
+      for (var i = from; i < phase.length; i++) {
+        var px = mx(phase[i].x), py = my(phase[i].v);
+        if (i === from) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+    if (phase.length > 1) {
+      ctx.strokeStyle = accent;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.globalAlpha = 0.22;
+      ctx.lineWidth = 1;
+      pathRange(0);
+      var tailStart = Math.max(0, phase.length - 36);
+      ctx.globalAlpha = 0.52;
+      ctx.lineWidth = 1.6;
+      pathRange(tailStart);
+      var shortStart = Math.max(0, phase.length - 10);
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 2.3;
+      pathRange(shortStart);
+      ctx.globalAlpha = 1;
+    }
+    var dotX = mx(s.x), dotY = my(s.v);
+    ctx.fillStyle = accent;
+    ctx.globalAlpha = 0.20;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(dotX, dotY, 3.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 
   function draw() {
     var size = resize();
     var w = size.w, h = size.h;
+    // 底部 84px 留给能量条面板：机构/摆球/刻度尺都在 chartH 内排布，避免压住读数。
+    var chartH = Math.max(180, h - 84);
     ctx.clearRect(0, 0, w, h);
     drawStageBg(w, h);
     var s = currentState();
     var e = energyOf(s);
+    phasePush(s);
     var accent = css('--vz-accent', '#2f6fed');
     var accent2 = css('--vz-accent-2', '#2563eb');
     var muted = css('--vz-muted', '#5b6b80');
@@ -3297,7 +3576,7 @@ function _vizSpecOscRuntime() {
 
     if (kind === 'spring') {
       var w0 = omega0();
-      var cy = Math.round(h * 0.46);
+      var cy = Math.round(chartH * 0.58);
       var wallX = Math.round(Math.max(34, w * 0.10));
       var eq = Math.round(w * 0.54);
       var bw = Math.max(50, Math.min(86, w * 0.13));
@@ -3311,13 +3590,16 @@ function _vizSpecOscRuntime() {
       var railY = cy + bh / 2 + 12;
       var dispY = railY + 22;
       // 刻度尺沉到画布底部，用一条投影虚线把质量块的位置引下来——高画布下不留整块空白。
-      var rulerY = Math.max(dispY + 30, h - 78);
+      var rulerY = Math.max(dispY + 30, chartH - 26);
       var springX1 = wallX + 4;
       var springX2 = Math.max(springX1 + 26, massLeft - 3);
 
-      // 墙：面板 + 斜线阴影 + 上下端盖。
-      var wallTop = cy - Math.min(120, h * 0.28);
-      var wallBot = cy + Math.min(120, h * 0.28);
+      // 墙：面板 + 斜线阴影 + 上下端盖。相图占左上角时，墙顶从相图下沿开始。
+      var wallTop = cy - Math.min(120, chartH * 0.28);
+      if (w >= 320 && h >= 380) {
+        wallTop = Math.max(wallTop, 42 + Math.max(96, Math.min(112, h * 0.26)) + 6);
+      }
+      var wallBot = cy + Math.min(120, chartH * 0.28);
       ctx.fillStyle = panel2;
       ctx.fillRect(wallX - 13, wallTop, 13, wallBot - wallTop);
       drawHatchRect(wallX - 13, wallTop, 13, wallBot - wallTop, 6, line2);
@@ -3461,12 +3743,12 @@ function _vizSpecOscRuntime() {
       drawHudPill(w - 12, 10, 'ζ ' + fmt(zeta(), 2) + ' · ' + dampingText, stateColor);
     } else {
       var pivotX = Math.round(w / 2);
-      var pivotY = Math.round(Math.max(48, Math.min(h * 0.14, 82)));
+      var pivotY = Math.round(Math.max(48, Math.min(chartH * 0.14, 82)));
       // 摆长按画布高度吃满，同时按最大摆角反推上限，避免摆球甩出画布。
       var thAmp = Math.abs(num('theta0', 20)) * Math.PI / 180 +
         Math.abs(num('omega0', 0)) / Math.max(0.2, omega0());
       var maxLen = (w / 2 - 50) / Math.max(0.18, Math.sin(Math.min(1.45, thAmp)));
-      var lenPx = Math.max(120, Math.min(h - pivotY - 96, maxLen, 380));
+      var lenPx = Math.max(110, Math.min(chartH - pivotY - 60, maxLen, 380));
       var th = s.x;
       var bx = pivotX + Math.sin(th) * lenPx;
       var by = pivotY + Math.cos(th) * lenPx;
@@ -3628,6 +3910,7 @@ function _vizSpecOscRuntime() {
         (s.v >= 0 ? '+' : '') + fmt(s.v, 3) + ' rad/s', 13, 27);
       drawHudPill(w - 12, 10, (info.period ? 'T ' + fmt(info.period, 2) + ' s · ' : '') + dampingText, stateColor);
     }
+    drawPhase(w, h, s);
     drawEnergyBar(w, h, e);
     if (legend) {
       legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + kinetic + '"></i>' +
@@ -3642,6 +3925,7 @@ function _vizSpecOscRuntime() {
     if (kind === 'pendulum') pendReset();
     trail.length = 0;
     ripples.length = 0;
+    phase.length = 0;
     lastDir = 0;
     last = 0;
     draw();
@@ -3771,6 +4055,10 @@ function _vizSpecVectorRuntime() {
   var hoverVector = -1;
   var lastRo = null;
   var labelBoxes = [];
+  // P2：合力尖端的 0.8s 渐隐轨迹；只在用户拖参数/拖箭头时记录，初始加载不画。
+  var tail = [];
+  var tailRaf = 0;
+  var TAIL_MS = 800;
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -4457,6 +4745,58 @@ function _vizSpecVectorRuntime() {
     });
     return best;
   }
+  function resultantVector() {
+    for (var i = 0; i < vectors.length; i++) {
+      if (vectors[i].isResultant) return vectors[i];
+    }
+    return null;
+  }
+  function nowMs() {
+    return (window.performance && window.performance.now) ? window.performance.now() : Date.now();
+  }
+  function recordTail() {
+    var r = resultantVector();
+    if (!r) return;
+    var lastPoint = tail[tail.length - 1];
+    if (lastPoint && Math.abs(lastPoint.x - r.to[0]) < 1e-9 && Math.abs(lastPoint.y - r.to[1]) < 1e-9) return;
+    tail.push({ x: r.to[0], y: r.to[1], born: nowMs() });
+    if (tail.length > 160) tail.shift();
+    kickTail();
+  }
+  function purgeTail(now) {
+    while (tail.length && now - tail[0].born > TAIL_MS) tail.shift();
+  }
+  function tailTick(now) {
+    purgeTail(now);
+    draw();
+    if (tail.length) tailRaf = requestAnimationFrame(tailTick);
+    else tailRaf = 0;
+  }
+  function kickTail() {
+    if (tailRaf) return;
+    tailRaf = requestAnimationFrame(tailTick);
+  }
+  function drawTail(t) {
+    if (tail.length < 2) return;
+    var now = nowMs();
+    var r = resultantVector();
+    var color = r ? r.color : css('--vz-sem-sum', '#c2410c');
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (var i = 1; i < tail.length; i++) {
+      var age = (now - tail[i].born) / TAIL_MS;
+      if (age < 0) age = 0;
+      if (age > 1) continue;
+      ctx.strokeStyle = rgbaOf(color, (1 - age) * 0.55);
+      ctx.lineWidth = 1 + (1 - age) * 2.4;
+      ctx.beginPath();
+      ctx.moveTo(t.x(tail[i - 1].x), t.y(tail[i - 1].y));
+      ctx.lineTo(t.x(tail[i].x), t.y(tail[i].y));
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   function draw() {
     if (!view) view = bounds();
     var size = resize();
@@ -4475,6 +4815,7 @@ function _vizSpecVectorRuntime() {
       });
     }
     drawConstruction(t);
+    drawTail(t);
     paths.forEach(function (p) {
       ctx.save();
       ctx.strokeStyle = p.color;
@@ -4642,6 +4983,7 @@ function _vizSpecVectorRuntime() {
         params[p.id] = Number(input.value);
         out.textContent = fmt(params[p.id], 3);
         buildAll();
+        recordTail();
         updateReadouts(derivedValues());
         if (!userView) view = bounds();
         hover = null;
@@ -4754,6 +5096,7 @@ function _vizSpecVectorRuntime() {
     buildAll();
     syncInputs();
     updateReadouts(derivedValues());
+    recordTail();
   }
   function hideTip() {
     if (tip) tip.style.display = 'none';
@@ -4916,6 +5259,8 @@ function _vizSpecVectorRuntime() {
       reset.addEventListener('click', function () {
         userView = false;
         view = bounds();
+        tail.length = 0;
+        if (tailRaf) { cancelAnimationFrame(tailRaf); tailRaf = 0; }
         if (tip) tip.style.display = 'none';
         hover = null;
         hoverVector = -1;
@@ -4940,6 +5285,1186 @@ function _vizSpecVectorRuntime() {
   updateReadouts(derivedValues());
   draw();
   install();
+}
+
+// ====== 机构模板运行时（P2 2026-12-14，会被 String() 嵌进 iframe）======
+// 三类平面机构：gears（外啮合渐开线齿轮副）、slider-crank（曲柄滑块）、
+// four-bar（四连杆）。模型只给几何尺寸与转速；齿廓、啮合线、运动学、读数、
+// HUD 和比例尺全部由模板算，保证同一份内容单在本地稳定复现。
+function _vizSpecMechanismRuntime() {
+  var canvas = document.getElementById('vzCanvas');
+  if (!canvas) return;
+  var ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  var wrap = canvas.parentNode;
+  var legend = document.getElementById('vzLegend');
+  var controls = document.getElementById('vzControls');
+  var readouts = document.getElementById('vzReadouts');
+  var WORDS = (typeof VZ_WORDS === 'object' && VZ_WORDS) ? VZ_WORDS : {};
+  var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+  var kind = (SPEC.model && SPEC.model.kind) ? String(SPEC.model.kind) : 'gears';
+
+  var DEFS = {
+    gears: [
+      { id: 'm', label: '模数', unit: 'mm', min: 1, max: 10, step: 0.5, value: 4 },
+      { id: 'z1', label: '主动轮齿数', unit: '', min: 8, max: 80, step: 1, value: 18 },
+      { id: 'z2', label: '从动轮齿数', unit: '', min: 8, max: 80, step: 1, value: 36 },
+      { id: 'alpha', label: '压力角', unit: '°', min: 14.5, max: 25, step: 0.5, value: 20 },
+      { id: 'rpm', label: '主动轮转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 60 }
+    ],
+    'slider-crank': [
+      { id: 'r', label: '曲柄半径', unit: 'mm', min: 10, max: 150, step: 5, value: 50 },
+      { id: 'l', label: '连杆长度', unit: 'mm', min: 40, max: 500, step: 5, value: 150 },
+      { id: 'rpm', label: '曲柄转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 60 }
+    ],
+    'four-bar': [
+      { id: 'a', label: '机架长度', unit: 'mm', min: 40, max: 300, step: 5, value: 120 },
+      { id: 'b', label: '曲柄长度', unit: 'mm', min: 15, max: 150, step: 5, value: 40 },
+      { id: 'c', label: '连杆长度', unit: 'mm', min: 30, max: 300, step: 5, value: 120 },
+      { id: 'd', label: '摇杆长度', unit: 'mm', min: 30, max: 300, step: 5, value: 90 },
+      { id: 'rpm', label: '曲柄转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 40 }
+    ]
+  };
+  if (!DEFS[kind]) kind = 'gears';
+  var defs = DEFS[kind];
+  var params = {};
+  var declared = {};
+  (SPEC.parameters || []).forEach(function (p) { if (p && p.id) declared[p.id] = p; });
+  (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
+  defs.forEach(function (d) {
+    var p = declared[d.id];
+    if (p) {
+      if (isFinite(Number(p.value))) d.value = Number(p.value);
+      if (isFinite(Number(p.min)) && isFinite(Number(p.max)) && Number(p.min) < Number(p.max)) {
+        d.min = Number(p.min);
+        d.max = Number(p.max);
+      }
+      if (isFinite(Number(p.step)) && Number(p.step) > 0) d.step = Number(p.step);
+      if (typeof p.label === 'string' && p.label) d.label = p.label;
+      if (typeof p.unit === 'string') d.unit = p.unit;
+    }
+    if (d.id === 'z1' || d.id === 'z2') {
+      d.step = 1;
+      d.min = Math.round(d.min);
+      d.max = Math.round(d.max);
+      d.value = Math.round(d.value);
+    }
+    params[d.id] = d.value;
+  });
+
+  var T = { s: 1, ox: 0, oy: 0, w: 600, h: 400 };
+  var playing = false;
+  var raf = 0;
+  var last = 0;
+  var time = 0;
+  var couplerTrail = [];
+  var reduceMotion = false;
+  try { reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) {}
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function css(name, fallback) {
+    var v = '';
+    try { v = getComputedStyle(document.body).getPropertyValue(name) || ''; } catch (e) {}
+    v = String(v).trim();
+    return v || fallback || '';
+  }
+  function rgbaOf(color, alpha) {
+    var c = String(color == null ? '' : color).trim();
+    var m = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (m) {
+      var h = m[1];
+      if (h.length === 3) h = h.charAt(0) + h.charAt(0) + h.charAt(1) + h.charAt(1) + h.charAt(2) + h.charAt(2);
+      var r = parseInt(h.slice(0, 2), 16);
+      var g = parseInt(h.slice(2, 4), 16);
+      var b = parseInt(h.slice(4, 6), 16);
+      return 'rgba(' + r + ',' + g + ',' + b + ',' + alpha + ')';
+    }
+    return c;
+  }
+  function font(size, weight) {
+    return (weight ? weight + ' ' : '') + size + 'px ' + css('--vz-font-ui', 'system-ui,sans-serif');
+  }
+  function fmt(v, digits) {
+    if (v == null || !isFinite(v)) return '—';
+    var d = (digits == null ? 3 : digits);
+    if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(2);
+    return String(Number(v.toFixed(d)));
+  }
+  function fmtAny(v, digits) { return typeof v === 'string' ? v : fmt(v, digits); }
+  function num(id, fallback) {
+    var v = Number(params[id]);
+    return isFinite(v) ? v : fallback;
+  }
+  function fillCanvasBg(w, h) {
+    var top = css('--vz-canvas-top', '');
+    var bot = css('--vz-canvas-bot', '');
+    if (top && bot) {
+      var g = ctx.createLinearGradient(0, 0, 0, h);
+      g.addColorStop(0, top);
+      g.addColorStop(1, bot);
+      ctx.fillStyle = g;
+    } else {
+      ctx.fillStyle = css('--vz-panel', '#fff');
+    }
+    ctx.fillRect(0, 0, w, h);
+  }
+  function resize() {
+    var w = Math.max(240, wrap.clientWidth || 600);
+    var h = Math.max(220, canvas.clientHeight || 400);
+    var dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: h };
+  }
+  function roundRectPath(x, y, w, h, r) {
+    var rr = Math.max(0, Math.min(r || 0, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+  function drawHatchRect(x, y, w, h, gap, color) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(x, y, w, h);
+    ctx.clip();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    var step = Math.max(4, gap || 7);
+    for (var i = -h; i < w + h; i += step) {
+      ctx.beginPath();
+      ctx.moveTo(x + i, y + h);
+      ctx.lineTo(x + i + h, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+  function drawStageBg(w, h) {
+    fillCanvasBg(w, h);
+    var gl = css('--vz-gridline', 'rgba(120,150,190,.10)');
+    ctx.save();
+    ctx.strokeStyle = gl;
+    ctx.lineWidth = 1;
+    var x, y;
+    for (x = 0.5; x < w; x += 22) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (y = 0.5; y < h; y += 22) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    ctx.globalAlpha = 0.8;
+    for (x = 0.5; x < w; x += 110) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); }
+    for (y = 0.5; y < h; y += 110) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke(); }
+    ctx.restore();
+    var spot = ctx.createRadialGradient(w * 0.5, h * 0.42, 8, w * 0.5, h * 0.42, Math.max(w, h) * 0.62);
+    spot.addColorStop(0, css('--vz-accent-soft', 'rgba(47,111,237,.10)'));
+    spot.addColorStop(0.55, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+    var vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.30, w / 2, h / 2, Math.max(w, h) * 0.74);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,.17)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+  }
+  function drawArrow(x1, y1, x2, y2, color, width, dashed, head) {
+    var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
+    if (!isFinite(len) || len < 0.5) return;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.lineWidth = width || 2;
+    ctx.setLineDash(dashed ? [5, 4] : []);
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    var h = Math.min(head || 10, len * 0.45);
+    var a = Math.atan2(dy, dx);
+    ctx.beginPath();
+    ctx.moveTo(x2, y2);
+    ctx.lineTo(x2 - h * Math.cos(a - 0.42), y2 - h * Math.sin(a - 0.42));
+    ctx.lineTo(x2 - h * Math.cos(a + 0.42), y2 - h * Math.sin(a + 0.42));
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawHudPill(rightX, y, text, color) {
+    ctx.save();
+    ctx.font = font(10.5, 700);
+    var tw = ctx.measureText(text).width;
+    var pw = tw + 16;
+    var x = rightX - pw;
+    roundRectPath(x, y, pw, 19, 9.5);
+    ctx.fillStyle = css('--vz-panel-2', '#1d2633');
+    ctx.fill();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.14;
+    ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = color;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, x + pw / 2, y + 9.8);
+    ctx.restore();
+  }
+  function niceStep(raw) {
+    var pow = Math.pow(10, Math.floor(Math.log(Math.max(1e-9, raw)) / Math.LN10));
+    var n = raw / pow;
+    return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 5 ? 5 : 10) * pow;
+  }
+  function derivedValues() {
+    var vars = {};
+    Object.keys(params).forEach(function (k) { vars[k] = params[k]; });
+    (SPEC.derived || []).forEach(function (d) {
+      if (!d || !d.id) return;
+      if (d.expr) {
+        try { vars[d.id] = evalExpr(d.expr, vars); } catch (e) { vars[d.id] = NaN; }
+      } else {
+        vars[d.id] = Number(d.value);
+      }
+    });
+    return vars;
+  }
+  function readoutHtml(key, label, unit, value, cls, primary) {
+    return '<div class="vz-readout' + (cls || '') + (primary ? ' is-primary' : '') + '">' +
+      '<span>' + esc(label) + '</span><b data-ro="' + key + '">' + fmtAny(value, 3) +
+      '</b><em>' + esc(unit || '') + '</em></div>';
+  }
+  function roSem(label) {
+    var s = String(label || '');
+    if (/传动比|机构类型/.test(s)) return ' ro-f1';
+    if (/中心距|连杆比|摇杆摆角/.test(s)) return ' ro-f2';
+    if (/从动轮转速|滑块最大速度/.test(s)) return ' ro-sum';
+    if (/节线速度|行程/.test(s)) return ' ro-kinetic';
+    return '';
+  }
+  var roSynced = false;
+  function buildReadouts() {
+    if (!readouts) return;
+    var html = '';
+    if (kind === 'gears') {
+      html += readoutHtml('ratio', WORDS.transmissionRatio || '传动比', '', 0, ' ro-f1', true);
+      html += readoutHtml('center', WORDS.centerDistance || '中心距', 'mm', 0, ' ro-f2');
+      html += readoutHtml('driven', WORDS.drivenRpm || '从动轮转速', 'r/min', 0, ' ro-sum');
+      html += readoutHtml('pitch', WORDS.pitchSpeed || '节线速度', 'm/s', 0, ' ro-kinetic');
+    } else if (kind === 'slider-crank') {
+      html += readoutHtml('stroke', WORDS.stroke || '行程', 'mm', 0, ' ro-f1', true);
+      html += readoutHtml('rod', WORDS.rodRatio || '连杆比', '', 0, ' ro-f2');
+      html += readoutHtml('maxV', WORDS.sliderMaxSpeed || '滑块最大速度', 'm/s', 0, ' ro-kinetic');
+    } else {
+      html += readoutHtml('type', WORDS.mechType || '机构类型', '', '—', ' ro-f1', true);
+      html += readoutHtml('swing', WORDS.rockerSwing || '摇杆摆角', '°', 0, ' ro-f2');
+    }
+    (SPEC.readouts || []).forEach(function (r, i) {
+      html += '<div class="vz-readout' + roSem(r.label) + '"><span data-vz-field="readouts.' + i + '.label">' +
+        esc(r.label) + '</span><b data-vz-field="readouts.' + i + '.value" data-ro-custom="' + i +
+        '">—</b><em>' + esc(r.unit || '') + '</em></div>';
+    });
+    readouts.innerHTML = html;
+    roSynced = false;
+    updateReadouts(true);
+  }
+  function setRo(key, value, flash) {
+    if (!readouts) return;
+    var el = readouts.querySelector('[data-ro="' + key + '"]');
+    if (!el) return;
+    var text = fmtAny(value, 3);
+    if (el.textContent === text) return;
+    el.textContent = text;
+    if (flash && roSynced && el.parentNode) {
+      var card = el.parentNode;
+      card.classList.remove('is-flash');
+      void card.offsetWidth;
+      card.classList.add('is-flash');
+    }
+  }
+  function updateReadouts(full) {
+    if (!readouts) return;
+    if (kind === 'gears') {
+      var g = gearInfo();
+      setRo('ratio', g.ratio, true);
+      setRo('center', g.a, true);
+      setRo('driven', g.drivenRpm, true);
+      setRo('pitch', g.pitchSpeed, true);
+    } else if (kind === 'slider-crank') {
+      var s = sliderInfo();
+      setRo('stroke', s.stroke, true);
+      setRo('rod', s.ratio, true);
+      setRo('maxV', s.maxV / 1000, true);
+    } else {
+      var f = fourBarInfo();
+      setRo('type', f.type, true);
+      setRo('swing', f.swing, true);
+    }
+    if (full) {
+      var vars = derivedValues();
+      (SPEC.readouts || []).forEach(function (r, i) {
+        var el = readouts.querySelector('[data-ro-custom="' + i + '"]');
+        if (!el) return;
+        var value;
+        if (r.expr) { try { value = evalExpr(r.expr, vars); } catch (e) { value = NaN; } }
+        else value = Number(r.value);
+        var text = fmt(value, r.digits);
+        if (el.textContent === text) return;
+        el.textContent = text;
+        if (roSynced && el.parentNode) {
+          var card = el.parentNode;
+          card.classList.remove('is-flash');
+          void card.offsetWidth;
+          card.classList.add('is-flash');
+        }
+      });
+      roSynced = true;
+    }
+  }
+  function buildControls() {
+    if (!controls) return;
+    controls.innerHTML = '';
+    defs.forEach(function (p) {
+      var row = document.createElement('label');
+      row.className = 'vz-control';
+      var head = document.createElement('span');
+      head.className = 'vz-control-head';
+      head.innerHTML = '<b data-vz-field="parameters.' + esc(p.id) + '.label">' + esc(p.label) + '</b>' +
+        (p.unit ? ' <em>(' + esc(p.unit) + ')</em>' : '') +
+        ' <code>' + esc(p.id) + '</code>';
+      var out = document.createElement('output');
+      out.textContent = fmt(params[p.id], 3);
+      var input = document.createElement('input');
+      input.type = 'range';
+      input.min = String(p.min);
+      input.max = String(p.max);
+      input.step = String(p.step);
+      input.value = String(params[p.id]);
+      input.setAttribute('aria-label', p.label);
+      input.setAttribute('data-vz-field', 'parameters.' + p.id + '.value');
+      input.addEventListener('input', function () {
+        params[p.id] = Number(input.value);
+        out.textContent = fmt(params[p.id], 3);
+        resetSim();
+      });
+      var line = document.createElement('span');
+      line.className = 'vz-control-line';
+      line.appendChild(input);
+      line.appendChild(out);
+      row.appendChild(head);
+      row.appendChild(line);
+      controls.appendChild(row);
+    });
+  }
+
+  // ---- 运动学 ----
+  function omega() { return num('rpm', 60) * Math.PI / 30; }
+  function gearInfo() {
+    var m = Math.max(0.05, num('m', 4));
+    var z1 = Math.max(3, Math.round(num('z1', 18)));
+    var z2 = Math.max(3, Math.round(num('z2', 36)));
+    var alpha = Math.max(1, Math.min(40, num('alpha', 20))) * Math.PI / 180;
+    var rpm = num('rpm', 60);
+    var r1 = m * z1 / 2;
+    var r2 = m * z2 / 2;
+    return {
+      m: m, z1: z1, z2: z2, alpha: alpha, rpm: rpm,
+      r1: r1, r2: r2, a: r1 + r2,
+      ra1: r1 + m, ra2: r2 + m,
+      rb1: r1 * Math.cos(alpha), rb2: r2 * Math.cos(alpha),
+      ratio: z2 / z1,
+      drivenRpm: rpm * z1 / z2,
+      pitchSpeed: Math.PI * m * z1 * Math.abs(rpm) / 60000
+    };
+  }
+  function sliderInfo() {
+    var r = Math.max(1, num('r', 50));
+    var l = Math.max(r * 1.001, num('l', 150));
+    var w = omega();
+    var maxV = 0;
+    for (var i = 0; i < 720; i++) {
+      var th = i * Math.PI / 360;
+      var den = Math.sqrt(Math.max(1e-9, l * l - r * r * Math.sin(th) * Math.sin(th)));
+      var v = -r * w * Math.sin(th) - (r * r * w * Math.sin(th) * Math.cos(th)) / den;
+      if (Math.abs(v) > maxV) maxV = Math.abs(v);
+    }
+    return { r: r, l: l, w: w, stroke: 2 * r, ratio: r / l, maxV: maxV };
+  }
+  function sliderState(theta) {
+    var r = Math.max(1, num('r', 50));
+    var l = Math.max(r * 1.001, num('l', 150));
+    var s2 = r * r * Math.sin(theta) * Math.sin(theta);
+    var den = Math.sqrt(Math.max(1e-9, l * l - s2));
+    var x = r * Math.cos(theta) + den;
+    var v = -r * omega() * Math.sin(theta) -
+      (r * r * omega() * Math.sin(theta) * Math.cos(theta)) / den;
+    return { theta: theta, x: x, v: v };
+  }
+  function fourBarSolve(theta) {
+    var a = num('a', 120);
+    var b = Math.max(1, num('b', 40));
+    var c = Math.max(1, num('c', 120));
+    var d = Math.max(1, num('d', 90));
+    var Bx = b * Math.cos(theta), By = b * Math.sin(theta);
+    var dx = a - Bx, dy = -By;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    if (dist < 1e-9 || dist > c + d + 1e-9 || dist < Math.abs(c - d) - 1e-9) return null;
+    var k = (c * c - d * d + dist * dist) / (2 * dist);
+    var h2 = c * c - k * k;
+    if (h2 < -1e-7) return null;
+    var h = Math.sqrt(Math.max(0, h2));
+    var mx = Bx + k * dx / dist, my = By + k * dy / dist;
+    var perpX = -dy / dist, perpY = dx / dist;
+    var c1 = { x: mx + h * perpX, y: my + h * perpY };
+    var c2 = { x: mx - h * perpX, y: my - h * perpY };
+    var C = c1.y >= c2.y ? c1 : c2;
+    return { B: { x: Bx, y: By }, C: C };
+  }
+  function fourBarInfo() {
+    var a = num('a', 120), b = Math.max(1, num('b', 40));
+    var c = Math.max(1, num('c', 120)), d = Math.max(1, num('d', 90));
+    var lens = [a, b, c, d];
+    var sum = 0, longest = -Infinity, shortest = Infinity, shortestIdx = 0;
+    for (var i = 0; i < 4; i++) {
+      sum += lens[i];
+      if (lens[i] > longest) longest = lens[i];
+      if (lens[i] < shortest) { shortest = lens[i]; shortestIdx = i; }
+    }
+    var grashof = longest < sum - longest + 1e-9;
+    var type;
+    if (Math.abs(a - c) < 1e-6 && Math.abs(b - d) < 1e-6) type = '平行四边形机构';
+    else if (!grashof) type = '非格拉肖夫机构';
+    else if (shortestIdx === 0) type = '双曲柄机构';
+    else if (shortestIdx === 1) type = '曲柄摇杆机构';
+    else type = '双摇杆机构';
+    var minA = Infinity, maxA = -Infinity;
+    var prevA = null;
+    for (var j = 0; j < 720; j++) {
+      var sol = fourBarSolve(j * Math.PI / 360);
+      if (!sol) continue;
+      var ang = Math.atan2(sol.C.y, sol.C.x - a);
+      // 角度按相邻样本展开，避免在 ±π 处把摆角算成近 360°。
+      if (prevA != null) {
+        while (ang - prevA > Math.PI) ang -= Math.PI * 2;
+        while (ang - prevA < -Math.PI) ang += Math.PI * 2;
+      }
+      prevA = ang;
+      if (ang < minA) minA = ang;
+      if (ang > maxA) maxA = ang;
+    }
+    return {
+      a: a, b: b, c: c, d: d, type: type, grashof: grashof,
+      minA: minA, maxA: maxA,
+      swing: isFinite(minA) ? (maxA - minA) * 180 / Math.PI : NaN
+    };
+  }
+
+  // ---- 世界坐标 → 屏幕坐标 ----
+  function setFit(bounds) {
+    var size = resize();
+    var w = size.w, h = size.h;
+    var padL = 46, padR = 28, padT = 48, padB = 56;
+    var bw = Math.max(1e-6, bounds.x1 - bounds.x0);
+    var bh = Math.max(1e-6, bounds.y1 - bounds.y0);
+    var s = Math.min((w - padL - padR) / bw, (h - padT - padB) / bh);
+    if (!isFinite(s) || s <= 0) s = 1;
+    var ox = padL + ((w - padL - padR) - bw * s) / 2 - bounds.x0 * s;
+    var oy = padT + ((h - padT - padB) - bh * s) / 2 + bounds.y1 * s;
+    T = { s: s, ox: ox, oy: oy, w: w, h: h };
+  }
+  function X(x) { return T.ox + x * T.s; }
+  function Y(y) { return T.oy - y * T.s; }
+
+  function drawSpin(cx, cy, radius, dir, color) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.8;
+    ctx.lineWidth = 1.6;
+    var a0 = -Math.PI * 0.72;
+    var a1 = a0 + Math.PI * 1.05 * dir;
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, a0, a1, dir < 0);
+    ctx.stroke();
+    var ax = cx + Math.cos(a1) * radius;
+    var ay = cy + Math.sin(a1) * radius;
+    var tangent = a1 + (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+    drawArrow(ax - Math.cos(tangent) * 8, ay - Math.sin(tangent) * 8, ax, ay, color, 1.6, false, 7);
+    ctx.restore();
+  }
+  function drawScaleBar(w, h) {
+    var target = 82;
+    var step = niceStep(target / Math.max(1e-9, T.s));
+    var px = step * T.s;
+    if (px < 34) { step *= 2; px = step * T.s; }
+    if (px > 150) { step /= 2; px = step * T.s; }
+    var x1 = w - 16;
+    var x0 = x1 - px;
+    var y = h - 18;
+    if (x0 < 20) return;
+    var muted = css('--vz-muted', '#5b6b80');
+    ctx.save();
+    ctx.strokeStyle = muted;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+    ctx.moveTo(x0, y - 4); ctx.lineTo(x0, y + 4);
+    ctx.moveTo(x1, y - 4); ctx.lineTo(x1, y + 4);
+    ctx.stroke();
+    ctx.fillStyle = muted;
+    ctx.font = font(10.5, 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(fmt(step) + ' mm', (x0 + x1) / 2, y - 6);
+    ctx.restore();
+  }
+
+  // ---- 齿轮副 ----
+  function invAt(r, rb) {
+    if (r <= rb) return 0;
+    var t = Math.sqrt(Math.max(0, (r / rb) * (r / rb) - 1));
+    return t - Math.atan(t);
+  }
+  function gearPath(cx, cy, z, m, alpha, rot) {
+    var rp = m * z / 2;
+    var rb = rp * Math.cos(alpha);
+    var ra = rp + m;
+    var rf = Math.max(0.18 * m, rp - 1.25 * m);
+    var rStart = Math.max(rb, rf);
+    var invA = Math.tan(alpha) - alpha;
+    var step = Math.PI * 2 / z;
+    var halfPiZ = Math.PI / (2 * z);
+    var rootHalf = halfPiZ + invAt(rStart, rb) - invA;
+    var tipHalf = halfPiZ + invAt(ra, rb) - invA;
+    var flankN = z <= 30 ? 6 : 4;
+    function px(r, ang) { return X(cx + r * Math.cos(ang)); }
+    function py(r, ang) { return Y(cy + r * Math.sin(ang)); }
+    ctx.beginPath();
+    for (var k = 0; k < z; k++) {
+      var phi = rot + k * step;
+      var a0 = phi - rootHalf;
+      if (k === 0) ctx.moveTo(px(rf, a0), py(rf, a0));
+      else ctx.lineTo(px(rf, a0), py(rf, a0));
+      if (rStart > rf + 1e-9) ctx.lineTo(px(rStart, a0), py(rStart, a0));
+      var i;
+      for (i = 0; i <= flankN; i++) {
+        var r = rStart + (ra - rStart) * i / flankN;
+        var ang = phi - (halfPiZ + invAt(r, rb) - invA);
+        ctx.lineTo(px(r, ang), py(r, ang));
+      }
+      var a1 = phi - tipHalf, a2 = phi + tipHalf;
+      for (i = 1; i <= 3; i++) {
+        var ta = a1 + (a2 - a1) * i / 3;
+        ctx.lineTo(px(ra, ta), py(ra, ta));
+      }
+      for (i = flankN; i >= 0; i--) {
+        var r2 = rStart + (ra - rStart) * i / flankN;
+        var ang2 = phi + (halfPiZ + invAt(r2, rb) - invA);
+        ctx.lineTo(px(r2, ang2), py(r2, ang2));
+      }
+      if (rStart > rf + 1e-9) {
+        var a3 = phi + rootHalf;
+        ctx.lineTo(px(rf, a3), py(rf, a3));
+      }
+      // 齿根圆弧连到下一颗齿：角度从 φ+rootHalf 走到 φ+step−rootHalf。
+      var a4 = phi + step - rootHalf;
+      var arcN = 3;
+      for (i = 1; i <= arcN; i++) {
+        var aa = (phi + rootHalf) + (a4 - (phi + rootHalf)) * i / arcN;
+        ctx.lineTo(px(rf, aa), py(rf, aa));
+      }
+    }
+    ctx.closePath();
+  }
+  function drawGear(cx, cy, z, m, alpha, rot, color) {
+    var rp = m * z / 2;
+    var rb = rp * Math.cos(alpha);
+    var ra = rp + m;
+    var cxs = X(cx), cys = Y(cy);
+    ctx.save();
+    gearPath(cx, cy, z, m, alpha, rot);
+    ctx.fillStyle = rgbaOf(color, 0.12);
+    ctx.fill();
+    var grad = ctx.createRadialGradient(
+      cxs - ra * T.s * 0.25, cys - ra * T.s * 0.30, Math.max(2, ra * T.s * 0.08),
+      cxs, cys, Math.max(8, ra * T.s)
+    );
+    grad.addColorStop(0, 'rgba(255,255,255,.24)');
+    grad.addColorStop(0.55, rgbaOf(color, 0.06));
+    grad.addColorStop(1, 'rgba(0,0,0,.20)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+    // 节圆（虚线）与基圆（点线）：看得出啮合发生在节圆上。
+    ctx.setLineDash([5, 4]);
+    ctx.strokeStyle = rgbaOf(color, 0.55);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cxs, cys, rp * T.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([2, 4]);
+    ctx.strokeStyle = rgbaOf(color, 0.35);
+    ctx.beginPath();
+    ctx.arc(cxs, cys, rb * T.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // 轮毂与轴孔。
+    var hub = Math.max(3, rp * T.s * 0.18);
+    ctx.beginPath();
+    ctx.arc(cxs, cys, hub, 0, Math.PI * 2);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.fill();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(cxs, cys, Math.max(1.2, hub * 0.34), 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+    ctx.restore();
+  }
+  function drawGears(w, h) {
+    var g = gearInfo();
+    var maxR = Math.max(g.ra1, g.ra2);
+    var margin = g.m * 2.2;
+    setFit({ x0: -g.ra1 - margin, x1: g.a + g.ra2 + margin, y0: -maxR - margin, y1: maxR + margin });
+    var accent = css('--vz-accent', '#2f6fed');
+    var accent2 = css('--vz-series-2', '#e0563f');
+    var sum = css('--vz-sem-sum', '#c2410c');
+    var muted = css('--vz-muted', '#5b6b80');
+    var line2 = css('--vz-line-2', css('--vz-line', '#d7e0ee'));
+    var theta1 = omega() * time;
+    var theta2 = -theta1 * g.z1 / g.z2 + Math.PI - Math.PI / g.z2;
+    // 先画从动大轮，再画主动轮：啮合处小轮齿廓保持清晰，不会被打大轮的半透明填充盖住。
+    drawGear(g.a, 0, g.z2, g.m, g.alpha, theta2, accent2);
+    drawGear(0, 0, g.z1, g.m, g.alpha, theta1, accent);
+    // 啮合线：过节点、与公切线成压力角 α，且同时切于两个基圆。
+    var px = X(g.r1), py = Y(0);
+    var dx = Math.sin(g.alpha), dy = Math.cos(g.alpha);
+    var L = (g.ra1 + g.ra2) * 1.15;
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(sum, 0.7);
+    ctx.lineWidth = 1.4;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.moveTo(X(g.r1 - dx * L), Y(0 + dy * L));
+    ctx.lineTo(X(g.r1 + dx * L), Y(0 - dy * L));
+    ctx.stroke();
+    ctx.restore();
+    // 力流：沿啮合线从主动轮指向从动轮。
+    var startX = g.r1 - dx * L * 0.42, startY = dy * L * 0.42;
+    var endX = g.r1 + dx * L * 0.42, endY = -dy * L * 0.42;
+    drawArrow(X(startX), Y(startY), X(endX), Y(endY), sum, 2.4, false, 11);
+    // 节点。
+    ctx.fillStyle = sum;
+    ctx.beginPath();
+    ctx.arc(px, py, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    // 转向弧标。
+    drawSpin(X(0), Y(0), Math.max(14, g.r1 * T.s * 0.55), -1, accent);
+    drawSpin(X(g.a), Y(0), Math.max(14, g.r2 * T.s * 0.55), 1, accent2);
+    // 轮名。
+    ctx.save();
+    ctx.font = font(11, 700);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = accent;
+    ctx.fillText('主动轮 z₁=' + g.z1, X(0), Y(g.ra1) - 9);
+    ctx.fillStyle = accent2;
+    ctx.fillText('从动轮 z₂=' + g.z2, X(g.a), Y(g.ra2) - 9);
+    // 中心距标注。
+    var dimY = Math.max(Y(-g.ra1), Y(-g.ra2)) + 20;
+    ctx.strokeStyle = muted;
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(X(0), dimY - 4); ctx.lineTo(X(0), dimY + 4);
+    ctx.moveTo(X(g.a), dimY - 4); ctx.lineTo(X(g.a), dimY + 4);
+    ctx.moveTo(X(0), dimY); ctx.lineTo(X(g.a), dimY);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = muted;
+    ctx.font = font(10.5, 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('中心距 a = ' + fmt(g.a, 2) + ' mm', (X(0) + X(g.a)) / 2, dimY + 5);
+    ctx.restore();
+    // 渐开线齿廓引注：指向主动轮右上的一颗齿，标签垫底避免压在轮齿上看不清。
+    var toothAng = theta1 + Math.PI * 2 / g.z1 * 2;
+    var lx = X(g.r1 * Math.cos(toothAng)), ly = Y(g.r1 * Math.sin(toothAng));
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.5);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(lx, ly);
+    ctx.lineTo(lx + 27, ly - 23);
+    ctx.stroke();
+    ctx.font = font(9.5, 600);
+    var leaderText = '渐开线齿廓';
+    var leaderW = ctx.measureText(leaderText).width + 10;
+    roundRectPath(lx + 27, ly - 32, leaderW, 16, 8);
+    ctx.fillStyle = css('--vz-panel', '#fff');
+    ctx.globalAlpha = 0.86;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = muted;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(leaderText, lx + 32, ly - 24);
+    ctx.restore();
+    // HUD。
+    ctx.fillStyle = muted;
+    ctx.font = font(10.5, 600);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('t = ' + fmt(time, 2) + ' s', 13, 11);
+    ctx.fillStyle = css('--vz-dim', '#6a7f9f');
+    ctx.fillText('n₁ = ' + fmt(g.rpm, 0) + ' r/min · n₂ = ' + fmt(g.drivenRpm, 1) + ' r/min', 13, 27);
+    drawHudPill(w - 12, 10, 'i = ' + fmt(g.ratio, 2) + ' · α = ' + fmt(g.alpha * 180 / Math.PI, 0) + '°', sum);
+    drawScaleBar(w, h);
+    if (legend) {
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>主动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>从动轮</span>' +
+        '<span class="vz-legend-item"><i style="background:' + sum + '"></i>啮合线 / 力流</span>';
+    }
+  }
+
+  // ---- 曲柄滑块 ----
+  function drawSlider(w, h) {
+    var sInfo = sliderInfo();
+    var r = sInfo.r, l = sInfo.l;
+    var margin = r * 0.45;
+    setFit({ x0: -r - margin, x1: l + r + margin, y0: -r - margin, y1: r + margin });
+    var accent = css('--vz-accent', '#2f6fed');
+    var accent2 = css('--vz-series-2', '#e0563f');
+    var green = css('--vz-series-3', '#1f9d74');
+    var sum = css('--vz-sem-sum', '#c2410c');
+    var muted = css('--vz-muted', '#5b6b80');
+    var dim = css('--vz-dim', '#6a7f9f');
+    var line2 = css('--vz-line-2', css('--vz-line', '#d7e0ee'));
+    var panel2 = css('--vz-panel-2', '#1d2633');
+    var st = sliderState(omega() * time + Math.PI / 3);
+    var cxs = X(0), cys = Y(0);
+    var pinX = X(r * Math.cos(st.theta)), pinY = Y(r * Math.sin(st.theta));
+    var qx = X(st.x), qy = Y(0);
+    var blockW = Math.max(18, r * T.s * 0.34);
+    var blockH = Math.max(14, r * T.s * 0.26);
+
+    // 导轨：两条水平线 + 外侧斜线阴影。
+    var railL = X(-r * 1.05), railR = X(l + r * 1.02);
+    ctx.save();
+    ctx.strokeStyle = line2;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(railL, qy - blockH / 2 - 7); ctx.lineTo(railR, qy - blockH / 2 - 7);
+    ctx.moveTo(railL, qy + blockH / 2 + 7); ctx.lineTo(railR, qy + blockH / 2 + 7);
+    ctx.stroke();
+    ctx.restore();
+    drawHatchRect(railL, qy - blockH / 2 - 13, railR - railL, 5, 6, line2);
+    drawHatchRect(railL, qy + blockH / 2 + 8, railR - railL, 5, 6, line2);
+    // 机架与曲柄中心轴承。
+    ctx.strokeStyle = line2;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cxs - 26, cys + blockH * 1.9);
+    ctx.lineTo(cxs + 26, cys + blockH * 1.9);
+    ctx.stroke();
+    drawHatchRect(cxs - 26, cys + blockH * 1.9, 52, 6, 6, line2);
+    // 曲柄圆（虚线）和曲柄。
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.55);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.arc(cxs, cys, r * T.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    ctx.save();
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cxs, cys);
+    ctx.lineTo(pinX, pinY);
+    ctx.stroke();
+    ctx.strokeStyle = accent2;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(pinX, pinY);
+    ctx.lineTo(qx, qy);
+    ctx.stroke();
+    ctx.restore();
+    // 止点虚线。
+    var deadL = X(l - r), deadR = X(l + r);
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(muted, 0.55);
+    ctx.setLineDash([4, 5]);
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(deadL, qy - blockH * 1.45); ctx.lineTo(deadL, qy + blockH * 1.45);
+    ctx.moveTo(deadR, qy - blockH * 1.45); ctx.lineTo(deadR, qy + blockH * 1.45);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = muted;
+    ctx.font = font(9.5, 600);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'top';
+    ctx.fillText('内止点', deadL, qy + blockH * 1.5);
+    ctx.fillText('外止点', deadR, qy + blockH * 1.5);
+    // 滑块：渐变金属块 + 销轴。
+    ctx.save();
+    var sg = ctx.createLinearGradient(0, qy - blockH / 2, 0, qy + blockH / 2);
+    sg.addColorStop(0, 'rgba(255,255,255,.30)');
+    sg.addColorStop(0.45, green);
+    sg.addColorStop(1, 'rgba(0,0,0,.28)');
+    roundRectPath(qx - blockW / 2, qy - blockH / 2, blockW, blockH, 5);
+    ctx.fillStyle = green;
+    ctx.fill();
+    ctx.fillStyle = sg;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,.28)';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    ctx.restore();
+    // 铰链。
+    function joint(x, y, color) {
+      ctx.beginPath();
+      ctx.arc(x, y, 5, 0, Math.PI * 2);
+      ctx.fillStyle = panel2;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    joint(cxs, cys, accent);
+    joint(pinX, pinY, accent);
+    joint(qx, qy, green);
+    // 转角弧。
+    var arcR = Math.max(26, r * T.s * 0.55);
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.7);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(cxs, cys, arcR, 0, -st.theta, st.theta > 0);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = accent;
+    ctx.font = font(10, 700);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('θ ' + fmt(st.theta * 180 / Math.PI, 0) + '°',
+      cxs + Math.cos(st.theta / 2) * (arcR + 10), cys - Math.sin(st.theta / 2) * (arcR + 10));
+    // 位移箭头。
+    var innerX = X(l - r);
+    var arrowY = qy + blockH / 2 + 22;
+    if (Math.abs(qx - innerX) > 2) {
+      drawArrow(innerX, arrowY, qx, arrowY, sum, 1.8, false, 7);
+      ctx.fillStyle = sum;
+      ctx.font = font(9.5, 600);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'top';
+      ctx.fillText('s = ' + fmt(st.x - (l - r), 1) + ' mm', (innerX + qx) / 2, arrowY + 4);
+    }
+    // 滑块推力箭头。
+    drawArrow(qx + blockW / 2 + 4, qy, qx + blockW / 2 + 34, qy, sum, 2, false, 8);
+    // HUD。
+    ctx.fillStyle = muted;
+    ctx.font = font(10.5, 600);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('t = ' + fmt(time, 2) + ' s', 13, 11);
+    ctx.fillStyle = dim;
+    ctx.fillText('θ = ' + fmt(st.theta * 180 / Math.PI, 1) + '° · v = ' + fmt(st.v / 1000, 2) + ' m/s', 13, 27);
+    drawHudPill(w - 12, 10, 'λ = r/l = ' + fmt(sInfo.ratio, 2), sum);
+    drawScaleBar(w, h);
+    if (legend) {
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + green + '"></i>滑块</span>';
+    }
+  }
+
+  // ---- 四连杆 ----
+  function fourBarBounds() {
+    var a = num('a', 120), b = Math.max(1, num('b', 40));
+    var minX = Math.min(0, a), maxX = Math.max(0, a);
+    var minY = 0, maxY = 0;
+    for (var i = 0; i < 360; i++) {
+      var sol = fourBarSolve(i * Math.PI / 180);
+      if (!sol) continue;
+      minX = Math.min(minX, sol.B.x, sol.C.x);
+      maxX = Math.max(maxX, sol.B.x, sol.C.x);
+      minY = Math.min(minY, sol.B.y, sol.C.y);
+      maxY = Math.max(maxY, sol.B.y, sol.C.y);
+    }
+    minX = Math.min(minX, -b);
+    maxX = Math.max(maxX, a + b);
+    var span = Math.max(maxX - minX, maxY - minY, 1);
+    var pad = span * 0.16 + 4;
+    return { x0: minX - pad, x1: maxX + pad, y0: minY - pad, y1: maxY + pad };
+  }
+  function drawFourBar(w, h) {
+    var f = fourBarInfo();
+    var a = f.a, b = f.b, c = f.c, d = f.d;
+    setFit(fourBarBounds());
+    var accent = css('--vz-accent', '#2f6fed');
+    var accent2 = css('--vz-series-2', '#e0563f');
+    var green = css('--vz-series-3', '#1f9d74');
+    var sum = css('--vz-sem-sum', '#c2410c');
+    var muted = css('--vz-muted', '#5b6b80');
+    var dim = css('--vz-dim', '#6a7f9f');
+    var line2 = css('--vz-line-2', css('--vz-line', '#d7e0ee'));
+    var panel2 = css('--vz-panel-2', '#1d2633');
+    var theta = omega() * time + Math.PI / 3;
+    var sol = fourBarSolve(theta);
+    if (!sol) {
+      ctx.save();
+      ctx.fillStyle = css('--vz-warn', '#d97706');
+      ctx.font = font(13, 700);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('这组尺寸无法装配：请调大/调小连杆或摇杆', w / 2, h / 2);
+      ctx.restore();
+      drawScaleBar(w, h);
+      return;
+    }
+    var Ax = X(0), Ay = Y(0), Dx = X(a), Dy = Y(0);
+    var Bx = X(sol.B.x), By = Y(sol.B.y);
+    var Cx = X(sol.C.x), Cy = Y(sol.C.y);
+    // 地面：机架 + 两个固定铰支座。
+    ctx.save();
+    ctx.strokeStyle = line2;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(Ax, Ay); ctx.lineTo(Dx, Dy);
+    ctx.stroke();
+    drawHatchRect(Math.min(Ax, Dx) - 14, Ay + 1, Math.abs(Dx - Ax) + 28, 7, 6, line2);
+    ctx.restore();
+    function ground(x, y) {
+      ctx.save();
+      ctx.fillStyle = panel2;
+      ctx.strokeStyle = line2;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x, y - 8);
+      ctx.lineTo(x - 9, y + 7);
+      ctx.lineTo(x + 9, y + 7);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ground(Ax, Ay);
+    ground(Dx, Dy);
+    // 摇杆摆角范围：按真实极限位置画弧，而不是画满半圈。
+    if (isFinite(f.swing) && f.swing > 0.5 && isFinite(f.minA) && isFinite(f.maxA)) {
+      ctx.save();
+      ctx.strokeStyle = rgbaOf(green, 0.35);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 5]);
+      ctx.beginPath();
+      ctx.arc(Dx, Dy, d * T.s, -f.maxA, -f.minA, false);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 曲柄圆。
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.45);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 5]);
+    ctx.beginPath();
+    ctx.arc(Ax, Ay, b * T.s, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // 连杆中点轨迹（最近约 3 秒）：四连杆最值得看的运动曲线。
+    var midX = (sol.B.x + sol.C.x) / 2, midY = (sol.B.y + sol.C.y) / 2;
+    if (playing) {
+      var lastP = couplerTrail[couplerTrail.length - 1];
+      if (!lastP || Math.abs(lastP.x - midX) > 1e-6 || Math.abs(lastP.y - midY) > 1e-6) {
+        couplerTrail.push({ x: midX, y: midY });
+        if (couplerTrail.length > 220) couplerTrail.shift();
+      }
+    }
+    if (couplerTrail.length > 1) {
+      ctx.save();
+      ctx.strokeStyle = rgbaOf(sum, 0.45);
+      ctx.lineWidth = 1.4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      for (var ti = 0; ti < couplerTrail.length; ti++) {
+        var tp = couplerTrail[ti];
+        var tx = X(tp.x), ty = Y(tp.y);
+        if (ti === 0) ctx.moveTo(tx, ty);
+        else ctx.lineTo(tx, ty);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+    // 三根杆：曲柄 / 连杆 / 摇杆。
+    function link(x1, y1, x2, y2, color, width) {
+      ctx.save();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    link(Ax, Ay, Bx, By, accent, 5);
+    link(Bx, By, Cx, Cy, accent2, 4);
+    link(Cx, Cy, Dx, Dy, green, 4.5);
+    function joint(x, y, color, r0) {
+      ctx.beginPath();
+      ctx.arc(x, y, r0 || 5, 0, Math.PI * 2);
+      ctx.fillStyle = panel2;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(x, y, 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    joint(Ax, Ay, accent);
+    joint(Bx, By, accent);
+    joint(Cx, Cy, accent2);
+    joint(Dx, Dy, green);
+    // 连杆中点。
+    ctx.fillStyle = sum;
+    ctx.beginPath();
+    ctx.arc(X(midX), Y(midY), 3, 0, Math.PI * 2);
+    ctx.fill();
+    // 转角弧与摇杆角。
+    var arcR = Math.max(24, b * T.s * 0.7);
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.7);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(Ax, Ay, arcR, 0, -theta, theta > 0);
+    ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = accent;
+    ctx.font = font(10, 700);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('θ ' + fmt(theta * 180 / Math.PI, 0) + '°',
+      Ax + Math.cos(theta / 2) * (arcR + 9), Ay - Math.sin(theta / 2) * (arcR + 9));
+    // HUD 与图例。
+    ctx.fillStyle = muted;
+    ctx.font = font(10.5, 600);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillText('t = ' + fmt(time, 2) + ' s', 13, 11);
+    ctx.fillStyle = dim;
+    ctx.fillText('曲柄转角 θ = ' + fmt(theta * 180 / Math.PI, 1) + '°', 13, 27);
+    drawHudPill(w - 12, 10, f.type, sum);
+    drawScaleBar(w, h);
+    if (legend) {
+      legend.innerHTML = '<span class="vz-legend-item"><i style="background:' + accent + '"></i>曲柄</span>' +
+        '<span class="vz-legend-item"><i style="background:' + accent2 + '"></i>连杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + green + '"></i>摇杆</span>' +
+        '<span class="vz-legend-item"><i style="background:' + sum + '"></i>连杆中点轨迹</span>';
+    }
+  }
+
+  function draw() {
+    var size = resize();
+    var w = size.w, h = size.h;
+    ctx.clearRect(0, 0, w, h);
+    drawStageBg(w, h);
+    T.w = w;
+    T.h = h;
+    if (kind === 'gears') drawGears(w, h);
+    else if (kind === 'slider-crank') drawSlider(w, h);
+    else drawFourBar(w, h);
+  }
+
+  function autoDuration() {
+    var rpm = Math.abs(num('rpm', 60));
+    if (!(rpm > 1e-6)) return 8;
+    var rev = 60 / rpm;
+    return Math.max(4, Math.min(20, rev * 2));
+  }
+  function resetSim() {
+    time = 0;
+    couplerTrail.length = 0;
+    last = 0;
+    draw();
+    updateReadouts(true);
+  }
+  function tick(now) {
+    if (!playing) return;
+    if (!last) last = now;
+    var dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    time += dt;
+    var d = Number(SPEC.model && SPEC.model.duration);
+    if (!(d >= 2)) d = autoDuration();
+    if (time > d) {
+      time = 0;
+      couplerTrail.length = 0;
+    }
+    draw();
+    raf = requestAnimationFrame(tick);
+  }
+  var playBtn = document.getElementById('vzPlay');
+  function updatePlayBtn() {
+    if (playBtn) playBtn.textContent = playing ? (WORDS.pause || '暂停') : (WORDS.play || '播放');
+  }
+  function play() {
+    if (playing) return;
+    playing = true;
+    last = 0;
+    updatePlayBtn();
+    raf = requestAnimationFrame(tick);
+  }
+  function pause() {
+    playing = false;
+    if (raf) { cancelAnimationFrame(raf); raf = 0; }
+    updatePlayBtn();
+    draw();
+  }
+  function togglePlay() { if (playing) pause(); else play(); }
+
+  buildControls();
+  buildReadouts();
+  if (playBtn) playBtn.addEventListener('click', togglePlay);
+  var resetBtn = document.getElementById('vzReset');
+  if (resetBtn) resetBtn.addEventListener('click', resetSim);
+  draw();
+  updateReadouts(true);
+  updatePlayBtn();
+  if (!reduceMotion) play();
+  window.addEventListener('resize', draw);
+  if (window.ResizeObserver) {
+    try { new ResizeObserver(draw).observe(wrap); } catch (e) {}
+  }
+  try {
+    new MutationObserver(draw).observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-vz-skin']
+    });
+  } catch (e) {}
 }
 
 function _vizSpecJsonForScript(spec) {
@@ -5266,6 +6791,9 @@ function _vizSpecBaseCss() {
     '#vzCanvas{display:block;width:100%;height:380px;touch-action:none;cursor:crosshair}',
     '.vz-stage-osc #vzCanvas{height:360px}',
     '.vz-stage-vec #vzCanvas{height:400px}',
+    '.vz-stage-mech #vzCanvas{height:400px}',
+    // 机构模板的读数四项、右栏稍宽；与振动模板同一套 split 配比。
+    '.vz-tpl-mechanism.vz-layout-split .vz-main{grid-template-columns:minmax(0,1.34fr) minmax(300px,1.12fr)}',
     '.vz-layout-focus #vzCanvas{height:460px}',
     // split：左栏画布跟着右栏（参数+读数）的高度长，避免画布下方留大片空白；
     // 上下限兜住，右栏再长也不会把画布拉成巨幅。
@@ -5394,14 +6922,16 @@ function _vizSpecBaseCss() {
 // 实验台：FIG 角标 + 提示 + 按钮；画布带四角取景标（纯装饰，pointer-events:none）。
 function _vizSpecStageHtml(spec, tpl, inv) {
   const stageClass = spec.template === 'oscillator' ? ' vz-stage-osc'
-    : (spec.template === 'vector' ? ' vz-stage-vec' : ' vz-stage-line');
+    : (spec.template === 'vector' ? ' vz-stage-vec'
+      : (spec.template === 'mechanism' ? ' vz-stage-mech' : ' vz-stage-line'));
   const corners = '<span class="vz-corner tl"></span><span class="vz-corner tr"></span>'
     + '<span class="vz-corner bl"></span><span class="vz-corner br"></span>';
   const claim = _vizSpecClaimHtml(spec, inv);
-  if (spec.template === 'oscillator') {
+  if (spec.template === 'oscillator' || spec.template === 'mechanism') {
+    const hint = spec.template === 'oscillator' ? VIZ_UI_WORDS.oscHint : VIZ_UI_WORDS.mechHint;
     return '<section class="vz-stage vz-chartbox' + stageClass + '">'
       + '<div class="vz-chart-toolbar"><span class="vz-fig">FIG. 01</span>'
-      + '<span class="vz-hint">' + VIZ_UI_WORDS.oscHint + '</span>'
+      + '<span class="vz-hint">' + hint + '</span>'
       + '<span class="vz-toolbar-actions"><button type="button" class="vz-btn" id="vzPlay">' + VIZ_UI_WORDS.play + '</button>'
       + '<button type="button" class="vz-btn" id="vzReset">' + VIZ_UI_WORDS.replay + '</button></span></div>'
       + claim
@@ -5471,6 +7001,12 @@ function _vizSpecModelLabel(spec) {
   if (spec.template === 'oscillator') {
     return (spec.model && spec.model.kind === 'pendulum') ? '单摆' : '弹簧振子';
   }
+  if (spec.template === 'mechanism') {
+    const kind = spec.model && spec.model.kind;
+    if (kind === 'slider-crank') return '曲柄滑块';
+    if (kind === 'four-bar') return '四连杆';
+    return '齿轮传动';
+  }
   if (spec.template === 'vector') return '矢量';
   const ser = (spec.data && spec.data.series) || [];
   return ser.length > 1 ? ('函数曲线 ×' + ser.length) : '函数曲线';
@@ -5502,7 +7038,8 @@ function _vizSpecRenderPrepared(spec, check) {
   try { invariance = _vizSpecInvariance(spec); } catch (e) {}
   const invJson = _vizSpecJsonForScript(invariance);
   const runtime = spec.template === 'oscillator' ? String(_vizSpecOscRuntime)
-    : (spec.template === 'vector' ? String(_vizSpecVectorRuntime) : String(_vizSpecRuntime));
+    : (spec.template === 'vector' ? String(_vizSpecVectorRuntime)
+      : (spec.template === 'mechanism' ? String(_vizSpecMechanismRuntime) : String(_vizSpecRuntime)));
   const evaluator = String(_vizSpecEvalExpr);
   const tplVersion = VIZ_SPEC_TEMPLATE_VERSIONS[spec.template] || 1;
   const sideHtml = _vizSpecSideHtml(spec, tpl);

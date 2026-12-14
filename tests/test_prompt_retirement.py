@@ -86,10 +86,11 @@ class VizSpecPromptTest(unittest.TestCase):
         self.assertIn("<viz-spec>", tail)
         self.assertIn("schema_version", tail)
         self.assertIn("template", tail)
-        # 第 2 步起是三类模板；断言模板名与回落口径都随提示词同步
-        for name in ('"line"', '"oscillator"', '"vector"'):
+        # 第 2 步起是内容单模板；P2（2026-12-14）加第四类 mechanism。
+        # 断言模板名与回落口径都随提示词同步。
+        for name in ('"line"', '"oscillator"', '"vector"', '"mechanism"'):
             self.assertIn(name, tail)
-        self.assertIn("不适合这三种模板", tail)
+        self.assertIn("不适合这四种模板", tail)
 
     def test_prompt_example_is_valid_json_and_vars_defined(self):
         """提示词里的示例单是模型首先照抄的模板：JSON 必须可解析，派生表达式引用的

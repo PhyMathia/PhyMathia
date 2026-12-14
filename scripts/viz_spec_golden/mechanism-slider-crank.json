@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "template": "mechanism",
+  "layout": "split",
+  "title": "曲柄滑块：旋转怎么变成往复直线运动",
+  "figure": {
+    "what": "曲柄匀速转动，通过连杆推动滑块沿导轨往复；滑块在两个止点之间移动，行程正好是曲柄半径的两倍。",
+    "how": [
+      "点播放 → 看曲柄、连杆和滑块如何联动。",
+      "拖动连杆长度 l → 连杆越短，滑块运动越不均匀。"
+    ],
+    "formula_link": "滑块位置 x=r cosθ+√(l²−r² sin²θ)；行程 s=2r，连杆比 λ=r/l 越小运动越接近简谐。",
+    "quiz": "曲柄转一圈，滑块经过几次外止点？"
+  },
+  "formula": [
+    "x=r\\cos\\theta+\\sqrt{l^2-r^2\\sin^2\\theta}",
+    "s=2r",
+    "\\lambda=\\frac{r}{l}"
+  ],
+  "symbols": [
+    { "tex": "r", "name": "曲柄半径", "unit": "mm" },
+    { "tex": "l", "name": "连杆长度", "unit": "mm" },
+    { "tex": "n", "name": "曲柄转速", "unit": "r/min" }
+  ],
+  "terms": [
+    { "term": "止点", "def": "滑块速度为零、换向的位置；外侧叫外止点，靠近曲柄叫内止点。" },
+    { "term": "连杆比", "def": "曲柄半径与连杆长度之比；越小滑块运动越平稳。" }
+  ],
+  "model": { "kind": "slider-crank", "duration": 6 },
+  "parameters": [
+    { "id": "r", "label": "曲柄半径", "unit": "mm", "min": 10, "max": 150, "step": 5, "value": 50 },
+    { "id": "l", "label": "连杆长度", "unit": "mm", "min": 40, "max": 500, "step": 5, "value": 150 },
+    { "id": "rpm", "label": "曲柄转速", "unit": "r/min", "min": 0, "max": 300, "step": 5, "value": 60 }
+  ]
+}

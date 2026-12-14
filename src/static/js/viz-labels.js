@@ -44,7 +44,20 @@ const VIZ_UI_WORDS = {
   undamped: '无阻尼',
   velocity: '速度',
   displacement: '位移',
-  angle: '角位移'
+  angle: '角位移',
+  // P2（2026-12-14）：相位图与机构模板的固定词。
+  phase: '相图',
+  phaseHint: 'x–v 轨迹',
+  mechHint: '播放/暂停动画 · 拖动参数看机构运动',
+  transmissionRatio: '传动比',
+  centerDistance: '中心距',
+  drivenRpm: '从动轮转速',
+  pitchSpeed: '节线速度',
+  stroke: '行程',
+  rodRatio: '连杆比',
+  sliderMaxSpeed: '滑块最大速度',
+  mechType: '机构类型',
+  rockerSwing: '摇杆摆角'
 };
 
 // 图说四段：序号水印 + 图标块 + 顶部色线（外观），正文与 data-vz-field 一字不动——

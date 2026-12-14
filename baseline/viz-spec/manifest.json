@@ -66,6 +66,21 @@
       "name": "oscillator-damped",
       "template": "oscillator",
       "golden": false
+    },
+    {
+      "name": "mechanism-gears",
+      "template": "mechanism",
+      "golden": false
+    },
+    {
+      "name": "mechanism-slider-crank",
+      "template": "mechanism",
+      "golden": false
+    },
+    {
+      "name": "mechanism-four-bar",
+      "template": "mechanism",
+      "golden": false
     }
   ]
 }

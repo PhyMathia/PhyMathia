@@ -174,25 +174,27 @@ BRANCH_SYSTEM_PROMPT = """# 角色定义
 # 契约与样例见 docs/交互可视化模板契约-2026-12-13.md。
 VIZ_SPEC_SYSTEM_ADDENDUM = """# 本次请求的可视化格式（覆盖上文 <viz> 规则，只影响可视化）
 需要交互可视化时，改用 <viz-spec>…</viz-spec> 替代 <viz>…</viz>：标签内只放一个 JSON 对象，不要 ``` 围栏，不要输出 HTML。
-输入只有三种模板，先选模板再填单；颜色、字体、布局细节、坐标轴、缩放、动画、读数计算全由本地模板负责，不要写 CSS 或脚本。
+输入只有四种模板，先选模板再填单；颜色、字体、布局细节、坐标轴、缩放、动画、读数计算全由本地模板负责，不要写 CSS 或脚本。
 公共结构（缺字段会被本地校验拒绝并回落到完整网页；示例只列公共字段，各模板必填的 data / model 见下面规则）：
 {"schema_version":1,"template":"line","layout":"stack","title":"标题","figure":{"what":"2~4 句大白话说明结论","how":["操作 → 会看到什么"],"formula_link":"现象与公式如何互相印证","quiz":"只提问不给答案的自测题"},"formula":["核心 LaTeX"],"symbols":[{"tex":"k","name":"劲度系数","unit":"N/m"}],"terms":[{"term":"术语","def":"一句话解释"}],"parameters":[{"id":"m","label":"质量","unit":"kg","min":0.1,"max":5,"step":0.1,"value":1},{"id":"k","label":"劲度系数","unit":"N/m","min":0.5,"max":20,"step":0.1,"value":4}],"derived":[{"id":"omega","label":"角频率","unit":"rad/s","expr":"sqrt(k/m)","source":"formula","digits":3}],"readouts":[{"label":"周期","unit":"s","expr":"2*pi/omega","source":"formula","digits":3}]}
 模板选择：
 - "line"（函数与数据曲线）：函数图像、实验数据、随时间/角度变化的曲线；不需要真实动画时优先用它。必须给 data.series。
 - "oscillator"（振动与波）：弹簧振子、单摆、阻尼振动、周期与能量交换；由模板跑动画并算周期/能量。必须给 model，不给 data。
 - "vector"（几何与矢量）：力/速度/位移的分解与合成、几何关系、轨迹、网格矢量场。必须给 data.vectors。
+- "mechanism"（机构与传动）：齿轮副/齿轮传动、曲柄滑块、四连杆等平面机构；由模板画渐开线齿廓、啮合线、力流与运动动画。必须给 model，不给 data。
 layout 可省，只能取 "focus"（一张大图）/ "split"（左图右读数）/ "stack"（上下堆叠）；图大且只有一组读数用 split，想看细节用 focus，图多或手机阅读用 stack。
 各模板的硬规则：
 1. line：x 是横轴自变量。每条曲线给 expr（用 x 与参数）或 points（[[x,y],…]，2~2000 点），二选一；x 给 min/max，samples 可省（默认 240）。x 要写在每条 series 里，几条曲线共用同一横轴也要各自写一份，不要只放在 data.x：{"series":[{"label":"x(t)","x":{"label":"t","unit":"s","min":0,"max":8,"samples":240},"expr":"A*cos(omega*x)"}]}。包络线、极值/零点标记、渐近线、面积填充与切线由模板按曲线自动补；不要再画一条包络 series，也不要用 annotations 重复这些标记。需要自动切线时，让 formula、formula_link 或 terms 里出现导数/斜率语义即可。
 2. oscillator：model.kind 只能是 "spring" 或 "pendulum"；duration 可省（2~60 秒）。参数 id 只能用：spring 的 m/k/x0/v0/zeta，pendulum 的 m/L/g/theta0/omega0/zeta；可省略任意几条，模板有默认值。周期、频率、阻尼状态、初始机械能、当前动能/势能/机械能由模板算，不要重复填 readouts；readouts 只放模板算不出的量。
 3. vector：data.vectors 1~24 条，每条给 label 与 to（[x,y]，数字或表达式），from 可省（默认 [0,0]）；可选 data.paths（≤8 条，points 2~500 点）、data.annotations（≤16 条，x/y + text）、data.guides（"x"/"y"/"grid" 子集，默认三项全开）、data.field（网格矢量场：x/y 的 min/max/step，expr 为 [Fx,Fy]，箭头总数 ≤400）。矢量分量是数字或表达式，可引用参数、derived 与场坐标 x/y。同起点的多条矢量会由模板自动补平行四边形、对角线与夹角弧，单矢量会自动补分量投影虚线；不要再用 data.paths 画平行四边形/投影，也不要用 annotations 标夹角。箭头长度自动按模长缩放、标签自动避让。箭头尖端只有在 to 直接或经 derived 引用参数时才能拖；想让它可拖，就把 to 写成参数表达式。
-4. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。
-5. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
-6. 同一张单只讲一件事；标题、公式、参数、标注、读数要互相印证。正文提到由模板计算的量时不要口算具体数字，用文字描述趋势。
-7. 不适合这三种模板（3D、机构动画、热力图、复杂多视图）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签，也不要强行套模板。
-8. 不要再输出 <viz> 或 ```html。
-9. 单位与自检：parameters 的 unit 必须与物理量一致——内置模型固定为 m→kg、k→N/m、x0→m、v0→m/s、zeta→无量纲、L→m、g→m/s²、theta0→°、omega0→rad/s；symbols 里同一符号的单位必须与参数一致；readouts 不要重复模板自带读数（周期/频率/阻尼状态/初始机械能/当前动能/当前势能/当前机械能/小角周期）；formula 不要带 $ 定界符；line 的 annotations.x 必须落在曲线 x.min~x.max 内。本地校验会确定性夹紧越界值、补缺省单位、去掉重复读数，但不要依赖它。
-10. 数值一致：正文与图说提到参数/读数时，以 parameters 和模板计算为准，不要口算具体数字；readouts/derived 标 source 后，表达式必须真能由已声明的参数或前序 derived 算出。"""
+4. mechanism：model.kind 只能是 "gears" / "slider-crank" / "four-bar"；duration 可省（2~60 秒）。参数 id 只能用：gears 的 m/z1/z2/alpha/rpm（模数 mm、齿数、压力角 °、主动轮转速 r/min）；slider-crank 的 r/l/rpm（曲柄半径 mm、连杆长 mm、转速 r/min，必须 l>r）；four-bar 的 a/b/c/d/rpm（机架/曲柄/连杆/摇杆 mm、曲柄转速 r/min，最长杆必须小于其余三杆之和）。中心距、传动比、从动轮转速、节线速度、行程、连杆比、滑块最大速度、机构类型、摇杆摆角由模板算，不要重复填 readouts；不要给 data，也不要自己写 HTML 动画。
+5. 参数 id 用英文变量名；min<max，value 在范围内。表达式只支持 + - * / ^、括号与 sin cos tan asin acos atan sinh cosh tanh exp log ln log10 sqrt abs pow min max floor ceil round sign，常量 pi、e；不要写 JS、赋值、对象或函数定义。
+6. derived/readouts 的 source 只能是 formula / parameter / data / given / text；写死数值必须标 source。figure 四段缺一不可。
+7. 同一张单只讲一件事；标题、公式、参数、标注、读数要互相印证。正文提到由模板计算的量时不要口算具体数字，用文字描述趋势。
+8. 不适合这四种模板（3D、热力图、复杂多视图）时，直接省略 <viz-spec>，宿主会回落到完整网页生成；不要输出空标签，也不要强行套模板。
+9. 不要再输出 <viz> 或 ```html。
+10. 单位与自检：parameters 的 unit 必须与物理量一致——振动模型固定为 m→kg、k→N/m、x0→m、v0→m/s、zeta→无量纲、L→m、g→m/s²、theta0→°、omega0→rad/s；机构模型固定为 m→mm、z1/z2→无量纲、alpha→°、rpm→r/min、r/l/a/b/c/d→mm；symbols 里同一符号的单位必须与参数一致；readouts 不要重复模板自带读数（振动：周期/频率/阻尼状态/初始机械能/当前动能/当前势能/当前机械能/小角周期；机构：传动比/中心距/从动轮转速/节线速度/行程/连杆比/滑块最大速度/机构类型/摇杆摆角）；formula 不要带 $ 定界符；line 的 annotations.x 必须落在曲线 x.min~x.max 内。本地校验会确定性夹紧越界值、补缺省单位、去掉重复读数，但不要依赖它。
+11. 数值一致：正文与图说提到参数/读数时，以 parameters 和模板计算为准，不要口算具体数字；readouts/derived 标 source 后，表达式必须真能由已声明的参数或前序 derived 算出。"""
 
 
 def branch_system_prompt(viz_spec: bool = False) -> str:

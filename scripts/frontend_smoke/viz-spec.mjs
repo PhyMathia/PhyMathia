@@ -100,6 +100,75 @@ const VECTOR_SPEC = {
   }
 };
 
+// P2（2026-12-14）第四类模板：机构与传动。model 必填，参数 id 受机构种类约束，
+// 中心距/传动比等读数由模板算，内容单不重复填。
+const MECH_SPEC = {
+  schema_version: 1,
+  template: 'mechanism',
+  layout: 'split',
+  title: '齿轮传动：齿数与转速怎么换',
+  figure: {
+    what: '两个外啮合齿轮靠齿廓推动，主动轮转得快、从动轮转得慢，传动比等于齿数比的倒数。',
+    how: ['点播放 → 看两轮反向转动。', '拖动 z₂ → 中心距与从动轮转速跟着变。'],
+    formula_link: 'i=z₂/z₁，a=m(z₁+z₂)/2。',
+    quiz: '只把主动轮转速加倍，传动比会变吗？'
+  },
+  formula: ['i=\\frac{z_2}{z_1}', 'a=\\frac{m(z_1+z_2)}{2}'],
+  symbols: [
+    { tex: 'm', name: '模数', unit: 'mm' },
+    { tex: 'z_1', name: '主动轮齿数', unit: '' }
+  ],
+  terms: [{ term: '模数', def: '分度圆直径与齿数之比，决定轮齿大小。' }],
+  model: { kind: 'gears', duration: 8 },
+  parameters: [
+    { id: 'm', label: '模数', unit: 'mm', min: 1, max: 10, step: 0.5, value: 4 },
+    { id: 'z1', label: '主动轮齿数', unit: '', min: 8, max: 80, step: 1, value: 18 },
+    { id: 'z2', label: '从动轮齿数', unit: '', min: 8, max: 80, step: 1, value: 36 },
+    { id: 'alpha', label: '压力角', unit: '°', min: 14.5, max: 25, step: 0.5, value: 20 },
+    { id: 'rpm', label: '主动轮转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 60 }
+  ]
+};
+
+const SLIDER_SPEC = {
+  schema_version: 1,
+  template: 'mechanism',
+  layout: 'focus',
+  title: '曲柄滑块：旋转怎么变成往复直线运动',
+  figure: {
+    what: '曲柄匀速转动，通过连杆推动滑块沿导轨往复。',
+    how: ['点播放 → 看曲柄、连杆和滑块联动。'],
+    formula_link: 'x=r cosθ+√(l²−r² sin²θ)，行程 s=2r。',
+    quiz: '曲柄转一圈，滑块经过几次外止点？'
+  },
+  model: { kind: 'slider-crank', duration: 6 },
+  parameters: [
+    { id: 'r', label: '曲柄半径', unit: 'mm', min: 10, max: 150, step: 5, value: 50 },
+    { id: 'l', label: '连杆长度', unit: 'mm', min: 40, max: 500, step: 5, value: 150 },
+    { id: 'rpm', label: '曲柄转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 60 }
+  ]
+};
+
+const FOURBAR_SPEC = {
+  schema_version: 1,
+  template: 'mechanism',
+  layout: 'split',
+  title: '四连杆：曲柄摇杆把整周转动变成摆动',
+  figure: {
+    what: '最短杆作为曲柄整周转动，摇杆只在有限角度内摆动。',
+    how: ['点播放 → 看摇杆来回摆。', '拖动 d → 摆角和轨迹都变。'],
+    formula_link: '格拉肖夫条件 s+l≤p+q 成立时存在整周转动副。',
+    quiz: '把最短杆换成机架，还能整周转动吗？'
+  },
+  model: { kind: 'four-bar', duration: 6 },
+  parameters: [
+    { id: 'a', label: '机架长度', unit: 'mm', min: 40, max: 300, step: 5, value: 120 },
+    { id: 'b', label: '曲柄长度', unit: 'mm', min: 15, max: 150, step: 5, value: 40 },
+    { id: 'c', label: '连杆长度', unit: 'mm', min: 30, max: 300, step: 5, value: 120 },
+    { id: 'd', label: '摇杆长度', unit: 'mm', min: 30, max: 300, step: 5, value: 90 },
+    { id: 'rpm', label: '曲柄转速', unit: 'r/min', min: 0, max: 300, step: 5, value: 40 }
+  ]
+};
+
 export function run() {
   check('viz-spec：合法内容单提取/校验/归一', () => {
     const ex = sandbox.vizSpecExtract(wrap(VALID_SPEC));
@@ -231,8 +300,9 @@ export function run() {
     return true;
   });
 
-  check('viz-spec：三种模板都过校验，未知模板仍回落', () => {
-    [['line', VALID_SPEC], ['oscillator', OSC_SPEC], ['vector', VECTOR_SPEC]].forEach(([name, spec]) => {
+  check('viz-spec：四种模板都过校验，未知模板仍回落', () => {
+    [['line', VALID_SPEC], ['oscillator', OSC_SPEC], ['vector', VECTOR_SPEC],
+      ['mechanism', MECH_SPEC]].forEach(([name, spec]) => {
       const v = sandbox.vizSpecValidate(spec);
       if (!v.ok) throw new Error(name + ' 合法单被拒：' + v.errors.join('；'));
     });
@@ -291,6 +361,56 @@ export function run() {
     const noVectors = clone(VECTOR_SPEC);
     noVectors.data.vectors = [];
     if (sandbox.vizSpecValidate(noVectors).ok) throw new Error('空 vectors 未被拒');
+    return true;
+  });
+
+  check('viz-spec：mechanism 三类机构可渲染，尺寸关系坏单被拦/被修', () => {
+    const html = sandbox.vizSpecRenderHtml(MECH_SPEC);
+    for (const anchor of [
+      'vz-stage-mech', 'id="vzPlay"', 'id="vzReset"', 'vz-layout-split',
+      'data-vz-skin="', '齿轮传动：齿数与转速怎么换'
+    ]) {
+      if (!html.includes(anchor)) throw new Error('机构模板缺 ' + anchor);
+    }
+    if (!html.includes('vz-tpl-mechanism')) throw new Error('缺模板类 vz-tpl-mechanism');
+    for (const [name, spec] of [['slider-crank', SLIDER_SPEC], ['four-bar', FOURBAR_SPEC]]) {
+      const v = sandbox.vizSpecValidate(spec);
+      if (!v.ok) throw new Error(name + ' 合法单被拒：' + v.errors.join('；'));
+      if (!sandbox.vizSpecRenderHtml(spec).includes('vz-stage-mech')) {
+        throw new Error(name + ' 渲染缺 vz-stage-mech');
+      }
+    }
+    // 参数 id 必须属于当前机构种类；model.kind 只认三种。
+    const badId = clone(MECH_SPEC);
+    badId.parameters[0].id = 'L';
+    if (sandbox.vizSpecValidate(badId).ok) throw new Error('未登记的机构参数 id 未被拒');
+    const badKind = clone(MECH_SPEC);
+    badKind.model.kind = 'cam';
+    if (sandbox.vizSpecValidate(badKind).ok) throw new Error('未登记的 model.kind 未被拒');
+    const noModel = clone(MECH_SPEC);
+    delete noModel.model;
+    if (sandbox.vizSpecValidate(noModel).ok) throw new Error('缺 model 未被拒');
+    // 曲柄滑块 l<=r：校验拦住；自动修复按 1.5r 改到能闭合。
+    const badL = clone(SLIDER_SPEC);
+    badL.parameters[1].value = 40;
+    badL.parameters[1].min = 10;
+    if (sandbox.vizSpecValidate(badL).ok) throw new Error('l<=r 未被拒');
+    const fixed = sandbox.vizSpecCheck(badL);
+    if (!fixed.ok) throw new Error('l<=r 自动修复后仍不合法：' + fixed.errors.join('；'));
+    const fixedL = fixed.spec.parameters.find((p) => p.id === 'l').value;
+    if (!(fixedL > fixed.spec.parameters.find((p) => p.id === 'r').value)) {
+      throw new Error('l 未修到大于 r：' + fixedL);
+    }
+    // 四连杆装配条件：最长杆必须小于其余三杆之和。
+    const badBar = clone(FOURBAR_SPEC);
+    badBar.parameters[3].value = 300;
+    if (sandbox.vizSpecValidate(badBar).ok) throw new Error('最长杆过长的四连杆未被拒');
+    // 模型重复填模板自带读数会被删掉，而不是渲染两遍。
+    const dup = clone(MECH_SPEC);
+    dup.readouts = [{ label: '传动比', unit: '', value: 2, source: 'given' }];
+    const dupCheck = sandbox.vizSpecCheck(dup);
+    if (!dupCheck.ok) throw new Error('重复读数自动修复后不合法：' + dupCheck.errors.join('；'));
+    if (dupCheck.spec.readouts.length !== 0) throw new Error('内置读数重复项没删掉');
     return true;
   });
 
@@ -440,10 +560,10 @@ export function run() {
     return true;
   });
 
-  check('viz-spec：9 张黄金样例全过校验且无提醒', () => {
+  check('viz-spec：12 张黄金样例全过校验且无提醒', () => {
     const dir = 'scripts/viz_spec_golden';
     const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json')).sort();
-    if (files.length !== 9) throw new Error('黄金样例应有 9 张，实际 ' + files.length);
+    if (files.length !== 12) throw new Error('黄金样例应有 12 张，实际 ' + files.length);
     files.forEach((f) => {
       const spec = JSON.parse(fs.readFileSync(dir + '/' + f, 'utf8'));
       const check = sandbox.vizSpecCheck(spec);

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "template": "mechanism",
+  "layout": "split",
+  "title": "四连杆：曲柄摇杆把整周转动变成摆动",
+  "figure": {
+    "what": "最短杆作为曲柄可以整周转动，摇杆只能在一定角度内来回摆；连杆中点会画出一条封闭轨迹。",
+    "how": [
+      "点播放 → 看曲柄整周转动时摇杆如何摆动。",
+      "拖动摇杆长度 d → 摆角和连杆中点轨迹形状都会改变。"
+    ],
+    "formula_link": "格拉肖夫条件 s+l≤p+q 成立且最短杆为曲柄时，机构才能整周转动；摇杆摆角由几何尺寸决定。",
+    "quiz": "把最短杆换成机架，机构还能保持曲柄整周转动吗？"
+  },
+  "formula": [
+    "s+l\\le p+q",
+    "\\psi=\\angle ADC"
+  ],
+  "symbols": [
+    { "tex": "a", "name": "机架长度", "unit": "mm" },
+    { "tex": "b", "name": "曲柄长度", "unit": "mm" },
+    { "tex": "c", "name": "连杆长度", "unit": "mm" },
+    { "tex": "d", "name": "摇杆长度", "unit": "mm" },
+    { "tex": "n", "name": "曲柄转速", "unit": "r/min" }
+  ],
+  "terms": [
+    { "term": "格拉肖夫条件", "def": "最短杆与最长杆之和不超过其余两杆之和时，机构中存在整周转动副。" },
+    { "term": "摇杆摆角", "def": "摇杆在一个运动循环内从一端极限位置摆到另一端所转过的角度。" }
+  ],
+  "model": { "kind": "four-bar", "duration": 6 },
+  "parameters": [
+    { "id": "a", "label": "机架长度", "unit": "mm", "min": 40, "max": 300, "step": 5, "value": 120 },
+    { "id": "b", "label": "曲柄长度", "unit": "mm", "min": 15, "max": 150, "step": 5, "value": 40 },
+    { "id": "c", "label": "连杆长度", "unit": "mm", "min": 30, "max": 300, "step": 5, "value": 120 },
+    { "id": "d", "label": "摇杆长度", "unit": "mm", "min": 30, "max": 300, "step": 5, "value": 90 },
+    { "id": "rpm", "label": "曲柄转速", "unit": "r/min", "min": 0, "max": 300, "step": 5, "value": 40 }
+  ]
+}
