@@ -2875,3 +2875,19 @@ window.vizPhiSyncMounts = vizPhiSyncMounts;
 window.vizPhiMountWithin = vizPhiMountWithin;
 window.vizPhiFullscreenOpened = vizPhiFullscreenOpened;
 window.vizPhiClosePanel = vizPhiClosePanel;
+
+// 2026-12-14：新窗口单实例复用会在这个窗口里换一张可视化。Φ 的会话/元素标签按
+// vizId 存（预览页恒为 viz_preview），换图后旧选择器不再属于新页面——清状态、
+// 停掉在途请求、重建常驻形象，别让旧对话/标签挂到新图上。
+window.vizPhiResetViz = function (vizId) {
+  const id = String(vizId || '');
+  if (!id) return;
+  const st = _vizPhiStates.get(id);
+  if (st) {
+    try { if (st.abort) st.abort.abort(); } catch (e) { /* 已结束 */ }
+  }
+  _vizPhiStates.delete(id);
+  try { localStorage.removeItem(vizPhiStorageKey(id)); } catch (e) { /* 只读/配额 */ }
+  _vizPhiMountsOf(id).forEach((mount) => _vizPhiDestroyMount(mount));
+  vizPhiSyncMounts();
+};

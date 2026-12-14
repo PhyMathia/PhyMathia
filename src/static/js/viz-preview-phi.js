@@ -33,7 +33,8 @@
   // 2026-12-14：风格家族（data-vz-skin）跟随。主应用打开新窗口时 URL 带 skin，
   // 预览页是「跟随主应用当前家族」；查看器/快照页不传 skin，保留生成页烘焙的家族，
   // 不能被浏览器 localStorage 里的主应用家族覆盖（快照不是主应用）。
-  const previewFollowSkin = !!String(window.__VIZ_PREVIEW_URL_SKIN || '');
+  // 复用换图（phymathia-viz-preview-load）会把本页切回「跟随主应用」——那是主应用推来的。
+  let previewFollowSkin = !!String(window.__VIZ_PREVIEW_URL_SKIN || '');
   let previewLockedSkin = 'aurora';  // 非主应用来源时锁定的烘焙家族
 
   function previewSkinFromHtml(html) {
@@ -413,10 +414,16 @@
   // 预览页是独立窗口：改完先就地刷新预览，再把 HTML postMessage 给打开它的主页面
   // （主窗口写回归属消息并重渲染）。归属信息由 render.js 的 openVizNewTab 存进
   // sessionStorage（vizId + timestamp）；opener 不在时只改本页并如实告知。
+  // 2026-12-14：单实例复用换图时归属跟着「一次性令牌」（__VIZ_PREVIEW_PAYLOAD_OWNER）
+  // 走——换的是另一张卡，写回必须落到新卡片那条回答上。
   let previewOwner = null;
   try {
-    const rawOwner = sessionStorage.getItem('phymathia_viz_preview_owner');
-    previewOwner = rawOwner ? JSON.parse(rawOwner) : null;
+    if (window.__VIZ_PREVIEW_PAYLOAD_OWNER && typeof window.__VIZ_PREVIEW_PAYLOAD_OWNER === 'object') {
+      previewOwner = window.__VIZ_PREVIEW_PAYLOAD_OWNER;
+    } else {
+      const rawOwner = sessionStorage.getItem('phymathia_viz_preview_owner');
+      previewOwner = rawOwner ? JSON.parse(rawOwner) : null;
+    }
   } catch (e) { previewOwner = null; }
 
   function applyPreviewHtml(rawHtml) {
@@ -446,6 +453,54 @@
       previewHtmlWithSkin(previewHtmlWithTheme(withBridges, keepTheme), keepSkin)
     );
   }
+
+  // ===== 单实例复用：把新内容推给已开着的预览页（2026-12-14） =====
+  // openVizNewTab 在已有预览页时不再开标签页，直接 postMessage 换图（同源宿主才收）。
+  // 内容与 ?pt= 令牌同形（html + owner + theme + skin）；换图后 Φ 的会话/元素标签
+  // 属于旧页面，必须清掉再挂。
+  function previewApplyTitle(html) {
+    try {
+      const m = String(html || '').match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      document.title = 'PhyMathia 可视化预览' + (m && m[1] ? ' · ' + m[1].trim().slice(0, 60) : '');
+    } catch (e) { /* 标题只是装饰 */ }
+  }
+
+  function previewOnLoadPush(e) {
+    const d = e && e.data;
+    if (!d || d.type !== 'phymathia-viz-preview-load') return;
+    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
+    const html = String(d.html || '');
+    if (!html) return;
+    // 同一张图重复点「新窗口」：不重渲染（主应用负责把窗口带到前面）
+    if (html === String(window.__VIZ_PREVIEW_HTML || '')) return;
+    // 归属跟着换：Φ 改图要写回新卡片那条回答
+    previewOwner = (d.owner && typeof d.owner === 'object')
+      ? { vizId: String(d.owner.vizId || ''), timestamp: String(d.owner.timestamp || '') }
+      : null;
+    // 主应用推来的内容：切回「跟随主应用深浅/家族」口径
+    previewFollowSkin = true;
+    const theme = (d.theme === 'light' || d.theme === 'dark') ? d.theme : previewCurrentTheme();
+    if (d.skin) {
+      window.__VIZ_PREVIEW_URL_SKIN = String(d.skin);
+      window.__VIZ_PREVIEW_ENTRY_SKIN = String(d.skin);
+    }
+    window.__VIZ_PREVIEW_ENTRY_THEME = theme;
+    // 旧 Φ 会话/标签不属于新页面：清状态、停掉在途请求，让常驻形象重新挂
+    try { if (typeof window.vizPhiResetViz === 'function') window.vizPhiResetViz('viz_preview'); } catch (err) {}
+    try {
+      window.__VIZ_PREVIEW_BRIDGES = (typeof vizPhiBridgeScriptsFrom === 'function')
+        ? vizPhiBridgeScriptsFrom(html) : '';
+    } catch (err) { window.__VIZ_PREVIEW_BRIDGES = ''; }
+    // sessionStorage 通道拿到的成品自带四座桥；applyPreviewHtml 会再补一遍，
+    // 先剥掉，避免同一座桥注入两次（重渲染口径与 Φ 改图一致）。
+    const net = (typeof vizPhiStripBridges === 'function') ? vizPhiStripBridges(html) : html;
+    previewApplyTitle(html);
+    if (theme) applyPreviewChromeTheme(theme);
+    applyPreviewHtml(net);
+    // 反查原文/重复点击判定都按成品全文（带桥），与 boot 口径一致
+    window.__VIZ_PREVIEW_HTML = html;
+  }
+  window.addEventListener('message', previewOnLoadPush);
 
   window.vizPhiWriteBack = async function (vizId, nextHtml) {
     applyPreviewHtml(nextHtml);
@@ -527,7 +582,7 @@
     }
     try {
       const m = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-      if (m && m[1]) document.title = 'PhyMathia 可视化预览 · ' + m[1].trim().slice(0, 60);
+      if (m && m[1]) previewApplyTitle(html);
     } catch (e) { /* 标题只是装饰 */ }
     if (card) card.style.display = '';
     if (frame) {

@@ -12,6 +12,18 @@ let _vizSeq = 0;
 const VIZ_STORE_MAX_ENTRIES = 60;    // 常驻上限（页面同时可见的卡片远少于此）
 const VIZ_PRUNE_MIN_AGE_MS = 60000;  // 保护期：刚生成、innerHTML 尚未挂到 DOM 的条目不会被误删
 
+// ====== 可视化新窗口：单实例复用（2026-12-14） ======
+// 同一来源只留一个 /viz-preview.html 标签页：已有预览页就「跳过去」而不是再开一个。
+// ① 本次会话里开过、窗口引用还在 → postMessage 换内容 + focus，不重载；
+// ② 主页面刷新过（引用丢了）→ 按窗口名复用已存在的标签页，内容经 localStorage
+//    一次性令牌交接（sessionStorage 只在新建标签页那一刻被复制，之后主应用的
+//    写入不会同步过去，复用重载只能靠令牌）。
+// 只看主应用：查看器（.app-container 缺席）storage 是内存门面，交不出内容，仍走 _blank。
+const VIZ_PREVIEW_WINDOW_NAME = 'phymathia_viz_preview';
+const VIZ_PREVIEW_PAYLOAD_PREFIX = 'phymathia_viz_preview_payload_';
+let _vizPreviewWin = null;
+let _vizPreviewPayloadSeq = 0;
+
 function _vizHash(s) {
   // 双 32 位哈希拼成 64 位：单个 32 位在数百条目下碰撞概率不可忽略，
   // 复用到错误 id 会把旧内容渲染进新卡片
@@ -1103,6 +1115,43 @@ function copyVizCode(vizId) {
   }
 }
 
+// ---- 新窗口单实例（2026-12-14）：辅助 ----
+// 本次会话里开过的预览页是否还活着、且仍停在预览页（被用户导航走就不算）。
+function _vizPreviewLiveWindow() {
+  const win = _vizPreviewWin;
+  if (!win) return null;
+  try {
+    if (win.closed) return null;
+    if (String(win.location.pathname || '').indexOf('viz-preview.html') < 0) return null;
+    return win;
+  } catch (e) {
+    return null;  // 跨域读不到：已不是我们的预览页
+  }
+}
+
+// 复用「主页面刷新过」的标签页时给内容留的一次性令牌。
+// 走原生存储（_RAW_LS）：账号垫片的前缀由预览页 head 无从得知，这段交接不属账号数据。
+function _vizPreviewRawStorage() {
+  try { if (typeof _RAW_LS !== 'undefined' && _RAW_LS) return _RAW_LS; } catch (e) {}
+  try { return localStorage; } catch (e) { return null; }
+}
+
+function _vizPreviewStashPayload(payload) {
+  const store = _vizPreviewRawStorage();
+  if (!store) return '';
+  const token = 'pv' + Date.now().toString(36) + (++_vizPreviewPayloadSeq).toString(36)
+    + Math.random().toString(36).slice(2, 6);
+  const key = VIZ_PREVIEW_PAYLOAD_PREFIX + token;
+  try {
+    store.setItem(key, JSON.stringify(payload));
+  } catch (e) {
+    return '';  // 配额满/禁用：退回 _blank + sessionStorage（老通道）
+  }
+  // 预览页读完即删；弹窗被拦/加载失败时这里兜底清掉，别在存储里留垃圾
+  setTimeout(() => { try { store.removeItem(key); } catch (e2) {} }, 60000);
+  return token;
+}
+
 function openVizNewTab(vizId) {
   const html = _vizStore[vizId];
   if (!html) return;
@@ -1123,22 +1172,6 @@ function openVizNewTab(vizId) {
     }
     return;
   }
-  // 内容经 sessionStorage 交给同源预览页，在 sandbox iframe 内渲染。
-  // 不要退回 Blob URL 直接打开：Blob 文档继承主站 origin，AI 生成的脚本
-  // 将能读取 localStorage 明文密钥并调用全部 /api/*（XSS 提权链）。
-  try {
-    sessionStorage.setItem('phymathia_viz_preview', html);
-    // 第 3 期跨窗口写回：预览页要知道改完的 HTML 该写回哪条回答（timestamp）。
-    // 归属信息丢了不影响预览/答疑，只是无法把改动交回主页面。
-    const owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[vizId] : null;
-    sessionStorage.setItem('phymathia_viz_preview_owner', JSON.stringify({
-      vizId: String(vizId || ''),
-      timestamp: String((owner && owner.timestamp) || ''),
-    }));
-  } catch (e) {
-    if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
-    return;
-  }
   // 2026-12-14：新窗口跟随主应用「当前」深浅 + 风格家族（与全屏一致）。
   // URL 带上 theme + skin，预览页 head 优先用它定首帧；之后主应用切主题/换家族由
   // 预览页的 storage 事件实时同步。真相源与全屏的 syncVizThemes() 同源：
@@ -1151,9 +1184,58 @@ function openVizNewTab(vizId) {
   })();
   const s = (inMainApp && typeof vizThemeCurrentSkin === 'function')
     ? vizThemeCurrentSkin(t) : '';
+  // 第 3 期跨窗口写回：预览页要知道改完的 HTML 该写回哪条回答（timestamp）。
+  // 归属信息丢了不影响预览/答疑，只是无法把改动交回主页面。
+  const owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[vizId] : null;
+  const ownerInfo = {
+    vizId: String(vizId || ''),
+    timestamp: String((owner && owner.timestamp) || ''),
+  };
   let url = '/viz-preview.html?theme=' + encodeURIComponent(t);
   if (s) url += '&skin=' + encodeURIComponent(s);
-  const win = window.open(url, '_blank');
+
+  // ① 已有预览页（本次会话开过、窗口引用还在）：不再开标签页，直接把内容推过去。
+  // 只对主应用生效——查看器的 storage 是内存门面，交不出内容，保持原样另开。
+  const live = inMainApp ? _vizPreviewLiveWindow() : null;
+  if (live) {
+    try {
+      live.postMessage({
+        type: 'phymathia-viz-preview-load',
+        html: String(html),
+        owner: ownerInfo,
+        theme: t,
+        skin: s,
+      }, location.origin);
+      try { live.focus(); } catch (e2) { /* 浏览器可能不允许跨标签页 focus */ }
+      if (typeof showToast === 'function') showToast('已在预览标签页中打开');
+      return;
+    } catch (e) { /* 推送失败：继续走命名窗口复用 */ }
+  }
+
+  // 内容经 sessionStorage 交给同源预览页，在 sandbox iframe 内渲染。
+  // 不要退回 Blob URL 直接打开：Blob 文档继承主站 origin，AI 生成的脚本
+  // 将能读取 localStorage 明文密钥并调用全部 /api/*（XSS 提权链）。
+  try {
+    sessionStorage.setItem('phymathia_viz_preview', html);
+    sessionStorage.setItem('phymathia_viz_preview_owner', JSON.stringify(ownerInfo));
+  } catch (e) {
+    if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
+    return;
+  }
+  // ② 主页面刷新过（窗口引用丢了）也要复用标签页：内容放一次性令牌，预览页按 ?pt= 认领。
+  const token = inMainApp ? _vizPreviewStashPayload({
+    html: String(html),
+    owner: ownerInfo,
+    theme: t,
+    skin: s,
+  }) : '';
+  if (token) url += '&pt=' + token;
+  // 命名窗口：同名标签页存在时浏览器直接导航并切过去（不再 _blank 多开）。
+  // 令牌拿不到（配额满/禁用）或查看器来源时退回 _blank：没有内容交接，复用只会打开空白预览。
+  const win = (inMainApp && token)
+    ? window.open(url, VIZ_PREVIEW_WINDOW_NAME)
+    : window.open(url, '_blank');
+  if (win) _vizPreviewWin = win;
   if (!win) {
     try { sessionStorage.removeItem('phymathia_viz_preview'); } catch (e2) {}
     if (typeof showToast === 'function') showToast('浏览器拦截了弹出窗口，请允许弹窗后重试');

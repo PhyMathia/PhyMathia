@@ -17,20 +17,45 @@
 (function () {
   // 2026-12-14：主页卡片不再挂可视化 Φ；预览页是独立窗口，显式放行（viz-phi.js 读这个标记）。
   window.__PHYMATHIA_VIZ_PREVIEW = true;
+  // 2026-12-14：主应用「新窗口」单实例复用。已有预览标签页时主应用不再多开，而是
+  // 按窗口名把本页重新导航到新地址；标签页的 sessionStorage 不会跟着主应用后续写入
+  // 变化（只在新建那一刻复制），所以复用走 localStorage 一次性令牌：主应用把
+  // {html, owner, theme, skin} 写进 ?pt= 指向的键，这里读完立即删。
+  // 令牌走原生存储（不进账号垫片）：这段只是跨标签页交接，不属账号数据。
+  var payload = null;
   try {
-    var html = sessionStorage.getItem('phymathia_viz_preview') || '';
+    var pt = (location.search.match(/[?&]pt=([a-z0-9_-]+)(?:&|$)/i) || [])[1];
+    if (pt) {
+      var payloadKey = 'phymathia_viz_preview_payload_' + pt;
+      var rawPayload = localStorage.getItem(payloadKey);
+      localStorage.removeItem(payloadKey);
+      if (rawPayload) payload = JSON.parse(rawPayload);
+    }
+  } catch (e) { payload = null; }
+  try {
+    var html = (payload && payload.html) ? String(payload.html)
+      : (sessionStorage.getItem('phymathia_viz_preview') || '');
     sessionStorage.removeItem('phymathia_viz_preview');
     window.__VIZ_PREVIEW_HTML = html;
+    // 归属跟着令牌走：Φ 改图后写回的是这次打开的那条回答（没令牌时仍读 sessionStorage）。
+    window.__VIZ_PREVIEW_PAYLOAD_OWNER = (payload && payload.owner && typeof payload.owner === 'object')
+      ? payload.owner : null;
     var m = html.match(/<html\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i)
       || html.match(/<body\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i);
     var theme = m ? m[1].toLowerCase() : '';
     // 2026-12-14：主应用当前深浅优先（新窗口跟随当前主题，与全屏一致）。
     // 只认地址里显式的 light/dark，非法值忽略、回退生成页烘焙值——避免手改地址出错时闪白。
     var q = (location.search.match(/[?&]theme=(light|dark)(?:&|$)/i) || [])[1];
+    if (!q && payload && /^(light|dark)$/i.test(String(payload.theme || ''))) {
+      q = String(payload.theme).toLowerCase();
+    }
     if (q) theme = q.toLowerCase();
     // 2026-12-14：风格家族（data-vz-skin）同样走 URL 首帧。值只收字母数字下划线，
     // 未知家族由入口按 VIZ_THEME_SKINS 归一；空值不覆盖生成页烘焙值（查看器快照不传）。
     var qs = (location.search.match(/[?&]skin=([a-z0-9_-]+)(?:&|$)/i) || [])[1];
+    if (!qs && payload && /^[a-z0-9_-]+$/i.test(String(payload.skin || ''))) {
+      qs = String(payload.skin).toLowerCase();
+    }
     var skin = qs ? qs.toLowerCase() : '';
     // 查看器/快照页不传 skin：沿用生成页烘焙的家族定首帧（不拿浏览器里主应用的家族），
     // 与 theme 的回退口径一致，避免先闪一下默认极光再跳。
@@ -51,6 +76,7 @@
     }
   } catch (e) {
     window.__VIZ_PREVIEW_HTML = '';
+    window.__VIZ_PREVIEW_PAYLOAD_OWNER = null;
     window.__VIZ_PREVIEW_ENTRY_THEME = '';
     window.__VIZ_PREVIEW_URL_THEME = '';
     window.__VIZ_PREVIEW_ENTRY_SKIN = '';
@@ -97,7 +123,7 @@
 <script defer src="/vendor/marked/marked.min.js"></script>
 <script defer src="/vendor/dompurify/purify.min.js"></script>
 <script defer src="/phi/phi-pet.js"></script>
-<script defer src="/dist/viz-preview-phi.js?v=520dab0f"></script>
+<script defer src="/dist/viz-preview-phi.js?v=53ef1ec0"></script>
 </head>
 <body>
 <header>

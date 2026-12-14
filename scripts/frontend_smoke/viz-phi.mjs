@@ -490,6 +490,35 @@ export function run() {
       if (!previewHtml.includes('__PHYMATHIA_VIZ_PREVIEW = true')) throw new Error('预览页未放行可视化 Φ');
       return true;
     });
+
+    // 2026-12-14：新窗口单实例——已有预览标签页就跳过去，不再多开。
+    check('viz-phi：新窗口单实例复用（现场推送 + 刷新后命名窗口/令牌交接）', () => {
+      const render = read('render.js');
+      for (const needle of [
+        'VIZ_PREVIEW_WINDOW_NAME', 'phymathia_viz_preview_payload_',
+        '_vizPreviewLiveWindow', 'phymathia-viz-preview-load',
+        'window.open(url, VIZ_PREVIEW_WINDOW_NAME)',
+      ]) {
+        if (!render.includes(needle)) throw new Error('新窗口复用缺：' + needle);
+      }
+      // 预览页 head 按 ?pt= 认领一次性令牌；owner 随令牌走（换图后写回新卡片）
+      const previewHtml = fs.readFileSync('src/static/viz-preview.html', 'utf8');
+      for (const needle of ['phymathia_viz_preview_payload_', '__VIZ_PREVIEW_PAYLOAD_OWNER', 'pt=']) {
+        if (!previewHtml.includes(needle)) throw new Error('预览页令牌交接缺：' + needle);
+      }
+      const previewJs = read('viz-preview-phi.js');
+      for (const needle of [
+        'phymathia-viz-preview-load', 'previewOnLoadPush',
+        '__VIZ_PREVIEW_PAYLOAD_OWNER', "vizPhiResetViz('viz_preview')",
+      ]) {
+        if (!previewJs.includes(needle)) throw new Error('预览页复用换图缺：' + needle);
+      }
+      if (!previewJs.includes("sessionStorage.getItem('phymathia_viz_preview_owner')")) {
+        throw new Error('无令牌时的 sessionStorage 归属回退丢了');
+      }
+      if (!read('viz-phi.js').includes('window.vizPhiResetViz')) throw new Error('缺换图时的 Φ 状态清理口');
+      return true;
+    });
   } finally {
     for (const key of cleanupKeys) {
       try { sandbox.localStorage.removeItem(key); } catch (e) { /* 清理失败不掩盖用例失败 */ }
