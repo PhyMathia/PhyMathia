@@ -1605,15 +1605,28 @@ function _vizSpecRuntime() {
   var legend = document.getElementById('vzLegend');
   var controls = document.getElementById('vzControls');
   var readouts = document.getElementById('vzReadouts');
+  var INV = (typeof VZ_INV === 'object' && VZ_INV) ? VZ_INV : null;
   var params = {};
   (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
   var series = [];
+  var story = null;
   var view = null;
   var userView = false;
   var drag = null;
   var hover = null;
   var lastRo = null;
+  var revealFrac = 1;
+  var revealRaf = 0;
   var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
+  // P1 故事层（2026-12-14）：从图说/公式/术语里读“这张图该补什么”。
+  var COPY = [
+    (SPEC.formula || []).join(' '),
+    (SPEC.figure && SPEC.figure.formula_link) || '',
+    (SPEC.figure && SPEC.figure.what) || '',
+    (SPEC.terms || []).map(function (t) { return (t && t.term) || ''; }).join(' ')
+  ].join(' ');
+  var wantsArea = /\\int|积分|面积|曲线下|总量|累计/.test(COPY);
+  var wantsDerivative = /\\frac\{d|\\dot|\\prime|导数|斜率|变化率|微分/.test(COPY);
 
   // 读数按物理量固定语义色（与 viz-theme.js 的 --vz-sem-* 对应），不按卡片顺序轮换。
   function roSem(label) {
@@ -1652,8 +1665,54 @@ function _vizSpecRuntime() {
     v = v.trim();
     return v || fallback || '';
   }
-  function paletteColor(index) {
-    return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
+  function rgbaOf(color, alpha) {
+    var c = String(color == null ? '' : color).trim();
+    var m = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (m) {
+      var h = m[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      var n = parseInt(h, 16);
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+    }
+    var m2 = c.match(/^rgba?\(([^)]+)\)$/);
+    if (m2) {
+      var p = m2[1].split(',').map(function (x) { return x.trim(); });
+      if (p.length >= 3) return 'rgba(' + p[0] + ',' + p[1] + ',' + p[2] + ',' + alpha + ')';
+    }
+    return c;
+  }
+  // 仪器底：细网格 22px + 主网格 110px + 中心聚光 + 四角暗角（与振动模板同口径）。
+  function drawStageBg(w, h) {
+    fillCanvasBg(w, h);
+    var gl = css('--vz-gridline', 'rgba(120,150,190,.10)');
+    ctx.save();
+    ctx.strokeStyle = gl;
+    ctx.lineWidth = 1;
+    var x, y;
+    for (x = 0.5; x < w; x += 22) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 22) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.globalAlpha = 0.8;
+    for (x = 0.5; x < w; x += 110) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 110) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.restore();
+    var spot = ctx.createRadialGradient(w * 0.5, h * 0.42, 8, w * 0.5, h * 0.42, Math.max(w, h) * 0.62);
+    spot.addColorStop(0, css('--vz-accent-soft', 'rgba(47,111,237,.10)'));
+    spot.addColorStop(0.55, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+    var vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.30, w / 2, h / 2, Math.max(w, h) * 0.74);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,.17)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
   }
   function font(size, weight) {
     return (weight ? weight + ' ' : '') + size + 'px ' + css('--vz-font-ui', 'system-ui,sans-serif');
@@ -1661,7 +1720,9 @@ function _vizSpecRuntime() {
   function fmt(v, digits) {
     if (v == null || !isFinite(v)) return '—';
     var d = (digits == null ? 3 : digits);
-    if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(2);
+    var av = Math.abs(v);
+    if (av < 1e-9) return '0';
+    if (av >= 1000 || (av > 0 && av < 0.001)) return v.toExponential(2);
     return String(Number(v.toFixed(d)));
   }
   function derivedValues() {
@@ -1708,6 +1769,9 @@ function _vizSpecRuntime() {
       list.push({ label: s.label || ('曲线 ' + (index + 1)), color: color, points: pts, x: x, y: s.y || {} });
     });
     return list;
+  }
+  function paletteColor(index) {
+    return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
   }
   function bounds() {
     var x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
@@ -1758,6 +1822,173 @@ function _vizSpecRuntime() {
   function plotBox(w, h) {
     return { l: 58, r: 18, t: 18, b: 42, w: Math.max(40, w - 76), h: Math.max(40, h - 60) };
   }
+  function nearestIndex(pts, xv) {
+    var best = 0, bestD = Infinity;
+    for (var i = 0; i < pts.length; i++) {
+      var d = Math.abs(pts[i].x - xv);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+  function slopeAt(pts, i) {
+    if (!pts || pts.length < 2) return NaN;
+    if (i <= 0) return (pts[1].y - pts[0].y) / (pts[1].x - pts[0].x);
+    if (i >= pts.length - 1) {
+      var n = pts.length;
+      return (pts[n - 1].y - pts[n - 2].y) / (pts[n - 1].x - pts[n - 2].x);
+    }
+    var x0 = pts[i - 1].x, x1 = pts[i + 1].x;
+    if (x0 === x1) return NaN;
+    return (pts[i + 1].y - pts[i - 1].y) / (x1 - x0);
+  }
+  // 故事层：极值 / 零点 / 包络 / 渐近线 / 面积 / 自动切线。只对主角曲线计算，
+  // 副线保持安静（P1 2026-12-14）。
+  function buildStory() {
+    var st = { extrema: [], zeros: [], envelope: [], asymptotes: [], tangent: null, areaValue: NaN };
+    var s = series[0];
+    if (!s || s.points.length < 3) return st;
+    var pts = s.points;
+    var yMin = Infinity, yMax = -Infinity;
+    pts.forEach(function (p) { if (p.y < yMin) yMin = p.y; if (p.y > yMax) yMax = p.y; });
+    var ySpan = Math.max(1e-9, yMax - yMin);
+    var xMin = pts[0].x, xMax = pts[pts.length - 1].x;
+    var xSpan = Math.max(1e-9, xMax - xMin);
+    var internal = [];
+    var dir = 0;
+    var i;
+    for (i = 1; i < pts.length; i++) {
+      var dy = pts[i].y - pts[i - 1].y;
+      if (Math.abs(dy) < ySpan * 1e-6) continue;
+      var nd = dy > 0 ? 1 : -1;
+      if (dir !== 0 && nd !== dir) {
+        var e = { x: pts[i - 1].x, y: pts[i - 1].y, kind: dir > 0 ? 'max' : 'min' };
+        var last = internal[internal.length - 1];
+        if (!last || Math.abs(e.y - last.y) >= ySpan * 0.008) internal.push(e);
+      }
+      dir = nd;
+    }
+    if (internal.length) {
+      // 只有曲线真的来回振荡时才补边界极值；单调直线不标端点。
+      var firstDir = pts[1].y - pts[0].y;
+      if (firstDir < -ySpan * 1e-6) internal.unshift({ x: pts[0].x, y: pts[0].y, kind: 'max', boundary: true });
+      else if (firstDir > ySpan * 1e-6) internal.unshift({ x: pts[0].x, y: pts[0].y, kind: 'min', boundary: true });
+      var lastDir = pts[pts.length - 1].y - pts[pts.length - 2].y;
+      if (lastDir > ySpan * 1e-6 && dir > 0) {
+        internal.push({ x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, kind: 'max', boundary: true });
+      } else if (lastDir < -ySpan * 1e-6 && dir < 0) {
+        internal.push({ x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, kind: 'min', boundary: true });
+      }
+      var dedup = [];
+      internal.forEach(function (e2) {
+        var prev = dedup[dedup.length - 1];
+        if (prev && Math.abs(prev.x - e2.x) < xSpan * 1e-6) dedup[dedup.length - 1] = e2;
+        else dedup.push(e2);
+      });
+      st.extrema = dedup.slice(0, 60);
+    }
+    for (i = 1; i < pts.length; i++) {
+      var a = pts[i - 1], b = pts[i];
+      if (a.y === 0 && (i === 1 || pts[i - 2].y !== 0)) st.zeros.push({ x: a.x, y: 0 });
+      if (a.y * b.y < 0) {
+        var t = a.y / (a.y - b.y);
+        st.zeros.push({ x: a.x + (b.x - a.x) * t, y: 0 });
+      }
+      if (st.zeros.length >= 24) break;
+    }
+    var maxs = st.extrema.filter(function (e3) { return e3.kind === 'max'; });
+    var mins = st.extrema.filter(function (e4) { return e4.kind === 'min'; });
+    if (maxs.length >= 2 && mins.length >= 2 && st.extrema.length >= 5) {
+      st.envelope = [
+        { kind: 'max', points: maxs.slice(0, 16) },
+        { kind: 'min', points: mins.slice(0, 16) }
+      ];
+    }
+    // 水平渐近：两端各取 8% 且足够平、离 0 轴有距离时才画。
+    function tailMean(from, to) {
+      var lo = Infinity, hi = -Infinity, sum = 0, n = 0;
+      for (var k = from; k < to; k++) {
+        var y = pts[k].y;
+        if (!isFinite(y)) continue;
+        lo = Math.min(lo, y); hi = Math.max(hi, y); sum += y; n++;
+      }
+      if (n < 5 || hi - lo > ySpan * 0.006) return null;
+      var mean = sum / n;
+      if (Math.abs(mean) < ySpan * 0.012) return null;
+      return mean;
+    }
+    var tail = Math.max(6, Math.floor(pts.length * 0.08));
+    var leftMean = tailMean(0, tail);
+    var rightMean = tailMean(pts.length - tail, pts.length);
+    if (leftMean != null) st.asymptotes.push({ axis: 'y', v: leftMean, side: 'left' });
+    if (rightMean != null && (leftMean == null || Math.abs(rightMean - leftMean) > ySpan * 0.002)) {
+      st.asymptotes.push({ axis: 'y', v: rightMean, side: 'right' });
+    }
+    for (i = 1; i < pts.length; i++) {
+      var dyj = pts[i].y - pts[i - 1].y;
+      var dxj = pts[i].x - pts[i - 1].x;
+      if (Math.abs(dyj) > ySpan * 0.7 && Math.abs(dxj) < xSpan * 0.01) {
+        st.asymptotes.push({ axis: 'x', v: (pts[i].x + pts[i - 1].x) / 2 });
+        if (st.asymptotes.length >= 4) break;
+      }
+    }
+    if (wantsArea) {
+      var area = 0;
+      for (i = 1; i < pts.length; i++) area += (pts[i].x - pts[i - 1].x) * (pts[i].y + pts[i - 1].y) / 2;
+      if (isFinite(area) && Math.abs(area) < 1e9) st.areaValue = area;
+    }
+    if (wantsDerivative) {
+      var tx = xMin + (xMax - xMin) * 0.3;
+      var ti = nearestIndex(pts, tx);
+      var slope = slopeAt(pts, ti);
+      if (isFinite(slope)) st.tangent = { x: pts[ti].x, y: pts[ti].y, slope: slope };
+    }
+    return st;
+  }
+  function areaUnit(s) {
+    var xu = (s.x && s.x.unit) || '';
+    var yu = (s.y && s.y.unit) || '';
+    if (xu && yu) return ' ' + yu + '·' + xu;
+    return xu ? ' ' + xu : (yu ? ' ' + yu : '');
+  }
+  function roundRectPath(x, y, w, h, r) {
+    var rr = Math.max(0, Math.min(r || 0, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+  function drawHaloLabel(text, x, y, color, align, baseline) {
+    if (!text) return null;
+    var padX = 5, padY = 3;
+    ctx.save();
+    ctx.font = font(11.5, '600');
+    var tw = ctx.measureText(String(text)).width;
+    var w = tw + padX * 2;
+    var h = 11.5 + padY * 2;
+    var bx = align === 'center' ? x - w / 2 : (align === 'right' ? x - w : x);
+    var by = baseline === 'middle' ? y - h / 2 : (baseline === 'top' ? y : y - h);
+    bx = Math.max(3, Math.min((canvas.clientWidth || 600) - w - 3, bx));
+    by = Math.max(3, Math.min((canvas.clientHeight || 380) - h - 3, by));
+    ctx.fillStyle = rgbaOf(css('--vz-panel', '#fff'), 0.84);
+    roundRectPath(bx, by, w, h, 5);
+    ctx.fill();
+    ctx.strokeStyle = rgbaOf(css('--vz-line-2', '#ccc'), 0.6);
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(text), bx + padX, by + h / 2 + 0.5);
+    ctx.restore();
+    return { x: bx, y: by, w: w, h: h };
+  }
   function draw() {
     if (!view) view = bounds();
     var size = resize();
@@ -1766,15 +1997,37 @@ function _vizSpecRuntime() {
     function sx(x) { return pad.l + (x - x0) / (x1 - x0) * pad.w; }
     function sy(y) { return pad.t + (y1 - y) / (y1 - y0) * pad.h; }
     ctx.clearRect(0, 0, size.w, size.h);
-    fillCanvasBg(size.w, size.h);
+    drawStageBg(size.w, size.h);
     var grid = css('--vz-grid', '#e9eef6');
     var axis = css('--vz-axis', css('--vz-muted', '#5b6b80'));
     var text = css('--vz-text', '#182230');
     var muted = css('--vz-muted', '#5b6b80');
-    ctx.font = font(12);
-    ctx.lineWidth = 1;
-    var xt = ticks(x0, x1, 6), yt = ticks(y0, y1, 5);
+    var accent = css('--vz-accent', '#2f6fed');
+    var tickCountX = Math.max(3, Math.min(9, Math.round(pad.w / 88)));
+    var tickCountY = Math.max(3, Math.min(7, Math.round(pad.h / 58)));
+    var xt = ticks(x0, x1, tickCountX), yt = ticks(y0, y1, tickCountY);
+    var xStep = niceStep(x1 - x0, tickCountX), yStep = niceStep(y1 - y0, tickCountY);
+    // 主次网格分开：细网格只做空间感，主网格承担读刻度。
+    var minorX = xStep / 5, minorY = yStep / 5;
+    ctx.save();
     ctx.strokeStyle = grid;
+    ctx.globalAlpha = 0.45;
+    ctx.lineWidth = 1;
+    if (minorX * pad.w / (x1 - x0) >= 6) {
+      for (var mx = Math.ceil(x0 / minorX) * minorX; mx <= x1; mx += minorX) {
+        var mpx = Math.round(sx(mx)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(mpx, pad.t); ctx.lineTo(mpx, pad.t + pad.h); ctx.stroke();
+      }
+    }
+    if (minorY * pad.h / (y1 - y0) >= 6) {
+      for (var my = Math.ceil(y0 / minorY) * minorY; my <= y1; my += minorY) {
+        var mpy = Math.round(sy(my)) + 0.5;
+        ctx.beginPath(); ctx.moveTo(pad.l, mpy); ctx.lineTo(pad.l + pad.w, mpy); ctx.stroke();
+      }
+    }
+    ctx.restore();
+    ctx.strokeStyle = grid;
+    ctx.lineWidth = 1;
     ctx.beginPath();
     xt.forEach(function (v) {
       var x = Math.round(sx(v)) + 0.5;
@@ -1787,19 +2040,41 @@ function _vizSpecRuntime() {
       ctx.lineTo(pad.l + pad.w, y);
     });
     ctx.stroke();
+    // 零轴加重：过原点的两条线比普通网格重，让正负方向一眼可见。
+    if (y0 < 0 && y1 > 0) {
+      ctx.save();
+      ctx.strokeStyle = axis;
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 1.5;
+      var zy = Math.round(sy(0)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(pad.l, zy); ctx.lineTo(pad.l + pad.w, zy); ctx.stroke();
+      ctx.restore();
+    }
+    if (x0 < 0 && x1 > 0) {
+      ctx.save();
+      ctx.strokeStyle = axis;
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 1.5;
+      var zx = Math.round(sx(0)) + 0.5;
+      ctx.beginPath(); ctx.moveTo(zx, pad.t); ctx.lineTo(zx, pad.t + pad.h); ctx.stroke();
+      ctx.restore();
+    }
+    // 只留左、下两条轴线，上/右不封口，图更透气。
+    ctx.strokeStyle = axis;
+    ctx.lineWidth = 1.2;
+    ctx.beginPath();
+    ctx.moveTo(pad.l, pad.t);
+    ctx.lineTo(pad.l, pad.t + pad.h);
+    ctx.lineTo(pad.l + pad.w, pad.t + pad.h);
+    ctx.stroke();
     ctx.fillStyle = muted;
+    ctx.font = font(12);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'top';
     xt.forEach(function (v) { ctx.fillText(fmt(v), sx(v), pad.t + pad.h + 8); });
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     yt.forEach(function (v) { ctx.fillText(fmt(v), pad.l - 8, sy(v)); });
-    ctx.strokeStyle = axis;
-    ctx.beginPath();
-    ctx.moveTo(pad.l, pad.t);
-    ctx.lineTo(pad.l, pad.t + pad.h);
-    ctx.lineTo(pad.l + pad.w, pad.t + pad.h);
-    ctx.stroke();
     var first = series[0] || {};
     var xLabel = (first.x && (first.x.label || '')) || 'x';
     var xUnit = (first.x && first.x.unit) ? (' / ' + first.x.unit) : '';
@@ -1815,48 +2090,267 @@ function _vizSpecRuntime() {
     ctx.textBaseline = 'top';
     ctx.fillText(yLabel + yUnit, 0, 0);
     ctx.restore();
-    series.forEach(function (s) {
+    // 数据层按揭示进度裁剪：首帧 500ms 从左到右描画。
+    var clipW = (pad.w + 4) * Math.max(0, Math.min(1, revealFrac));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(pad.l - 2, pad.t - 2, clipW, pad.h + 4);
+    ctx.clip();
+    var protagonist = series[0];
+    if (protagonist && protagonist.points.length) {
+      // 8% 透明渐变填充（有面积/积分语义时加重），只给主角。
+      var baseY = (y0 <= 0 && y1 >= 0) ? sy(0) : sy(y0);
+      var meanY = 0;
+      protagonist.points.forEach(function (p) { meanY += p.y; });
+      meanY /= protagonist.points.length;
+      var areaAlpha = wantsArea ? 0.18 : 0.08;
+      var ag = ctx.createLinearGradient(0, sy(meanY), 0, baseY);
+      ag.addColorStop(0, rgbaOf(protagonist.color, areaAlpha * 1.35));
+      ag.addColorStop(1, rgbaOf(protagonist.color, 0));
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(sx(protagonist.points[0].x), baseY);
+      protagonist.points.forEach(function (p) { ctx.lineTo(sx(p.x), sy(p.y)); });
+      ctx.lineTo(sx(protagonist.points[protagonist.points.length - 1].x), baseY);
+      ctx.closePath();
+      ctx.fillStyle = ag;
+      ctx.fill();
+      ctx.restore();
+    }
+    // 包络与渐近线在曲线下方，保持“副线安静”。
+    if (story) {
+      story.envelope.forEach(function (env) {
+        if (!env.points.length) return;
+        ctx.save();
+        ctx.strokeStyle = rgbaOf(protagonist.color, 0.48);
+        ctx.lineWidth = 1.3;
+        ctx.setLineDash([6, 5]);
+        ctx.beginPath();
+        env.points.forEach(function (e, i) {
+          var x = sx(e.x), y = sy(e.y);
+          if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+        ctx.restore();
+      });
+      story.asymptotes.forEach(function (as) {
+        ctx.save();
+        ctx.strokeStyle = rgbaOf(muted, 0.55);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        if (as.axis === 'y') {
+          var yy = sy(as.v);
+          if (yy >= pad.t && yy <= pad.t + pad.h) {
+            ctx.moveTo(pad.l, yy); ctx.lineTo(pad.l + pad.w, yy); ctx.stroke();
+          }
+        } else {
+          var xx = sx(as.v);
+          if (xx >= pad.l && xx <= pad.l + pad.w) {
+            ctx.moveTo(xx, pad.t); ctx.lineTo(xx, pad.t + pad.h); ctx.stroke();
+          }
+        }
+        ctx.restore();
+      });
+    }
+    // 副线先画，主角最后画：发光的只有主角。
+    function strokeSeries(s, primary) {
       if (!s.points.length) return;
+      ctx.save();
       ctx.strokeStyle = s.color;
-      ctx.lineWidth = 2;
+      ctx.lineWidth = primary ? 2.2 : 1.7;
       ctx.lineJoin = 'round';
       ctx.lineCap = 'round';
+      ctx.globalAlpha = primary ? 1 : 0.86;
+      if (primary) {
+        ctx.shadowColor = rgbaOf(s.color, 0.55);
+        ctx.shadowBlur = 9;
+      }
       ctx.beginPath();
       s.points.forEach(function (p, idx) {
         var x = sx(p.x), y = sy(p.y);
-        if (idx === 0) ctx.moveTo(x, y);
-        else ctx.lineTo(x, y);
+        if (idx === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
       });
       ctx.stroke();
-    });
-    var anns = (SPEC.data && SPEC.data.annotations) || [];
-    anns.forEach(function (a) {
-      var x = sx(Number(a.x)), y = sy(Number(a.y));
-      if (!isFinite(x) || !isFinite(y)) return;
-      ctx.fillStyle = css('--vz-accent', '#2f6fed');
-      ctx.beginPath();
-      ctx.arc(x, y, 3, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.fillStyle = text;
-      ctx.font = font(12);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(String(a.text || ''), x + 6, y - 5);
-    });
-    if (hover && hover.x != null) {
+      ctx.restore();
+    }
+    for (var bi = series.length - 1; bi >= 1; bi--) strokeSeries(series[bi], false);
+    if (series[0]) strokeSeries(series[0], true);
+    // 线端柔和发光点：主角曲线走到哪里，亮点就在哪里。
+    if (series[0] && series[0].points.length) {
+      var lp = series[0].points[series[0].points.length - 1];
+      var lx = sx(lp.x), ly = sy(lp.y);
+      var lg = ctx.createRadialGradient(lx, ly, 0, lx, ly, 13);
+      lg.addColorStop(0, rgbaOf(series[0].color, 0.55));
+      lg.addColorStop(1, rgbaOf(series[0].color, 0));
+      ctx.save();
+      ctx.fillStyle = lg;
+      ctx.beginPath(); ctx.arc(lx, ly, 13, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = series[0].color;
+      ctx.beginPath(); ctx.arc(lx, ly, 2.6, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // 故事层标记：极值实心点 + 引线标注、零点空心点、包络名、渐近线名、面积、自动切线。
+    if (story) {
+      story.extrema.forEach(function (e) {
+        var x = sx(e.x), y = sy(e.y);
+        if (x < pad.l - 4 || x > pad.l + pad.w + 4 || y < pad.t - 4 || y > pad.t + pad.h + 4) return;
+        ctx.save();
+        ctx.fillStyle = protagonist.color;
+        ctx.strokeStyle = rgbaOf(css('--vz-panel', '#fff'), 0.9);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(x, y, 3.2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      });
+      var labelList = story.extrema.filter(function (e) { return !e.boundary; });
+      if (!labelList.length) labelList = story.extrema.slice();
+      labelList = labelList.sort(function (a, b) {
+        return Math.abs(b.y) - Math.abs(a.y);
+      }).slice(0, 3);
+      labelList.forEach(function (e) {
+        var x = sx(e.x), y = sy(e.y);
+        if (x < pad.l || x > pad.l + pad.w || y < pad.t || y > pad.t + pad.h) return;
+        var isMax = e.kind === 'max';
+        var rightSide = x > pad.l + pad.w - 96;
+        var lx = rightSide ? x - 12 : x + 12;
+        var ly = y + (isMax ? -18 : 18);
+        var box = drawHaloLabel((isMax ? '峰 ' : '谷 ') + fmt(e.y, 2), lx, ly,
+          isMax ? protagonist.color : css('--vz-muted', '#5b6b80'), rightSide ? 'right' : 'left', 'bottom');
+        if (box) {
+          ctx.save();
+          ctx.strokeStyle = rgbaOf(text, 0.38);
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(x + (rightSide ? -4 : 4), y + (isMax ? -3 : 3));
+          ctx.lineTo(rightSide ? box.x + box.w : box.x, box.y + box.h / 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+      });
+      story.zeros.forEach(function (z) {
+        var x = sx(z.x), y = sy(0);
+        if (x < pad.l || x > pad.l + pad.w || y < pad.t || y > pad.t + pad.h) return;
+        ctx.save();
+        ctx.fillStyle = css('--vz-panel', '#fff');
+        ctx.strokeStyle = rgbaOf(css('--vz-axis', '#5b6b80'), 0.85);
+        ctx.lineWidth = 1.4;
+        ctx.beginPath(); ctx.arc(x, y, 2.6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.restore();
+      });
+      story.envelope.forEach(function (env) {
+        if (!env.points.length || env.kind !== 'max') return;
+        var last = env.points[env.points.length - 1];
+        var x = sx(last.x), y = sy(last.y);
+        if (x < pad.l || x > pad.l + pad.w) return;
+        drawHaloLabel('包络', Math.min(x + 8, pad.l + pad.w - 34), y - 12,
+          rgbaOf(protagonist.color, 0.85), 'left', 'bottom');
+      });
+      story.asymptotes.forEach(function (as) {
+        if (as.axis === 'y') {
+          var yy = sy(as.v);
+          if (yy < pad.t || yy > pad.t + pad.h) return;
+          drawHaloLabel('y→' + fmt(as.v), pad.l + pad.w - 4, yy - 4, muted, 'right', 'bottom');
+        } else {
+          var xx = sx(as.v);
+          if (xx < pad.l || xx > pad.l + pad.w) return;
+          drawHaloLabel('x→' + fmt(as.v), xx + 4, pad.t + 2, muted, 'left', 'top');
+        }
+      });
+      if (isFinite(story.areaValue) && wantsArea) {
+        drawHaloLabel('面积 ≈ ' + fmt(story.areaValue, 3) + areaUnit(first),
+          pad.l + 8, pad.t + 8, accent, 'left', 'top');
+      }
+      if (story.tangent && !hover) {
+        drawTangent(story.tangent, sx, sy, pad, x0, x1, y0, y1, true, yUnit, xUnit);
+      }
+    }
+    ctx.restore();
+    // 悬停：十字线 + 每条曲线上的圆点 + 主角切线三角。
+    if (hover && hover.x != null && !drag) {
       var hx = sx(hover.x);
-      ctx.strokeStyle = css('--vz-accent', '#2f6fed');
-      ctx.globalAlpha = 0.42;
-      ctx.beginPath();
-      ctx.moveTo(hx, pad.t);
-      ctx.lineTo(hx, pad.t + pad.h);
-      ctx.stroke();
-      ctx.globalAlpha = 1;
+      if (hx >= pad.l && hx <= pad.l + pad.w) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(pad.l, pad.t, pad.w, pad.h);
+        ctx.clip();
+        ctx.strokeStyle = rgbaOf(accent, 0.45);
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(hx, pad.t); ctx.lineTo(hx, pad.t + pad.h);
+        ctx.stroke();
+        var primaryHit = null;
+        series.forEach(function (s) {
+          if (!s.points.length) return;
+          var idx = nearestIndex(s.points, hover.x);
+          var p = s.points[idx];
+          var px = sx(p.x), py = sy(p.y);
+          if (px < pad.l || px > pad.l + pad.w || py < pad.t || py > pad.t + pad.h) return;
+          if (s === series[0]) primaryHit = { p: p, idx: idx };
+          ctx.fillStyle = s.color;
+          ctx.strokeStyle = rgbaOf(css('--vz-panel', '#fff'), 0.95);
+          ctx.lineWidth = 1.6;
+          ctx.beginPath(); ctx.arc(px, py, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        });
+        if (primaryHit) {
+          var hy = sy(primaryHit.p.y);
+          ctx.strokeStyle = rgbaOf(accent, 0.28);
+          ctx.beginPath(); ctx.moveTo(pad.l, hy); ctx.lineTo(pad.l + pad.w, hy); ctx.stroke();
+          var slope = slopeAt(series[0].points, primaryHit.idx);
+          if (isFinite(slope)) {
+            drawTangent({ x: primaryHit.p.x, y: primaryHit.p.y, slope: slope },
+              sx, sy, pad, x0, x1, y0, y1, false, yUnit, xUnit);
+          }
+        }
+        ctx.restore();
+      }
     }
     if (legend) {
       legend.innerHTML = series.map(function (s, i) {
         return '<span class="vz-legend-item" data-vz-field="data.series.' + i + '.label"><i style="background:' + s.color + '"></i>' + esc(s.label) + '</span>';
       }).join('');
+    }
+  }
+  // 切线三角：水平边 Δx、竖直边 Δy、斜边就是切线；单位换算只在屏幕坐标里做。
+  function drawTangent(t, sx, sy, pad, x0, x1, y0, y1, withLabel, yUnit, xUnit) {
+    var px = sx(t.x), py = sy(t.y);
+    if (px < pad.l - 2 || px > pad.l + pad.w + 2 || py < pad.t - 2 || py > pad.t + pad.h + 2) return;
+    var slopePx = -t.slope * ((x1 - x0) / pad.w) * (pad.h / (y1 - y0));
+    var dx = 30, dy = slopePx * dx;
+    if (Math.abs(dy) > 52) {
+      dx *= 52 / Math.abs(dy);
+      dy = dy > 0 ? 52 : -52;
+    }
+    if (Math.abs(dx) < 8) dx = 8 * (dx < 0 ? -1 : 1);
+    var accent = css('--vz-accent', '#2f6fed');
+    ctx.save();
+    ctx.strokeStyle = rgbaOf(accent, 0.45);
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(px - dx * 1.9, py - dy * 1.9);
+    ctx.lineTo(px + dx * 1.9, py + dy * 1.9);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + dx, py);
+    ctx.lineTo(px + dx, py + dy);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fillStyle = rgbaOf(accent, 0.1);
+    ctx.fill();
+    ctx.restore();
+    if (withLabel) {
+      var unit = '';
+      var yu = String(yUnit || '').replace(/^ \/ /, '');
+      var xu = String(xUnit || '').replace(/^ \/ /, '');
+      if (yu && xu) unit = ' ' + yu + '/' + xu;
+      drawHaloLabel('dy/dx = ' + fmt(t.slope, 3) + unit,
+        Math.min(px + dx + 9, pad.l + pad.w - 4), py + dy - 8,
+        accent, 'left', 'bottom');
     }
   }
   function updateReadouts() {
@@ -1873,8 +2367,12 @@ function _vizSpecRuntime() {
       var text = fmt(value, r.digits);
       next[i] = text;
       var flash = !!(lastRo && lastRo[i] != null && lastRo[i] !== text);
+      var inv = (INV && INV.readouts && INV.readouts[i]) || null;
+      var badge = (i === 0 && inv && inv.text) ? inv.text : '';
       return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
-        (flash ? ' is-flash' : '') + '"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + esc(inv.title) + '"' : '') + '>' +
+        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + esc(badge) + '</i>' : '') +
+        '<span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
         '</span><b data-vz-field="readouts.' + i + '.value">' + text +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
@@ -1886,7 +2384,11 @@ function _vizSpecRuntime() {
   }
   function showTip(xv, px, py) {
     if (!tip) return;
+    var primary = series[0];
+    var xUnit = (primary && primary.x && primary.x.unit) || '';
+    var yUnit = (primary && primary.y && primary.y.unit) || '';
     var rows = series.map(function (s) {
+      if (!s.points.length) return '';
       var best = null;
       var bestD = Infinity;
       s.points.forEach(function (p) {
@@ -1894,13 +2396,23 @@ function _vizSpecRuntime() {
         if (d < bestD) { bestD = d; best = p; }
       });
       if (!best) return '';
+      var u = (s.y && s.y.unit) ? (' ' + s.y.unit) : '';
       return '<div class="vz-tip-row"><i style="background:' + s.color + '"></i><span>' + esc(s.label) +
-        '</span><b>' + fmt(best.y) + '</b></div>';
+        '</span><b>' + fmt(best.y) + u + '</b></div>';
     }).join('');
-    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + '</div>' + rows;
+    var slopeLine = '';
+    if (primary && primary.points.length) {
+      var idx = nearestIndex(primary.points, xv);
+      var slope = slopeAt(primary.points, idx);
+      if (isFinite(slope)) {
+        var unit = (yUnit && xUnit) ? (' ' + yUnit + '/' + xUnit) : '';
+        slopeLine = '<div class="vz-tip-slope">dy/dx = ' + fmt(slope, 3) + unit + '</div>';
+      }
+    }
+    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + (xUnit ? ' ' + xUnit : '') + '</div>' + rows + slopeLine;
     tip.style.display = 'block';
     var w = wrap.clientWidth || 600;
-    var tw = tip.offsetWidth || 150;
+    var tw = tip.offsetWidth || 160;
     var left = px + 14;
     if (left + tw > w - 4) left = px - tw - 14;
     if (left < 4) left = 4;
@@ -1930,6 +2442,7 @@ function _vizSpecRuntime() {
         params[p.id] = Number(input.value);
         out.textContent = fmt(params[p.id], 3);
         series = buildSeries();
+        story = buildStory();
         updateReadouts();
         if (!userView) view = bounds();
         hover = null;
@@ -1975,15 +2488,18 @@ function _vizSpecRuntime() {
   }
   if (controls) buildControls();
   series = buildSeries();
+  story = buildStory();
   view = bounds();
   updateReadouts();
-  draw();
   if (canvas) {
     canvas.addEventListener('pointerdown', function (e) {
       if (!view) return;
       drag = { x: e.clientX, y: e.clientY, view: { x0: view.x0, x1: view.x1, y0: view.y0, y1: view.y1 } };
       try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       canvas.classList.add('is-dragging');
+      if (tip) tip.style.display = 'none';
+      hover = null;
+      draw();
     });
     canvas.addEventListener('pointermove', onPointerMove);
     var endDrag = function () {
@@ -2027,6 +2543,7 @@ function _vizSpecRuntime() {
       userView = false;
       view = bounds();
       if (tip) tip.style.display = 'none';
+      hover = null;
       draw();
     });
   }
@@ -2040,6 +2557,30 @@ function _vizSpecRuntime() {
       attributeFilter: ['data-theme', 'data-vz-skin']
     });
   } catch (e) {}
+  // 首帧 500ms 描画；用户要求减少动效时直接出全图（截图基线也走这条）。
+  function startReveal() {
+    var reduce = false;
+    try {
+      reduce = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) {}
+    if (reduce || !window.requestAnimationFrame) {
+      revealFrac = 1;
+      draw();
+      return;
+    }
+    revealFrac = 0;
+    var t0 = 0;
+    function step(now) {
+      if (!t0) t0 = now;
+      var k = Math.min(1, (now - t0) / 500);
+      revealFrac = 1 - Math.pow(1 - k, 3);
+      draw();
+      if (k < 1) revealRaf = window.requestAnimationFrame(step);
+      else { revealFrac = 1; revealRaf = 0; draw(); }
+    }
+    revealRaf = window.requestAnimationFrame(step);
+  }
+  startReveal();
 }
 
 // ====== 振动模板运行时（spring / pendulum，会被 String() 嵌进 iframe）======
@@ -3205,22 +3746,31 @@ function _vizSpecVectorRuntime() {
   var legend = document.getElementById('vzLegend');
   var controls = document.getElementById('vzControls');
   var readouts = document.getElementById('vzReadouts');
-  var WORDS = (typeof VZ_WORDS === 'object' && VZ_WORDS) ? VZ_WORDS : {};
+  var INV = (typeof VZ_INV === 'object' && VZ_INV) ? VZ_INV : null;
   var FALLBACK_PALETTE = ['#2f6fed', '#e0563f', '#1f9d74', '#8a5cf6', '#d08a00', '#0f8fa8'];
   var data = SPEC.data || {};
-  var guides = Array.isArray(data.guides) ? data.guides : ['x', 'y'];
+  // P1：默认开网格（契约里旧默认是 x/y 两条轴）。
+  var guides = (Array.isArray(data.guides) && data.guides.length) ? data.guides : ['x', 'y', 'grid'];
   var params = {};
   (SPEC.parameters || []).forEach(function (p) { params[p.id] = Number(p.value); });
+  var paramDefs = {};
+  (SPEC.parameters || []).forEach(function (p) { if (p && p.id) paramDefs[p.id] = p; });
+  var derivedDefs = {};
+  (SPEC.derived || []).forEach(function (d) { if (d && d.id) derivedDefs[d.id] = d; });
   var vectors = [];
   var paths = [];
   var annotations = [];
   var field = null;
+  var construction = { quads: [], angles: [], projections: [] };
+  var arrowMax = 1;
   var view = null;
   var userView = false;
   var drag = null;
+  var tipDrag = null;
   var hover = null;
-  var lastT = null;
+  var hoverVector = -1;
   var lastRo = null;
+  var labelBoxes = [];
 
   function esc(v) {
     return String(v == null ? '' : v).replace(/[&<>"']/g, function (c) {
@@ -3258,6 +3808,55 @@ function _vizSpecVectorRuntime() {
     v = String(v).trim();
     return v || fallback || '';
   }
+  function rgbaOf(color, alpha) {
+    var c = String(color == null ? '' : color).trim();
+    var m = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (m) {
+      var h = m[1];
+      if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+      var n = parseInt(h, 16);
+      return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + alpha + ')';
+    }
+    var m2 = c.match(/^rgba?\(([^)]+)\)$/);
+    if (m2) {
+      var p = m2[1].split(',').map(function (x) { return x.trim(); });
+      if (p.length >= 3) return 'rgba(' + p[0] + ',' + p[1] + ',' + p[2] + ',' + alpha + ')';
+    }
+    return c;
+  }
+  // 仪器底：细网格 22px + 主网格 110px + 中心聚光 + 四角暗角（与振动模板同口径）。
+  function drawStageBg(w, h) {
+    fillCanvasBg(w, h);
+    var gl = css('--vz-gridline', 'rgba(120,150,190,.10)');
+    ctx.save();
+    ctx.strokeStyle = gl;
+    ctx.lineWidth = 1;
+    var x, y;
+    for (x = 0.5; x < w; x += 22) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 22) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.globalAlpha = 0.8;
+    for (x = 0.5; x < w; x += 110) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke();
+    }
+    for (y = 0.5; y < h; y += 110) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.restore();
+    var spot = ctx.createRadialGradient(w * 0.5, h * 0.42, 8, w * 0.5, h * 0.42, Math.max(w, h) * 0.62);
+    spot.addColorStop(0, css('--vz-accent-soft', 'rgba(47,111,237,.10)'));
+    spot.addColorStop(0.55, 'rgba(0,0,0,0)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, w, h);
+    var vig = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.30, w / 2, h / 2, Math.max(w, h) * 0.74);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(1, 'rgba(0,0,0,.17)');
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
+  }
   function paletteColor(index) {
     return css('--vz-series-' + (index % 6 + 1), FALLBACK_PALETTE[index % FALLBACK_PALETTE.length]);
   }
@@ -3270,7 +3869,9 @@ function _vizSpecVectorRuntime() {
   function fmt(v, digits) {
     if (v == null || !isFinite(v)) return '—';
     var d = (digits == null ? 3 : digits);
-    if (Math.abs(v) >= 1000 || (Math.abs(v) > 0 && Math.abs(v) < 0.001)) return v.toExponential(2);
+    var av = Math.abs(v);
+    if (av < 1e-9) return '0';
+    if (av >= 1000 || (av > 0 && av < 0.001)) return v.toExponential(2);
     return String(Number(v.toFixed(d)));
   }
   function evalNum(value, vars, xv, yv) {
@@ -3313,7 +3914,34 @@ function _vizSpecVectorRuntime() {
     });
     return vars;
   }
-  function drawArrow(x1, y1, x2, y2, color, width, dashed, head, alpha) {
+  // 参数依赖：表达式里出现的参数（含 derived 展开），拖箭头尖端时只动这些参数。
+  function depsOfExpr(expr, seen) {
+    var out = {};
+    if (typeof expr !== 'string') return out;
+    expr.replace(/[A-Za-z_][A-Za-z0-9_]*/g, function (name) {
+      if (paramDefs[name]) out[name] = true;
+      else if (derivedDefs[name] && !seen[name]) {
+        seen[name] = true;
+        var sub = depsOfExpr(derivedDefs[name].expr, seen);
+        Object.keys(sub).forEach(function (k) { out[k] = true; });
+        seen[name] = false;
+      }
+      return name;
+    });
+    return out;
+  }
+  function depsOfVector(v) {
+    var out = {};
+    var parts = [];
+    (v.from || [0, 0]).forEach(function (x) { parts.push(x); });
+    (v.to || []).forEach(function (x) { parts.push(x); });
+    parts.forEach(function (part) {
+      var sub = depsOfExpr(part, {});
+      Object.keys(sub).forEach(function (k) { out[k] = true; });
+    });
+    return Object.keys(out);
+  }
+  function drawArrow(x1, y1, x2, y2, color, width, dashed, head, alpha, outline) {
     var dx = x2 - x1, dy = y2 - y1, len = Math.sqrt(dx * dx + dy * dy);
     if (!isFinite(len) || len < 0.5) return;
     ctx.save();
@@ -3327,7 +3955,7 @@ function _vizSpecVectorRuntime() {
     ctx.lineTo(x2, y2);
     ctx.stroke();
     ctx.setLineDash([]);
-    var h = Math.min(head || 10, len * 0.45);
+    var h = Math.min(head || 10, len * 0.5);
     var a = Math.atan2(dy, dx);
     ctx.beginPath();
     ctx.moveTo(x2, y2);
@@ -3335,14 +3963,104 @@ function _vizSpecVectorRuntime() {
     ctx.lineTo(x2 - h * Math.cos(a + 0.42), y2 - h * Math.sin(a + 0.42));
     ctx.closePath();
     ctx.fill();
+    if (outline) {
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 0.9;
+      ctx.stroke();
+    }
     ctx.restore();
+  }
+  function arrowMetrics(mag) {
+    var r = arrowMax > 0 ? Math.min(1, mag / arrowMax) : 0;
+    var k = Math.sqrt(Math.max(0, r));
+    return { width: 1.7 + 2.5 * k, head: 7 + 7 * k };
+  }
+  function roundRectPath(x, y, w, h, r) {
+    var rr = Math.max(0, Math.min(r || 0, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.lineTo(x + w - rr, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+    ctx.lineTo(x + w, y + h - rr);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+    ctx.lineTo(x + rr, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+    ctx.lineTo(x, y + rr);
+    ctx.quadraticCurveTo(x, y, x + rr, y);
+    ctx.closePath();
+  }
+  function shortLabel(text) {
+    var s = String(text == null ? '' : text);
+    return s.length > 22 ? s.slice(0, 22) + '…' : s;
+  }
+  function labelMetrics(text) {
+    ctx.save();
+    ctx.font = font(12, '600');
+    var w = ctx.measureText(String(text)).width;
+    ctx.restore();
+    return { w: w + 10, h: 18 };
+  }
+  function clampBox(box) {
+    var w = canvas.clientWidth || 600;
+    var h = canvas.clientHeight || 400;
+    box.w = Math.min(box.w, Math.max(40, w - 8));
+    box.x = Math.max(3, Math.min(w - box.w - 3, box.x));
+    box.y = Math.max(3, Math.min(h - box.h - 3, box.y));
+    return box;
+  }
+  function boxOverlaps(a, b) {
+    return !(a.x + a.w + 2 < b.x || b.x + b.w + 2 < a.x || a.y + a.h + 2 < b.y || b.y + b.h + 2 < a.y);
+  }
+  function drawLabelBox(text, box, color) {
+    ctx.save();
+    ctx.fillStyle = rgbaOf(css('--vz-panel', '#fff'), 0.84);
+    roundRectPath(box.x, box.y, box.w, box.h, 5);
+    ctx.fill();
+    ctx.strokeStyle = rgbaOf(css('--vz-line-2', '#ccc'), 0.6);
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+    ctx.fillStyle = color;
+    ctx.font = font(12, '600');
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, box.x + 5, box.y + box.h / 2 + 0.5);
+    ctx.restore();
+    labelBoxes.push(box);
+  }
+  function placeVectorLabel(text, x2, y2, color) {
+    var t = shortLabel(text);
+    var m = labelMetrics(t);
+    var cands = [
+      { x: x2 + 9, y: y2 - 23 }, { x: x2 + 9, y: y2 + 5 },
+      { x: x2 - m.w - 9, y: y2 - 23 }, { x: x2 - m.w - 9, y: y2 + 5 },
+      { x: x2 - m.w / 2, y: y2 - 29 }, { x: x2 - m.w / 2, y: y2 + 11 }
+    ];
+    var pick = null;
+    for (var i = 0; i < cands.length; i++) {
+      var b = clampBox({ x: cands[i].x, y: cands[i].y, w: m.w, h: m.h });
+      if (!labelBoxes.some(function (box) { return boxOverlaps(box, b); })) { pick = b; break; }
+    }
+    if (!pick) pick = clampBox({ x: cands[0].x, y: cands[0].y, w: m.w, h: m.h });
+    drawLabelBox(t, pick, color);
+  }
+  function fixedLabel(text, x, y, color, align, baseline) {
+    var t = shortLabel(text);
+    var m = labelMetrics(t);
+    var box = { w: m.w, h: m.h, x: x, y: y };
+    if (align === 'center') box.x = x - m.w / 2;
+    else if (align === 'right') box.x = x - m.w;
+    if (baseline === 'middle') box.y = y - m.h / 2;
+    else if (baseline === 'bottom') box.y = y - m.h;
+    drawLabelBox(t, clampBox(box), color);
   }
   function buildField(vars) {
     if (!data.field) return null;
     var f = data.field;
+    var stepX = Math.max(1e-6, Math.abs(Number(f.x.step) || 0.1));
+    var stepY = Math.max(1e-6, Math.abs(Number(f.y.step) || 0.1));
     var xs = [], ys = [];
-    for (var x = f.x.min; x <= f.x.max + 1e-9; x += f.x.step) xs.push(x);
-    for (var y = f.y.min; y <= f.y.max + 1e-9; y += f.y.step) ys.push(y);
+    for (var x = f.x.min; x <= f.x.max + 1e-9; x += stepX) xs.push(x);
+    for (var y = f.y.min; y <= f.y.max + 1e-9; y += stepY) ys.push(y);
     var arrows = [], maxMag = 0;
     xs.forEach(function (xv) {
       ys.forEach(function (yv) {
@@ -3355,7 +4073,7 @@ function _vizSpecVectorRuntime() {
         }
       });
     });
-    var cell = Math.min(f.x.step, f.y.step);
+    var cell = Math.min(stepX, stepY);
     var scale = f.scale != null ? Number(f.scale) : (maxMag > 0 ? cell * 0.8 / maxMag : 0);
     return {
       arrows: arrows,
@@ -3367,16 +4085,24 @@ function _vizSpecVectorRuntime() {
   function buildAll() {
     var vars = derivedValues();
     vectors = [];
+    arrowMax = 1;
     (data.vectors || []).forEach(function (v, i) {
       var from = v.from ? [evalNum(v.from[0], vars), evalNum(v.from[1], vars)] : [0, 0];
       var to = [evalNum(v.to[0], vars), evalNum(v.to[1], vars)];
       if (!isFinite(from[0]) || !isFinite(from[1]) || !isFinite(to[0]) || !isFinite(to[1])) return;
+      var dx = to[0] - from[0], dy = to[1] - from[1];
+      var mag = Math.sqrt(dx * dx + dy * dy);
+      if (mag > arrowMax) arrowMax = mag;
       vectors.push({
+        specIndex: i,
         label: v.label || ('矢量 ' + (i + 1)),
         from: from,
         to: to,
         color: colorOf(v.color, i),
-        dashed: !!v.dashed
+        dashed: !!v.dashed,
+        mag: mag,
+        paramDeps: depsOfVector(v),
+        isResultant: false
       });
     });
     paths = [];
@@ -3402,12 +4128,108 @@ function _vizSpecVectorRuntime() {
       if (isFinite(x) && isFinite(y)) annotations.push({ x: x, y: y, text: a.text || '' });
     });
     field = buildField(vars);
+    buildConstruction();
+    // 旧内容单常把平行四边形也画成 data.paths；与模板自动构造重复，且容易把另一条对角线画出来。
+    if (construction.quads.length) {
+      paths = paths.filter(function (p) { return !/平行四边形/.test(p.label || ''); });
+    }
+  }
+  function eqPoint(a, b) {
+    var tol = 1e-6 * Math.max(1, Math.abs(a[0]), Math.abs(a[1]), Math.abs(b[0]), Math.abs(b[1]));
+    return Math.abs(a[0] - b[0]) <= tol && Math.abs(a[1] - b[1]) <= tol;
+  }
+  // 同起点的两个矢量自动补平行四边形、对角线、夹角弧；单矢量补分量虚线投影。
+  function buildConstruction() {
+    construction = { quads: [], angles: [], projections: [] };
+    if (field || !vectors.length || vectors.length > 8) return;
+    var groups = [];
+    vectors.forEach(function (v, i) {
+      var g = null;
+      for (var k = 0; k < groups.length; k++) {
+        if (eqPoint(v.from, groups[k].from)) { g = groups[k]; break; }
+      }
+      if (!g) { g = { from: v.from.slice(), items: [] }; groups.push(g); }
+      g.items.push(i);
+    });
+    groups.forEach(function (g) {
+      if (g.items.length >= 2) {
+        var best = null;
+        for (var a = 0; a < g.items.length; a++) {
+          for (var b = a + 1; b < g.items.length; b++) {
+            var ia = g.items[a], ib = g.items[b];
+            var va = vectors[ia], vb = vectors[ib];
+            var ax = va.to[0] - va.from[0], ay = va.to[1] - va.from[1];
+            var bx = vb.to[0] - vb.from[0], by = vb.to[1] - vb.from[1];
+            var ma = Math.sqrt(ax * ax + ay * ay);
+            var mb = Math.sqrt(bx * bx + by * by);
+            if (ma < 1e-9 || mb < 1e-9) continue;
+            var cross = ax * by - ay * bx;
+            var dot = ax * bx + ay * by;
+            var ang = Math.atan2(Math.abs(cross), dot);
+            if (ang < 0.10 || ang > Math.PI - 0.10) continue;
+            var sum = [va.from[0] + ax + bx, va.from[1] + ay + by];
+            var diag = -1;
+            for (var c = 0; c < g.items.length; c++) {
+              if (c === a || c === b) continue;
+              var vk = vectors[g.items[c]];
+              if (eqPoint(vk.to, sum)) { diag = g.items[c]; break; }
+            }
+            var score = ma + mb + (diag >= 0 ? 1e6 : 0);
+            if (!best || score > best.score) {
+              best = { a: ia, b: ib, diag: diag, sum: sum, from: g.from.slice(), angle: ang, score: score };
+            }
+          }
+        }
+        if (best && (g.items.length === 2 || best.diag >= 0)) {
+          construction.quads.push(best);
+          construction.angles.push(best);
+          if (best.diag >= 0) vectors[best.diag].isResultant = true;
+        }
+      } else if (g.items.length === 1) {
+        var i = g.items[0], v = vectors[i];
+        var dx = v.to[0] - v.from[0], dy = v.to[1] - v.from[1];
+        var mag = Math.sqrt(dx * dx + dy * dy);
+        if (mag < 1e-9) return;
+        if (Math.abs(dx) > mag * 0.04 && Math.abs(dy) > mag * 0.04) {
+          construction.projections.push({ i: i, from: v.from.slice(), end: v.to.slice() });
+        }
+      }
+    });
+  }
+  function hasPathEdge(p1, p2) {
+    return paths.some(function (p) {
+      var n = p.points.length;
+      var last = p.closed ? n : n - 1;
+      for (var i = 0; i < last; i++) {
+        var a = p.points[i], b = p.points[(i + 1) % n];
+        if ((eqPoint(a, p1) && eqPoint(b, p2)) || (eqPoint(a, p2) && eqPoint(b, p1))) return true;
+      }
+      return false;
+    });
+  }
+  function unitOf() {
+    var u = '';
+    (SPEC.readouts || []).some(function (r) {
+      if (r && r.unit && r.unit !== '°') { u = r.unit; return true; }
+      return false;
+    });
+    if (!u) {
+      (SPEC.symbols || []).some(function (s) {
+        if (s && s.unit && s.unit !== '°') { u = s.unit; return true; }
+        return false;
+      });
+    }
+    return u;
   }
   function bounds() {
     var xs = [], ys = [];
     vectors.forEach(function (v) {
       xs.push(v.from[0], v.to[0]);
       ys.push(v.from[1], v.to[1]);
+    });
+    construction.quads.forEach(function (q) {
+      xs.push(q.sum[0]);
+      ys.push(q.sum[1]);
     });
     paths.forEach(function (p) {
       p.points.forEach(function (pt) { xs.push(pt[0]); ys.push(pt[1]); });
@@ -3473,12 +4295,14 @@ function _vizSpecVectorRuntime() {
       ctx.moveTo(t.pad.l, axisY + 0.5);
       ctx.lineTo(t.pad.l + t.pad.w, axisY + 0.5);
       ctx.stroke();
+      drawArrow(t.pad.l + t.pad.w - 16, axisY, t.pad.l + t.pad.w - 2, axisY, axis, 1.2, false, 7, 0.9);
     }
     if (guides.indexOf('y') !== -1) {
       ctx.beginPath();
       ctx.moveTo(axisX + 0.5, t.pad.t);
       ctx.lineTo(axisX + 0.5, t.pad.t + t.pad.h);
       ctx.stroke();
+      drawArrow(axisX, t.pad.t + 16, axisX, t.pad.t + 2, axis, 1.2, false, 7, 0.9);
     }
     ctx.fillStyle = muted;
     ctx.font = font(11);
@@ -3500,17 +4324,149 @@ function _vizSpecVectorRuntime() {
       if (py < t.pad.t || py > t.pad.t + t.pad.h) continue;
       ctx.fillText(fmt(y), Math.max(t.pad.l - 4, axisX - 4), py);
     }
+    // 轴端小箭头会占用最后一点空间，轴名放箭头内侧。
+    ctx.font = font(10.5, '700');
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    if (guides.indexOf('x') !== -1) ctx.fillText('x', t.pad.l + t.pad.w - 4, axisY - 5);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    if (guides.indexOf('y') !== -1) ctx.fillText('y', axisX + 6, t.pad.t + 2);
+  }
+  function drawConstruction(t) {
+    if (!construction.quads.length) return;
+    var accent = css('--vz-accent', '#2f6fed');
+    construction.quads.forEach(function (q) {
+      var from = q.from, A = vectors[q.a].to, B = vectors[q.b].to, S = q.sum;
+      var p0 = { x: t.x(from[0]), y: t.y(from[1]) };
+      var pA = { x: t.x(A[0]), y: t.y(A[1]) };
+      var pB = { x: t.x(B[0]), y: t.y(B[1]) };
+      var pS = { x: t.x(S[0]), y: t.y(S[1]) };
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(pA.x, pA.y);
+      ctx.lineTo(pS.x, pS.y);
+      ctx.lineTo(pB.x, pB.y);
+      ctx.closePath();
+      ctx.fillStyle = rgbaOf(accent, 0.07);
+      ctx.fill();
+      ctx.strokeStyle = rgbaOf(accent, 0.5);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      if (!hasPathEdge(A, S)) { ctx.moveTo(pA.x, pA.y); ctx.lineTo(pS.x, pS.y); }
+      if (!hasPathEdge(B, S)) { ctx.moveTo(pB.x, pB.y); ctx.lineTo(pS.x, pS.y); }
+      if (q.diag < 0 && !hasPathEdge(from, S)) { ctx.moveTo(p0.x, p0.y); ctx.lineTo(pS.x, pS.y); }
+      ctx.stroke();
+      ctx.restore();
+    });
+  }
+  function rightAngleMark(corner, a, b, color) {
+    var ux = a.x - corner.x, uy = a.y - corner.y;
+    var vx = b.x - corner.x, vy = b.y - corner.y;
+    var lu = Math.sqrt(ux * ux + uy * uy), lv = Math.sqrt(vx * vx + vy * vy);
+    if (lu < 10 || lv < 10) return;
+    var s = 6;
+    var p1 = { x: corner.x + ux / lu * s, y: corner.y + uy / lu * s };
+    var p2 = { x: corner.x + vx / lv * s, y: corner.y + vy / lv * s };
+    var p3 = { x: p1.x + vx / lv * s, y: p1.y + vy / lv * s };
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p3.x, p3.y);
+    ctx.lineTo(p2.x, p2.y);
+    ctx.stroke();
+  }
+  function drawProjections(t) {
+    construction.projections.forEach(function (pr) {
+      var v = vectors[pr.i];
+      var from = pr.from, end = pr.end;
+      var dx = end[0] - from[0], dy = end[1] - from[1];
+      var c1 = [from[0] + dx, from[1]], c2 = [from[0], from[1] + dy];
+      var p0 = { x: t.x(from[0]), y: t.y(from[1]) };
+      var pe = { x: t.x(end[0]), y: t.y(end[1]) };
+      var pc1 = { x: t.x(c1[0]), y: t.y(c1[1]) };
+      var pc2 = { x: t.x(c2[0]), y: t.y(c2[1]) };
+      ctx.save();
+      ctx.strokeStyle = rgbaOf(v.color, 0.55);
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(pe.x, pe.y); ctx.lineTo(pc1.x, pc1.y);
+      ctx.moveTo(pe.x, pe.y); ctx.lineTo(pc2.x, pc2.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      rightAngleMark(pc1, p0, pe, rgbaOf(v.color, 0.55));
+      rightAngleMark(pc2, p0, pe, rgbaOf(v.color, 0.55));
+      ctx.restore();
+    });
+  }
+  function drawScaleBar(t) {
+    var unit = unitOf();
+    var targetPx = 86;
+    var raw = targetPx / Math.max(1e-9, t.s);
+    var step = niceStep(raw, 4);
+    var px = step * t.s;
+    if (px < 32) { step *= 2; px = step * t.s; }
+    if (px > 150) { step /= 2; px = step * t.s; }
+    var x1 = t.pad.l + t.pad.w - 12;
+    var x0 = x1 - px;
+    var y = t.pad.t + t.pad.h - 12;
+    if (x0 < t.pad.l + 8) return;
+    ctx.save();
+    ctx.strokeStyle = css('--vz-muted', '#5b6b80');
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(x0, y); ctx.lineTo(x1, y);
+    ctx.moveTo(x0, y - 4); ctx.lineTo(x0, y + 4);
+    ctx.moveTo(x1, y - 4); ctx.lineTo(x1, y + 4);
+    ctx.stroke();
+    ctx.fillStyle = css('--vz-muted', '#5b6b80');
+    ctx.font = font(10.5, '600');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText(fmt(step) + (unit ? ' ' + unit : ''), (x0 + x1) / 2, y - 6);
+    ctx.restore();
+  }
+  function distToSegment(px, py, x1, y1, x2, y2) {
+    var dx = x2 - x1, dy = y2 - y1;
+    var len2 = dx * dx + dy * dy;
+    if (len2 < 1e-9) return Math.sqrt((px - x1) * (px - x1) + (py - y1) * (py - y1));
+    var t = ((px - x1) * dx + (py - y1) * dy) / len2;
+    t = Math.max(0, Math.min(1, t));
+    var qx = x1 + t * dx, qy = y1 + t * dy;
+    return Math.sqrt((px - qx) * (px - qx) + (py - qy) * (py - qy));
+  }
+  function nearestVector(px, py, t) {
+    var best = -1, bestD = 13;
+    vectors.forEach(function (v, i) {
+      var d = distToSegment(px, py, t.x(v.from[0]), t.y(v.from[1]), t.x(v.to[0]), t.y(v.to[1]));
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+  function nearestDraggableTip(px, py, t) {
+    var best = -1, bestD = 16;
+    vectors.forEach(function (v, i) {
+      if (!v.paramDeps || !v.paramDeps.length) return;
+      var x = t.x(v.to[0]), y = t.y(v.to[1]);
+      var d = Math.sqrt((px - x) * (px - x) + (py - y) * (py - y));
+      if (d < bestD) { bestD = d; best = i; }
+    });
+    return best;
   }
   function draw() {
     if (!view) view = bounds();
     var size = resize();
     var t = transform(size, view);
-    lastT = t;
     ctx.clearRect(0, 0, size.w, size.h);
-    fillCanvasBg(size.w, size.h);
+    drawStageBg(size.w, size.h);
     if (guides.indexOf('grid') !== -1) drawGrid(t, view);
     drawAxes(t, view);
     ctx.font = font(12);
+    labelBoxes = [];
     if (field) {
       field.arrows.forEach(function (a) {
         var x1 = t.x(a.x), y1 = t.y(a.y);
@@ -3518,6 +4474,7 @@ function _vizSpecVectorRuntime() {
         drawArrow(x1, y1, x2, y2, field.color, 1, false, 5, 0.55);
       });
     }
+    drawConstruction(t);
     paths.forEach(function (p) {
       ctx.save();
       ctx.strokeStyle = p.color;
@@ -3533,31 +4490,49 @@ function _vizSpecVectorRuntime() {
       ctx.stroke();
       ctx.restore();
     });
-    vectors.forEach(function (v) {
+    drawProjections(t);
+    var outline = rgbaOf(css('--vz-canvas-bot', '#fff'), 0.65);
+    vectors.forEach(function (v, i) {
       var x1 = t.x(v.from[0]), y1 = t.y(v.from[1]);
       var x2 = t.x(v.to[0]), y2 = t.y(v.to[1]);
-      drawArrow(x1, y1, x2, y2, v.color, 2.2, v.dashed, 10);
-      ctx.fillStyle = v.color;
-      ctx.font = font(12);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(v.label, x2 + 6, y2 - 6);
+      var m = arrowMetrics(v.mag);
+      if (v.isResultant) { m.width += 0.5; m.head += 1.5; }
+      if (i === hoverVector) {
+        drawArrow(x1, y1, x2, y2, v.color, m.width + 5, v.dashed, m.head + 2, 0.16);
+      }
+      drawArrow(x1, y1, x2, y2, v.color, m.width, v.dashed, m.head, 1, outline);
     });
+    // 角度弧画在矢量之上，避免被箭头压住。
+    drawAngleLabels(t);
     annotations.forEach(function (a) {
       var x = t.x(a.x), y = t.y(a.y);
       ctx.fillStyle = css('--vz-accent', '#2f6fed');
       ctx.beginPath();
       ctx.arc(x, y, 3, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = css('--vz-text', '#172231');
-      ctx.font = font(12);
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'bottom';
-      ctx.fillText(a.text, x + 6, y - 5);
+      fixedLabel(a.text, x + 6, y - 5, css('--vz-text', '#172231'), 'left', 'bottom');
     });
+    vectors.forEach(function (v) {
+      var x2 = t.x(v.to[0]), y2 = t.y(v.to[1]);
+      placeVectorLabel(v.label, x2, y2, v.color);
+    });
+    // 可拖拽的箭头尖端留一个小圆环：用户第一眼就知道这里能拖。
+    vectors.forEach(function (v) {
+      if (!v.paramDeps || !v.paramDeps.length) return;
+      var x2 = t.x(v.to[0]), y2 = t.y(v.to[1]);
+      ctx.save();
+      ctx.strokeStyle = rgbaOf(v.color, 0.8);
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(x2, y2, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    });
+    drawScaleBar(t);
     if (hover) {
       var hx = t.x(hover.x), hy = t.y(hover.y);
       if (hx >= t.pad.l && hx <= t.pad.l + t.pad.w && hy >= t.pad.t && hy <= t.pad.t + t.pad.h) {
+        ctx.save();
         ctx.strokeStyle = css('--vz-accent', '#2f6fed');
         ctx.globalAlpha = 0.34;
         ctx.setLineDash([4, 4]);
@@ -3569,10 +4544,20 @@ function _vizSpecVectorRuntime() {
         ctx.stroke();
         ctx.setLineDash([]);
         ctx.globalAlpha = 1;
+        if (hoverVector >= 0) {
+          var hv = vectors[hoverVector];
+          var tx = t.x(hv.to[0]), ty = t.y(hv.to[1]);
+          ctx.strokeStyle = rgbaOf(hv.color, 0.9);
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.arc(tx, ty, 8, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        ctx.restore();
       }
     }
     if (legend) {
-      var items = vectors.map(function (v, i) { return { label: v.label, color: v.color, field: 'data.vectors.' + i + '.label' }; })
+      var items = vectors.map(function (v) { return { label: v.label, color: v.color, field: 'data.vectors.' + v.specIndex + '.label' }; })
         .concat(paths.filter(function (p) { return !!p.label; }).map(function (p) {
           return { label: p.label, color: p.color, field: '' };
         }));
@@ -3581,6 +4566,35 @@ function _vizSpecVectorRuntime() {
           '><i style="background:' + it.color + '"></i>' + esc(it.label) + '</span>';
       }).join('');
     }
+  }
+  function drawAngleLabels(t) {
+    var accent = css('--vz-accent', '#2f6fed');
+    construction.angles.forEach(function (q) {
+      var from = q.from, A = vectors[q.a].to, B = vectors[q.b].to;
+      var cx = t.x(from[0]), cy = t.y(from[1]);
+      var ax = t.x(A[0]) - cx, ay = t.y(A[1]) - cy;
+      var bx = t.x(B[0]) - cx, by = t.y(B[1]) - cy;
+      var la = Math.sqrt(ax * ax + ay * ay), lb = Math.sqrt(bx * bx + by * by);
+      if (la < 18 || lb < 18) return;
+      var r = Math.min(36, Math.max(18, Math.min(la, lb) * 0.30));
+      var a1 = Math.atan2(ay, ax), a2 = Math.atan2(by, bx);
+      var delta = a2 - a1;
+      while (delta <= -Math.PI) delta += Math.PI * 2;
+      while (delta > Math.PI) delta -= Math.PI * 2;
+      ctx.save();
+      ctx.strokeStyle = accent;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, a1, a1 + delta, delta < 0);
+      ctx.stroke();
+      ctx.restore();
+      var mid = a1 + delta / 2;
+      var lx = cx + Math.cos(mid) * (r + 16);
+      var ly = cy + Math.sin(mid) * (r + 16);
+      var text = 'θ';
+      if (!paramDefs.theta && !paramDefs.angle) text = 'θ ' + fmt(q.angle * 180 / Math.PI, 1) + '°';
+      fixedLabel(text, lx, ly, accent, 'center', 'middle');
+    });
   }
   function updateReadouts(vars) {
     if (!readouts) return;
@@ -3592,8 +4606,12 @@ function _vizSpecVectorRuntime() {
       var text = fmt(value, r.digits);
       next[i] = text;
       var flash = !!(lastRo && lastRo[i] != null && lastRo[i] !== text);
+      var inv = (INV && INV.readouts && INV.readouts[i]) || null;
+      var badge = (i === 0 && inv && inv.text) ? inv.text : '';
       return '<div class="vz-readout' + roSem(r.label) + (i === 0 ? ' is-primary' : '') +
-        (flash ? ' is-flash' : '') + '"><span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
+        (flash ? ' is-flash' : '') + '"' + (badge && inv.title ? ' title="' + esc(inv.title) + '"' : '') + '>' +
+        (badge ? '<i class="vz-ro-badge" data-ro-badge="' + i + '">' + esc(badge) + '</i>' : '') +
+        '<span data-vz-field="readouts.' + i + '.label">' + esc(r.label) +
         '</span><b data-vz-field="readouts.' + i + '.value">' + text +
         '</b><em>' + esc(r.unit || '') + '</em></div>';
     }).join('');
@@ -3627,6 +4645,7 @@ function _vizSpecVectorRuntime() {
         updateReadouts(derivedValues());
         if (!userView) view = bounds();
         hover = null;
+        hoverVector = -1;
         if (tip) tip.style.display = 'none';
         draw();
       });
@@ -3639,29 +4658,127 @@ function _vizSpecVectorRuntime() {
       controls.appendChild(row);
     });
   }
+  function paintRange(el) {
+    if (!el || el.type !== 'range') return;
+    var mn = Number(el.min), mx = Number(el.max);
+    var span = mx - mn;
+    el.style.setProperty('--p', (span > 0 ? ((Number(el.value) - mn) / span * 100) : 0) + '%');
+  }
+  function syncInputs() {
+    if (!controls) return;
+    var inputs = controls.querySelectorAll('input[type=range]');
+    for (var i = 0; i < inputs.length; i++) {
+      var input = inputs[i];
+      var field = input.getAttribute('data-vz-field') || '';
+      if (field.indexOf('parameters.') !== 0 || field.slice(-6) !== '.value') continue;
+      var id = field.slice(11, field.length - 6);
+      if (!(id in params)) continue;
+      input.value = String(params[id]);
+      var out = input.parentNode ? input.parentNode.querySelector('output') : null;
+      if (out) out.textContent = fmt(params[id], 3);
+      paintRange(input);
+      var pcap = document.querySelector('[data-pcap="' + id + '"]');
+      if (pcap) {
+        var v = Number(params[id]), a = Math.abs(v);
+        pcap.textContent = (a >= 1000 || (a > 0 && a < 0.001)) ? v.toExponential(2) : String(Number(v.toFixed(3)));
+      }
+    }
+  }
+  // 拖箭头尖端：只动这条矢量的依赖参数，牛顿迭代求最小二乘，再吸附到滑块步长。
+  function applyTipDrag(index, target) {
+    var item = vectors[index];
+    if (!item) return;
+    var specV = (data.vectors || [])[item.specIndex];
+    if (!specV) return;
+    var deps = item.paramDeps || [];
+    if (!deps.length) return;
+    function endpoint() {
+      var vs = derivedValues();
+      var from = specV.from ? [evalNum(specV.from[0], vs), evalNum(specV.from[1], vs)] : [0, 0];
+      var to = [evalNum(specV.to[0], vs), evalNum(specV.to[1], vs)];
+      return { from: from, to: to };
+    }
+    function err() {
+      var e = endpoint();
+      var dx = e.to[0] - target[0], dy = e.to[1] - target[1];
+      return dx * dx + dy * dy;
+    }
+    function evalWith(id, val) {
+      var old = params[id];
+      params[id] = val;
+      var e = err();
+      params[id] = old;
+      return e;
+    }
+    for (var iter = 0; iter < 18; iter++) {
+      var moved = false;
+      for (var di = 0; di < deps.length; di++) {
+        var id = deps[di], p = paramDefs[id];
+        if (!p) continue;
+        var lo = Number(p.min), hi = Number(p.max);
+        if (!(hi > lo)) continue;
+        var h = Math.max(Number(p.step) || 0, (hi - lo) * 0.002) * 2;
+        if (!(h > 0)) h = (hi - lo) * 0.01;
+        var cur = Number(params[id]);
+        var e0 = err();
+        var eP = evalWith(id, Math.min(hi, cur + h));
+        var eM = evalWith(id, Math.max(lo, cur - h));
+        var denom = eP + eM - 2 * e0;
+        var delta;
+        if (denom > 1e-12) {
+          delta = -(eP - eM) * h / (2 * denom);
+          if (delta > h * 3) delta = h * 3;
+          if (delta < -h * 3) delta = -h * 3;
+        } else {
+          delta = (eM > eP ? h : -h) * 0.5;
+        }
+        var next = cur + delta;
+        if (next < lo) next = lo;
+        if (next > hi) next = hi;
+        if (Math.abs(next - cur) > 1e-9) {
+          params[id] = next;
+          moved = true;
+        }
+      }
+      if (!moved || err() < 1e-8) break;
+    }
+    deps.forEach(function (id) {
+      var p = paramDefs[id];
+      if (!p) return;
+      var step = Number(p.step);
+      var lo = Number(p.min), hi = Number(p.max);
+      if (step > 0) params[id] = lo + Math.round((params[id] - lo) / step) * step;
+      if (params[id] < lo) params[id] = lo;
+      if (params[id] > hi) params[id] = hi;
+    });
+    buildAll();
+    syncInputs();
+    updateReadouts(derivedValues());
+  }
   function hideTip() {
     if (tip) tip.style.display = 'none';
     hover = null;
+    hoverVector = -1;
   }
   function showTip(px, py) {
     if (!tip || !hover) return;
     var html = '<div class="vz-tip-x">x = ' + fmt(hover.x) + '　y = ' + fmt(hover.y) + '</div>';
-    if (lastT) {
-      var best = null, bestD = Infinity;
-      vectors.forEach(function (v) {
-        var dx = lastT.x(v.to[0]) - px, dy = lastT.y(v.to[1]) - py;
-        var d = Math.sqrt(dx * dx + dy * dy);
-        if (d < bestD) { bestD = d; best = v; }
-      });
-      if (best && bestD < 20) {
-        html += '<div class="vz-tip-row"><i style="background:' + best.color + '"></i><span>' +
-          esc(best.label) + '</span></div>';
+    if (hoverVector >= 0 && vectors[hoverVector]) {
+      var v = vectors[hoverVector];
+      var u = unitOf();
+      var deg = Math.atan2(v.to[1] - v.from[1], v.to[0] - v.from[0]) * 180 / Math.PI;
+      var magLabel = /N\b/.test(u) ? '|F|' : (/m\/s/.test(u) ? '|v|' : '|矢量|');
+      html += '<div class="vz-tip-row"><i style="background:' + v.color + '"></i><span>' + esc(v.label) + '</span></div>';
+      html += '<div class="vz-tip-row"><span>' + magLabel + '</span><b>' + fmt(v.mag, 3) + (u ? ' ' + u : '') + '</b></div>';
+      html += '<div class="vz-tip-row"><span>θ</span><b>' + fmt(deg, 1) + '°</b></div>';
+      if (v.paramDeps && v.paramDeps.length) {
+        html += '<div class="vz-tip-slope">拖箭头尖端可调</div>';
       }
     }
     tip.innerHTML = html;
     tip.style.display = 'block';
     var w = wrap.clientWidth || 600;
-    var tw = tip.offsetWidth || 150;
+    var tw = tip.offsetWidth || 160;
     var left = px + 14;
     if (left + tw > w - 4) left = px - tw - 14;
     if (left < 4) left = 4;
@@ -3673,6 +4790,20 @@ function _vizSpecVectorRuntime() {
     var rect = canvas.getBoundingClientRect();
     var px = e.clientX - rect.left;
     var py = e.clientY - rect.top;
+    if (tipDrag) {
+      e.preventDefault();
+      var tt = transform({ w: rect.width, h: rect.height }, tipDrag.view);
+      var lpx = Math.max(tt.pad.l, Math.min(tt.pad.l + tt.pad.w, px));
+      var lpy = Math.max(tt.pad.t, Math.min(tt.pad.t + tt.pad.h, py));
+      var tx = tipDrag.view.x0 + (lpx - tt.ox) / tt.s;
+      var ty = tipDrag.view.y1 - (lpy - tt.oy) / tt.s;
+      hover = { x: tx, y: ty };
+      hoverVector = tipDrag.index;
+      applyTipDrag(tipDrag.index, [tx, ty]);
+      if (tip) tip.style.display = 'none';
+      draw();
+      return;
+    }
     if (drag) {
       e.preventDefault();
       var t = transform({ w: rect.width, h: rect.height }, drag.view);
@@ -3692,30 +4823,68 @@ function _vizSpecVectorRuntime() {
     var pad = t2.pad;
     if (px < pad.l || px > pad.l + pad.w || py < pad.t || py > pad.t + pad.h) {
       if (hover) { hideTip(); draw(); }
+      canvas.style.cursor = '';
       return;
     }
     hover = {
       x: view.x0 + (px - t2.ox) / t2.s,
       y: view.y1 - (py - t2.oy) / t2.s
     };
+    hoverVector = nearestVector(px, py, t2);
+    var hitTip = nearestDraggableTip(px, py, t2);
+    canvas.style.cursor = hitTip >= 0 ? 'grab' : '';
     draw();
     showTip(px, py);
   }
   function install() {
     canvas.addEventListener('pointerdown', function (e) {
       if (!view) return;
+      var rect = canvas.getBoundingClientRect();
+      var t = transform({ w: rect.width, h: rect.height }, view);
+      var px = e.clientX - rect.left;
+      var py = e.clientY - rect.top;
+      var hit = nearestDraggableTip(px, py, t);
+      if (hit >= 0) {
+        if (!userView) { view = bounds(); userView = true; }
+        tipDrag = {
+          index: hit,
+          view: { x0: view.x0, x1: view.x1, y0: view.y0, y1: view.y1 }
+        };
+        try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+        canvas.classList.add('is-dragging');
+        canvas.style.cursor = 'grabbing';
+        if (tip) tip.style.display = 'none';
+        hover = null;
+        hoverVector = hit;
+        draw();
+        return;
+      }
       drag = { x: e.clientX, y: e.clientY, view: { x0: view.x0, x1: view.x1, y0: view.y0, y1: view.y1 } };
       try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
       canvas.classList.add('is-dragging');
+      if (tip) tip.style.display = 'none';
+      hover = null;
+      hoverVector = -1;
+      draw();
     });
     canvas.addEventListener('pointermove', onMove);
     var endDrag = function () {
+      var wasTip = !!tipDrag;
       drag = null;
+      tipDrag = null;
       try { canvas.classList.remove('is-dragging'); } catch (e) {}
+      canvas.style.cursor = '';
+      if (wasTip) {
+        // 松手后保留当前视口（拖拽中视口冻结，避免屏幕映射跟着参数跑）。
+        draw();
+      }
     };
     canvas.addEventListener('pointerup', endDrag);
     canvas.addEventListener('pointercancel', endDrag);
-    canvas.addEventListener('pointerleave', function () { if (hover) { hideTip(); draw(); } });
+    canvas.addEventListener('pointerleave', function () {
+      if (hover) { hideTip(); draw(); }
+      canvas.style.cursor = '';
+    });
     canvas.addEventListener('dblclick', function () {
       userView = false;
       view = bounds();
@@ -3748,6 +4917,8 @@ function _vizSpecVectorRuntime() {
         userView = false;
         view = bounds();
         if (tip) tip.style.display = 'none';
+        hover = null;
+        hoverVector = -1;
         draw();
       });
     }
@@ -3817,6 +4988,90 @@ function _vizSpecLayoutOf(spec) {
   if (VIZ_SPEC_LAYOUTS.indexOf(spec.layout) !== -1) return spec.layout;
   const tpl = VIZ_SPEC_TEMPLATES[spec.template];
   return (tpl && tpl.defaultLayout) || 'stack';
+}
+
+// 恒定徽章（P1 2026-12-14）：每个参数在范围内扫 5 个点，按 1e-6 相对误差比较；
+// 全锁定 → 几何锁定，部分锁定 → 不随 X 变。只读参数表，不跑模板运行时。
+function _vizSpecInvariance(spec) {
+  const params = (spec.parameters || []).filter(function (p) {
+    return p && p.id && isFinite(Number(p.min)) && isFinite(Number(p.max))
+      && Number(p.max) > Number(p.min);
+  });
+  const derived = _vizSpecOrderDerived((spec.derived || []).slice(), []);
+  const base = Object.create(null);
+  (spec.parameters || []).forEach(function (p) { if (p && p.id) base[p.id] = Number(p.value); });
+  const varsFor = function (overrides) {
+    const vars = Object.assign({}, base, overrides);
+    derived.forEach(function (d) {
+      if (!d || !d.id) return;
+      try {
+        vars[d.id] = d.expr ? _vizSpecEvalExpr(d.expr, vars) : Number(d.value);
+      } catch (e) { vars[d.id] = NaN; }
+    });
+    return vars;
+  };
+  const valueOf = function (r, vars) {
+    try {
+      return r.expr ? _vizSpecEvalExpr(r.expr, vars) : Number(r.value);
+    } catch (e) { return NaN; }
+  };
+  const rows = (spec.readouts || []).map(function (r, i) {
+    const out = { label: String((r && r.label) || ('读数 ' + (i + 1))), text: '', title: '' };
+    if (!r) return out;
+    const locked = [];
+    const loose = [];
+    params.forEach(function (p) {
+      const lo = Number(p.min);
+      const hi = Number(p.max);
+      let first = NaN;
+      let same = true;
+      [0, 0.25, 0.5, 0.75, 1].forEach(function (k, idx) {
+        const value = valueOf(r, varsFor({ [p.id]: lo + (hi - lo) * k }));
+        if (!isFinite(value)) { same = false; return; }
+        if (idx === 0) first = value;
+        else if (Math.abs(value - first) > 1e-6 * Math.max(1, Math.abs(first), Math.abs(value))) {
+          same = false;
+        }
+      });
+      (same ? locked : loose).push(p);
+    });
+    const all = params.length === 0 || locked.length === params.length;
+    const sym = function (p) { return _vizSpecParamSymbol(p.id); };
+    if (all) out.text = '几何锁定';
+    else if (locked.length) {
+      out.text = '不随 ' + locked.slice(0, 2).map(sym).join('、')
+        + (locked.length > 2 ? ' 等' : '') + ' 变';
+    }
+    const range = params.map(function (p) {
+      return sym(p) + ' ' + _vizSpecRound(Number(p.min), 3) + '→' + _vizSpecRound(Number(p.max), 3);
+    }).join('、');
+    if (all) out.title = range ? ('扫描 ' + range + '：读数不变') : '读数与参数无关';
+    else if (locked.length) {
+      out.title = '读数不随 ' + locked.map(sym).join('、') + ' 变；扫描 '
+        + loose.map(sym).join('、') + ' 时会变';
+    } else if (range) out.title = '扫描 ' + range + '：读数会变';
+    return out;
+  });
+  return {
+    readouts: rows,
+    claims: rows.filter(function (r) { return !!r.text; }).slice(0, 3).map(function (r) {
+      return { label: r.label, text: r.text };
+    })
+  };
+}
+
+// 结论条（P1）：把 figure.what 从页头摘要提升为画布上方的一句“这次看什么”，
+// 右侧挂扫描得到的恒定徽章；内容单不加字段，模型继续只写 figure.what。
+function _vizSpecClaimHtml(spec, inv) {
+  const what = String((spec.figure && spec.figure.what) || '').trim();
+  const claims = (inv && inv.claims) || [];
+  if (!what && !claims.length) return '';
+  const chips = claims.map(function (c) {
+    return '<span class="vz-claim-lock"><b>' + _vizSpecEsc(c.label) + '</b>' + _vizSpecEsc(c.text) + '</span>';
+  }).join('');
+  return '<p class="vz-claim"><span class="vz-claim-tag">这次看什么</span>'
+    + '<span class="vz-claim-text">' + _vizSpecEsc(what) + '</span>'
+    + (chips ? '<span class="vz-claim-locks">' + chips + '</span>' : '') + '</p>';
 }
 
 // DOM ↔ 内容单字段映射（第 3 步）：模板把每个可点选元素标上 data-vz-field，
@@ -3938,7 +5193,6 @@ function _vizSpecBaseCss() {
     '.vz-sub-model{font:700 10px var(--vz-font-mono);letter-spacing:.08em;color:var(--vz-accent);'
       + 'background:var(--vz-accent-soft);border:1px solid var(--vz-line);padding:1px 7px;'
       + 'border-radius:999px;white-space:nowrap;margin-right:8px}',
-    '.vz-sub-what{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}',
     '.vz-specs{display:flex;gap:5px;flex-wrap:wrap;align-items:center;justify-content:flex-end;padding-bottom:1px}',
     '.vz-specs:empty{display:none}',
     '.vz-pcap{display:inline-flex;align-items:baseline;gap:4px;font:600 10.5px var(--vz-font-mono);'
@@ -3993,6 +5247,15 @@ function _vizSpecBaseCss() {
     '.vz-btn:focus-visible{outline:2px solid var(--vz-accent);outline-offset:2px}',
     '.vz-btn.on{color:var(--vz-on-accent);border-color:transparent;'
       + 'background:linear-gradient(135deg,var(--vz-accent),var(--vz-accent-2));box-shadow:0 2px 10px var(--vz-accent-soft)}',
+    // 结论条（P1）：画布上方一条“这次看什么”，右侧挂恒定徽章；窄屏自动换行。
+    '.vz-claim{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;margin:0 0 8px;padding:5px 9px 6px;'
+      + 'border-top:1px solid var(--vz-line);border-bottom:1px solid var(--vz-line);background:var(--vz-accent-soft)}',
+    '.vz-claim-tag{flex:none;font:700 9.5px var(--vz-font-mono);letter-spacing:.1em;color:var(--vz-accent);white-space:nowrap}',
+    '.vz-claim-text{flex:1 1 240px;min-width:0;font-size:12.5px;line-height:1.55;color:var(--vz-ink2)}',
+    '.vz-claim-locks{display:inline-flex;gap:5px;flex-wrap:wrap}',
+    '.vz-claim-lock{font-size:10.5px;color:var(--vz-muted);background:var(--vz-chip);border:1px solid var(--vz-line);'
+      + 'border-radius:999px;padding:1px 7px;white-space:nowrap}',
+    '.vz-claim-lock b{font-weight:600;color:var(--vz-text);margin-right:4px}',
     '.vz-canvas-wrap{position:relative;width:100%;overflow:hidden;border:1px solid var(--vz-line-2);'
       + 'border-radius:var(--vz-radius-sm);background:linear-gradient(180deg,var(--vz-canvas-top),var(--vz-canvas-bot))}',
     '.vz-corner{position:absolute;width:14px;height:14px;pointer-events:none;z-index:2;opacity:.85}',
@@ -4074,9 +5337,9 @@ function _vizSpecBaseCss() {
     // 主读数跨两列：24px 数字 + 状态徽章，其余读数自然降为辅助。
     '.vz-readout.is-primary{grid-column:span 2;background:var(--vz-card-key);border-left-width:4px;'
       + 'padding:8px 12px 9px;box-shadow:var(--vz-shadow-sm),var(--vz-inset)}',
-    '.vz-readout.is-primary span{padding-right:58px}',
+    '.vz-readout.is-primary span{padding-right:88px}',
     '.vz-readout.is-primary b{font-size:24px;line-height:1.24;color:var(--ro)}',
-    '.vz-ro-badge{position:absolute;top:7px;right:8px;max-width:56px;overflow:hidden;text-overflow:ellipsis;'
+    '.vz-ro-badge{position:absolute;top:7px;right:8px;max-width:84px;overflow:hidden;text-overflow:ellipsis;'
       + 'font:700 9px/1.5 var(--vz-font-mono);letter-spacing:.04em;color:var(--ro);background:var(--vz-chip);'
       + 'border:1px solid var(--vz-line);border-radius:999px;padding:1px 6px;white-space:nowrap;pointer-events:none}',
     '@keyframes vz-ro-flash{0%{box-shadow:inset 0 0 0 2px var(--ro)}100%{box-shadow:none}}',
@@ -4129,17 +5392,19 @@ function _vizSpecBaseCss() {
 }
 
 // 实验台：FIG 角标 + 提示 + 按钮；画布带四角取景标（纯装饰，pointer-events:none）。
-function _vizSpecStageHtml(spec, tpl) {
+function _vizSpecStageHtml(spec, tpl, inv) {
   const stageClass = spec.template === 'oscillator' ? ' vz-stage-osc'
     : (spec.template === 'vector' ? ' vz-stage-vec' : ' vz-stage-line');
   const corners = '<span class="vz-corner tl"></span><span class="vz-corner tr"></span>'
     + '<span class="vz-corner bl"></span><span class="vz-corner br"></span>';
+  const claim = _vizSpecClaimHtml(spec, inv);
   if (spec.template === 'oscillator') {
     return '<section class="vz-stage vz-chartbox' + stageClass + '">'
       + '<div class="vz-chart-toolbar"><span class="vz-fig">FIG. 01</span>'
       + '<span class="vz-hint">' + VIZ_UI_WORDS.oscHint + '</span>'
       + '<span class="vz-toolbar-actions"><button type="button" class="vz-btn" id="vzPlay">' + VIZ_UI_WORDS.play + '</button>'
       + '<button type="button" class="vz-btn" id="vzReset">' + VIZ_UI_WORDS.replay + '</button></span></div>'
+      + claim
       + '<div class="vz-canvas-wrap"><canvas id="vzCanvas"></canvas>' + corners + '</div>'
       + _vizSpecLegendHtml() + '</section>';
   }
@@ -4147,6 +5412,7 @@ function _vizSpecStageHtml(spec, tpl) {
     + '<div class="vz-chart-toolbar"><span class="vz-fig">FIG. 01</span>'
     + '<span class="vz-hint">' + VIZ_UI_WORDS.panZoomHint + '</span>'
     + '<span class="vz-toolbar-actions"><button type="button" class="vz-btn" id="vzReset">' + VIZ_UI_WORDS.reset + '</button></span></div>'
+    + claim
     + '<div class="vz-canvas-wrap"><canvas id="vzCanvas"></canvas><div id="vzTip" class="vz-tip"></div>'
     + corners + '</div>'
     + _vizSpecLegendHtml() + '</section>';
@@ -4163,7 +5429,7 @@ function _vizSpecRefsSectionHtml(spec) {
 }
 
 // 页头去开发味（P0 2026-12-14）：schema/模板版本角标撤掉，换成参数胶囊；
-// 标题只给冒号后的关键词做渐变；副标题写「模型 + 这在看什么」。
+// 标题只给冒号后的关键词做渐变。副题只留模型中文名，「这次看什么」归结论条（P1）。
 const _VIZ_SPEC_GREEK = {
   alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', epsilon: 'ε', zeta: 'ζ',
   theta: 'θ', kappa: 'κ', lambda: 'λ', mu: 'μ', nu: 'ν', xi: 'ξ', pi: 'π',
@@ -4222,12 +5488,6 @@ function _vizSpecTitleHtml(title) {
     + '<span class="vz-title-key">' + _vizSpecEsc(s.slice(cut + 1)) + '</span>';
 }
 
-// 页头副题：模型徽章之后跟一句「这次看什么」，取图说第一句，超长截断。
-function _vizSpecSubWhat(spec) {
-  const s = String((spec.figure && spec.figure.what) || '').trim();
-  return s.length > 72 ? s.slice(0, 72) + '…' : s;
-}
-
 function _vizSpecRenderPrepared(spec, check) {
   const tpl = VIZ_SPEC_TEMPLATES[spec.template] || { label: spec.template, defaultLayout: 'stack' };
   const layout = _vizSpecLayoutOf(spec);
@@ -4238,6 +5498,9 @@ function _vizSpecRenderPrepared(spec, check) {
   const words = _vizSpecJsonForScript(
     (typeof VIZ_UI_WORDS === 'object' && VIZ_UI_WORDS) ? VIZ_UI_WORDS : {}
   );
+  let invariance = { readouts: [], claims: [] };
+  try { invariance = _vizSpecInvariance(spec); } catch (e) {}
+  const invJson = _vizSpecJsonForScript(invariance);
   const runtime = spec.template === 'oscillator' ? String(_vizSpecOscRuntime)
     : (spec.template === 'vector' ? String(_vizSpecVectorRuntime) : String(_vizSpecRuntime));
   const evaluator = String(_vizSpecEvalExpr);
@@ -4255,11 +5518,10 @@ function _vizSpecRenderPrepared(spec, check) {
     + '<header class="vz-head"><div class="vz-head-top"><div class="vz-head-main">'
     + '<div class="vz-eyebrow">INTERACTIVE · ' + _vizSpecEsc(tpl.label) + '</div>'
     + '<h1 data-vz-field="title">' + _vizSpecTitleHtml(spec.title) + '</h1>'
-    + '<p class="vz-sub"><span class="vz-sub-model">' + _vizSpecEsc(_vizSpecModelLabel(spec)) + '</span>'
-    + '<span class="vz-sub-what">' + _vizSpecEsc(_vizSpecSubWhat(spec)) + '</span></p></div>'
+    + '<p class="vz-sub"><span class="vz-sub-model">' + _vizSpecEsc(_vizSpecModelLabel(spec)) + '</span></p></div>'
     + '<div class="vz-specs">' + _vizSpecParamCapsulesHtml(spec) + '</div></div>'
     + _vizSpecRepairNoteHtml(check && check.changes) + '</header>'
-    + '<div class="vz-main">' + _vizSpecStageHtml(spec, tpl)
+    + '<div class="vz-main">' + _vizSpecStageHtml(spec, tpl, invariance)
     + (sideHtml ? '<aside class="vz-side">' + sideHtml + '</aside>' : '')
     + '</div>'
     + _vizSpecRefsSectionHtml(spec)
@@ -4273,6 +5535,7 @@ function _vizSpecRenderPrepared(spec, check) {
     + '<script>(function(){\n'
     + 'var SPEC=' + json + ';\n'
     + 'var VZ_WORDS=' + words + ';\n'
+    + 'var VZ_INV=' + invJson + ';\n'
     + 'var evalExpr=' + evaluator + ';\n'
     + '(' + runtime + ')();\n'
     // 滑块进度着色：模板运行时动态建控件，这里统一补 --p（事件委托 + 首次 + 重建后重涂）。
