@@ -2102,6 +2102,7 @@ function settingsSetReadout(key, enabled) {
 function settingsSetSelectionEnabled(on) {
   if (_settingsGuard()) return;
   _settingsLsSet(_SETTINGS_SELECTION_KEYS.master, on ? '1' : '0');
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
   _settingsToast('划词助手：' + (on ? '开' : '关'));
   renderSettingsPage();
 }
@@ -2111,6 +2112,7 @@ function settingsSetSelectionScope(which, on) {
     : (which === 'preview' ? _SETTINGS_SELECTION_KEYS.preview : '');
   if (!key) return;
   _settingsLsSet(key, on ? '1' : '0');
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
   renderSettingsPage();
 }
 function settingsSetSelectionAction(name, on) {
@@ -2127,18 +2129,21 @@ function settingsSetSelectionAction(name, on) {
     flags[k] = (k === name) ? !!on : _settingsSelectionActionOn(k);
   }
   _settingsLsSet(_SETTINGS_SELECTION_KEYS.actions, _SETTINGS_SELECTION_ACTIONS.filter(k => flags[k]).join(','));
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
   renderSettingsPage();
 }
 function settingsSetSelectionQuestion(value) {
   if (_settingsGuard()) return;
   const v = String(value == null ? '' : value).trim().slice(0, 200);
   _settingsLsSet(_SETTINGS_SELECTION_KEYS.question, v);
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
 }
 function settingsSetSelectionQuoteLines(n) {
   if (_settingsGuard()) return;
   const v = parseInt(n, 10);
   if (v !== 1 && v !== 3 && v !== 5) return;
   _settingsLsSet(_SETTINGS_SELECTION_KEYS.lines, String(v));
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
   renderSettingsPage();
 }
 function settingsSelectionReset() {
@@ -2147,6 +2152,7 @@ function settingsSelectionReset() {
   try {
     Object.values(_SETTINGS_SELECTION_KEYS).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
   } catch (e) {}
+  if (typeof vizSelectionSettingsChanged === 'function') vizSelectionSettingsChanged();
   _settingsToast('划词助手已恢复默认');
   renderSettingsPage();
 }

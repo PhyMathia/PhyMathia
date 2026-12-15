@@ -699,7 +699,7 @@ export function run() {
 
   check('viz-phi：预览页 bundle 也载内容单渲染链', () => {
     const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
-    if (!bf.includes("'viz-spec.js', 'viz-phi.js'")) throw new Error('预览 bundle 没载 viz-spec.js');
+    if (!bf.includes("'viz-spec.js'") || !bf.includes("'viz-phi.js'")) throw new Error('预览 bundle 没载 viz-spec.js');
     const pv = fs.readFileSync('src/static/js/viz-preview-phi.js', 'utf8');
     if (!pv.includes('vizPhiWriteBackSpec') || !pv.includes('vizSpecRenderHtml(toSpec)')) {
       throw new Error('预览页没接内容单重渲染/写回');

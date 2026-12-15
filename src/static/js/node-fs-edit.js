@@ -126,6 +126,7 @@ function _nodeFsEditVizMd(el) {
     if (typeof _VIZ_THEME_BRIDGE === 'string') strip(_VIZ_THEME_BRIDGE);
     if (typeof _VIZ_CHECK_BRIDGE === 'string') strip(_VIZ_CHECK_BRIDGE);
     if (typeof _VIZ_PHI_BRIDGE === 'string') strip(_VIZ_PHI_BRIDGE);
+    if (typeof _VIZ_SELECTION_BRIDGE === 'string') strip(_VIZ_SELECTION_BRIDGE);
   } catch (e) { /* 认不出桥就整段原样 */ }
   return html.trim() ? '```html\n' + html.replace(/\n+$/, '') + '\n```' : '';
 }

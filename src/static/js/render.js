@@ -129,12 +129,12 @@ function buildVizCard(htmlContent, vizId, owner) {
   // 加载时读取父主题，设置 data-theme 并尝试调用页面内主题机制
   // 注意：必须用函数形式的 replace——字符串替换里 $$ 是特殊模式（转义为单个 $），
   // 会把桥接脚本的 $$ 定界符吞掉一个，导致可视化内公式全部渲染失败
-  let finalHtml = safe.replace(/<\/head>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + '</head>');
+  let finalHtml = safe.replace(/<\/head>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + _VIZ_SELECTION_BRIDGE + '</head>');
   if (finalHtml === safe) {
-    finalHtml = safe.replace(/<\/body>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + '</body>');
+    finalHtml = safe.replace(/<\/body>/i, () => _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + _VIZ_SELECTION_BRIDGE + '</body>');
   }
   if (finalHtml === safe) {
-    finalHtml = safe + _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE;
+    finalHtml = safe + _VIZ_MATH_BRIDGE + _VIZ_THEME_BRIDGE + _VIZ_CHECK_BRIDGE + _VIZ_PHI_BRIDGE + _VIZ_SELECTION_BRIDGE;
   }
   _vizStore[vizId] = finalHtml;  // 保存（含桥接脚本）供全屏/复制/新标签页使用
   _vizLastUsed[vizId] = Date.now();
@@ -977,6 +977,107 @@ window.addEventListener('message', function (e) {
   _vizCheckRemoveBadge(badge);  // unsupported（sample 抛错等）：撤「校验中」，保持无角标
 });
 
+// ====== 可视化 iframe 划词追问宿主端（2026-12-16） ======
+// 桥在 sandbox iframe 内（见 viz-selection-bridge.js）；宿主只按来源定位卡片/全屏，
+// 即时算设置与资格应答，并执行追问/查找动作（只读、忙碌、auto 开关由 startQuestionWorkflow 兜底）。
+function _vizSelIframeInfo(source) {
+  if (!source) return null;
+  const fs = document.getElementById('vizFullscreenIframe');
+  if (fs && fs.contentWindow === source) {
+    const overlay = document.getElementById('vizFullscreenOverlay');
+    const vizId = (overlay && overlay.dataset && overlay.dataset.vizId) || '';
+    return { scope: 'fullscreen', vizId: vizId, owner: (vizId && _vizOwner[vizId]) || null };
+  }
+  const frames = document.querySelectorAll('.viz-iframe');
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (f.contentWindow !== source) continue;
+    const card = f.closest ? f.closest('.viz-card') : f.parentElement;
+    const vizId = (card && card.id) || '';
+    return { scope: 'card', vizId: vizId, owner: (vizId && _vizOwner[vizId]) || null };
+  }
+  return null;
+}
+
+function _vizSelNodeForOwner(owner) {
+  if (!owner) return null;
+  const ts = String(owner.timestamp || '');
+  if (!ts) return null;
+  let node = (typeof _resolveBranchHostNode === 'function')
+    ? _resolveBranchHostNode(ts, owner.moduleKey || '') : null;
+  if (!node && typeof _findGraphNode === 'function') {
+    node = _findGraphNode(ts) || _findGraphNode('m-' + ts + '-' + (owner.moduleKey || ''));
+  }
+  return node || null;
+}
+
+function _vizSelToast(msg) {
+  if (typeof showToast === 'function') { try { showToast(msg); } catch (e) {} }
+}
+
+function _vizSelRunFollowup(owner, text, route, cfg) {
+  if (!cfg || !cfg.enabled || cfg.readonly || !cfg.actions.followup || !cfg.canFollow) return;
+  const node = _vizSelNodeForOwner(owner);
+  if (!node) { _vizSelToast('源节点已不在画布上，追问没有落点'); return; }
+  const port = (typeof _branchSourcePort === 'function') ? _branchSourcePort(node, 'followup') : 'out-0';
+  const r = String(route || '');
+  const pick = (r === 'direct' || r === 'analysis' || (r === 'auto' && cfg.auto)) ? r : cfg.route;
+  if (typeof window.startQuestionWorkflow === 'function') {
+    window.startQuestionWorkflow(String(text || ''), {
+      sourceNodeId: node.id,
+      sourcePort: port,
+      queueLabel: '追问',
+      followupRoute: pick,
+    });
+  } else {
+    _vizSelToast('发送链暂不可用');
+  }
+}
+
+function _vizSelRunSearch(text, cfg) {
+  if (!cfg || !cfg.enabled || !cfg.actions.search || !cfg.canSearch) return;
+  const q = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const overlay = document.getElementById('vizFullscreenOverlay');
+  if (overlay && overlay.classList && overlay.classList.contains('active') && typeof closeVizFullscreen === 'function') {
+    closeVizFullscreen();
+  }
+  if (typeof openGraphSearchPanel !== 'function') { _vizSelToast('搜索面板未就绪'); return; }
+  openGraphSearchPanel();
+  const input = document.getElementById('graphSearchInput');
+  if (input) input.value = q;
+  if (typeof graphSearchInputChanged === 'function') graphSearchInputChanged(q);
+}
+
+window.addEventListener('message', function (e) {
+  const d = e && e.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'phymathia-viz-sel-query') {
+    const info = _vizSelIframeInfo(e.source);
+    if (!info) return;
+    const cfg = _vizSelectionHostConfig(info.scope);
+    try { e.source.postMessage({ type: 'phymathia-viz-sel-cfg', seq: d.seq, cfg: cfg }, '*'); } catch (err) {}
+    return;
+  }
+  if (d.type === 'phymathia-viz-sel-action') {
+    const info = _vizSelIframeInfo(e.source);
+    if (!info) return;
+    const cfg = _vizSelectionHostConfig(info.scope);
+    if (!cfg.enabled) return;
+    if (d.action === 'followup') _vizSelRunFollowup(info.owner, d.text, d.route, cfg);
+    else if (d.action === 'search') _vizSelRunSearch(d.text, cfg);
+    return;
+  }
+  // 预览页转发的动作（预览页同源，但 opener 可能是主应用或查看器）
+  if (d.type === 'phymathia-viz-preview-action') {
+    try { if (e.origin && e.origin !== location.origin) return; } catch (err) {}
+    const cfg = _vizSelectionHostConfig('preview');
+    if (!cfg.enabled) return;
+    const owner = (d.owner && typeof d.owner === 'object') ? d.owner : null;
+    if (d.action === 'followup') _vizSelRunFollowup(owner, d.text, d.route, cfg);
+    else if (d.action === 'search') _vizSelRunSearch(d.text, cfg);
+  }
+});
+
 
 // 延迟挂载 viz iframe（DOM 插入后调用）。
 // T375（2026-10-23）：loading="lazy" 拦不住 srcdoc——旧版会话恢复时全部可视化
@@ -1190,7 +1291,9 @@ function openVizNewTab(vizId) {
   const ownerInfo = {
     vizId: String(vizId || ''),
     timestamp: String((owner && owner.timestamp) || ''),
+    moduleKey: String((owner && owner.moduleKey) || ''),
   };
+  const selCfg = (typeof _vizSelectionPreviewConfig === 'function') ? _vizSelectionPreviewConfig() : null;
   let url = '/viz-preview.html?theme=' + encodeURIComponent(t);
   if (s) url += '&skin=' + encodeURIComponent(s);
 
@@ -1205,6 +1308,7 @@ function openVizNewTab(vizId) {
         owner: ownerInfo,
         theme: t,
         skin: s,
+        selection: selCfg,
       }, location.origin);
       try { live.focus(); } catch (e2) { /* 浏览器可能不允许跨标签页 focus */ }
       if (typeof showToast === 'function') showToast('已在预览标签页中打开');
@@ -1218,6 +1322,7 @@ function openVizNewTab(vizId) {
   try {
     sessionStorage.setItem('phymathia_viz_preview', html);
     sessionStorage.setItem('phymathia_viz_preview_owner', JSON.stringify(ownerInfo));
+    if (selCfg) sessionStorage.setItem('phymathia_viz_preview_selection', JSON.stringify(selCfg));
   } catch (e) {
     if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
     return;
@@ -1228,6 +1333,7 @@ function openVizNewTab(vizId) {
     owner: ownerInfo,
     theme: t,
     skin: s,
+    selection: selCfg,
   }) : '';
   if (token) url += '&pt=' + token;
   // 命名窗口：同名标签页存在时浏览器直接导航并切过去（不再 _blank 多开）。

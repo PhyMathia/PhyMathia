@@ -519,6 +519,106 @@ export function run() {
       if (!read('viz-phi.js').includes('window.vizPhiResetViz')) throw new Error('缺换图时的 Φ 状态清理口');
       return true;
     });
+
+    // 2026-12-16：viz iframe 划词追问（注入/剥除/预览交接/设置同步）
+    check('viz-selection：桥注入剥除、宿主配置与六项设置门控', () => {
+      const render = read('render.js');
+      for (const needle of [
+        '_VIZ_SELECTION_BRIDGE', '_vizSelectionHostConfig', '_vizSelIframeInfo',
+        'phymathia-viz-sel-query', 'phymathia-viz-sel-action', 'phymathia-viz-preview-action',
+      ]) {
+        if (!render.includes(needle)) throw new Error('render.js 缺划词宿主件：' + needle);
+      }
+      const sanitizeAt = render.indexOf('const safe = _sanitizeVizHtml(htmlContent)');
+      const injectAt = render.indexOf("_VIZ_SELECTION_BRIDGE + '</head>'");
+      const injectBodyAt = render.indexOf("_VIZ_SELECTION_BRIDGE + '</body>'");
+      if (sanitizeAt < 0 || injectAt < sanitizeAt || injectBodyAt < 0 || render.indexOf('finalHtml = safe + _VIZ_MATH_BRIDGE') < 0) {
+        throw new Error('buildVizCard 未在 sanitize 后注入划词桥');
+      }
+      const bridgeSrc = read('viz-selection-bridge.js');
+      for (const needle of [
+        'String.raw', 'window["parent"]', '__pmVizSelectionBooted',
+        'data-pm-phi-ignore', 'phymathia-viz-sel-query', 'phymathia-viz-sel-cfg',
+        'phymathia-viz-sel-action', 'vizSelectionSettingsChanged',
+      ]) {
+        if (!bridgeSrc.includes(needle)) throw new Error('viz-selection-bridge.js 缺：' + needle);
+      }
+      const vizPhi = read('viz-phi.js');
+      if (!vizPhi.includes('_VIZ_SELECTION_BRIDGE') || !vizPhi.includes('__pmVizSelectionBooted')) {
+        throw new Error('viz-phi.js 剥桥/抽桥未纳入划词桥');
+      }
+      if (!read('node-fs-edit.js').includes('strip(_VIZ_SELECTION_BRIDGE)')) {
+        throw new Error('node-fs-edit.js 写回未剥划词桥');
+      }
+      if (!read('settings.js').includes('vizSelectionSettingsChanged')) {
+        throw new Error('settings.js 未接设置同步钩子');
+      }
+      const previewHtml = fs.readFileSync('src/static/viz-preview.html', 'utf8');
+      if (!previewHtml.includes('__VIZ_PREVIEW_PAYLOAD_SELECTION')) throw new Error('预览页未带初始划词配置');
+      const previewJs = read('viz-preview-phi.js');
+      for (const needle of [
+        'previewSelectionCfg', 'phymathia-viz-sel-query', 'phymathia-viz-preview-action',
+        'phymathia-viz-preview-selection', 'phymathia_viz_preview_selection',
+      ]) {
+        if (!previewJs.includes(needle)) throw new Error('viz-preview-phi.js 缺：' + needle);
+      }
+      const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      if (!bf.includes("'viz-selection-bridge.js'")) throw new Error('构建未登记 viz-selection-bridge.js');
+      if (!fs.readFileSync('scripts/build_viewer.mjs', 'utf8').includes("'viz-selection-bridge.js'")) {
+        throw new Error('viewer 构建未登记 viz-selection-bridge.js');
+      }
+      // 宿主配置行为：六项设置/位置/只读/按钮名单/默认问句/行数/回答方式
+      const K = [
+        'phymathia_selection_assistant', 'phymathia_selection_scope_fullscreen',
+        'phymathia_selection_scope_preview', 'phymathia_selection_actions',
+        'phymathia_selection_question', 'phymathia_selection_quote_lines',
+        'phymathia_node_fs_followup_route', 'phymathia_followup_auto_route',
+      ];
+      const prev = {};
+      const L = sandbox.localStorage;
+      for (const k of K) { prev[k] = L.getItem(k); L.removeItem(k); }
+      const realRO = sandbox.phyIsReadonly;
+      try {
+        sandbox.phyIsReadonly = () => false;
+        let c = sandbox._vizSelectionHostConfig('card');
+        if (!c.enabled || !c.actions.followup || !c.actions.copy || !c.actions.search) {
+          throw new Error('默认配置应全开：' + JSON.stringify(c.actions));
+        }
+        if (c.defQ !== '请把这段再展开讲讲' || c.qLines !== 3) throw new Error('默认问句/行数不符');
+        if (c.route !== 'analysis') throw new Error('auto 关时 route 应降级 analysis，实际 ' + c.route);
+        L.setItem('phymathia_selection_assistant', '0');
+        if (sandbox._vizSelectionHostConfig('card').enabled) throw new Error('总开关关应关闭卡片');
+        if (sandbox._vizSelectionHostConfig('fullscreen').enabled) throw new Error('总开关关应关闭全屏');
+        if (sandbox._vizSelectionHostConfig('preview').enabled) throw new Error('总开关关应关闭预览');
+        L.setItem('phymathia_selection_assistant', '1');
+        L.setItem('phymathia_selection_scope_fullscreen', '0');
+        L.setItem('phymathia_selection_scope_preview', '0');
+        if (!sandbox._vizSelectionHostConfig('card').enabled) throw new Error('位置关不应影响卡片');
+        if (sandbox._vizSelectionHostConfig('fullscreen').enabled) throw new Error('全屏位置关应关闭全屏');
+        if (sandbox._vizSelectionHostConfig('preview').enabled) throw new Error('预览位置关应关闭预览');
+        L.setItem('phymathia_selection_actions', 'copy,search');
+        L.setItem('phymathia_selection_question', '这段是什么意思');
+        L.setItem('phymathia_selection_quote_lines', '5');
+        L.setItem('phymathia_node_fs_followup_route', 'direct');
+        c = sandbox._vizSelectionHostConfig('card');
+        if (c.actions.followup || !c.actions.copy || !c.actions.search) throw new Error('按钮名单未生效');
+        if (c.defQ !== '这段是什么意思' || c.qLines !== 5 || c.route !== 'direct') {
+          throw new Error('问句/行数/回答方式未生效：' + JSON.stringify(c));
+        }
+        L.setItem('phymathia_node_fs_followup_route', 'auto');
+        L.setItem('phymathia_followup_auto_route', '1');
+        if (sandbox._vizSelectionHostConfig('card').route !== 'auto') throw new Error('auto 开时 route 应为 auto');
+        sandbox.phyIsReadonly = () => true;
+        c = sandbox._vizSelectionHostConfig('card');
+        if (!c.readonly || c.canFollow) throw new Error('只读时 canFollow 应为 false');
+      } finally {
+        sandbox.phyIsReadonly = realRO;
+        for (const k of K) {
+          if (prev[k] == null) L.removeItem(k); else L.setItem(k, prev[k]);
+        }
+      }
+      return true;
+    });
   } finally {
     for (const key of cleanupKeys) {
       try { sandbox.localStorage.removeItem(key); } catch (e) { /* 清理失败不掩盖用例失败 */ }

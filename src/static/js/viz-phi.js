@@ -133,7 +133,7 @@ function vizPhiShotMeta(shots) {
 // 轻量预览页没有 render.js，按桥脚本里的启动标记整段剥掉——兜底只在常量缺席时使用。
 function vizPhiStripBridgeScripts(html) {
   return String(html || '').replace(
-    /<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:__pmViz(?:Math|Check|Phi)Booted|phymathia-theme-native)(?:(?!<\/script>)[\s\S])*?<\/script>/gi,
+    /<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:__pmViz(?:Math|Check|Phi)Booted|__pmVizSelectionBooted|phymathia-theme-native)(?:(?!<\/script>)[\s\S])*?<\/script>/gi,
     ''
   );
 }
@@ -152,6 +152,7 @@ function vizPhiStripBridges(html) {
     if (typeof _VIZ_THEME_BRIDGE === 'string') strip(_VIZ_THEME_BRIDGE);
     if (typeof _VIZ_CHECK_BRIDGE === 'string') strip(_VIZ_CHECK_BRIDGE);
     if (typeof _VIZ_PHI_BRIDGE === 'string') strip(_VIZ_PHI_BRIDGE);
+    if (typeof _VIZ_SELECTION_BRIDGE === 'string') strip(_VIZ_SELECTION_BRIDGE);
   } catch (e) { /* 认不出桥就原样返回 */ }
   // 有常量就只认常量（内容里恰好出现同名字符串的普通脚本不该被误删）；
   // 轻量预览页没有常量，才按启动标记兜底。
@@ -615,10 +616,11 @@ function vizPhiReplaceHtmlBlock(content, html) {
 function vizPhiBridgeScriptsFrom(html) {
   try {
     if (typeof _VIZ_MATH_BRIDGE === 'string' && typeof _VIZ_PHI_BRIDGE === 'string') {
-      return (_VIZ_MATH_BRIDGE || '') + (_VIZ_THEME_BRIDGE || '') + (_VIZ_CHECK_BRIDGE || '') + _VIZ_PHI_BRIDGE;
+      return (_VIZ_MATH_BRIDGE || '') + (_VIZ_THEME_BRIDGE || '') + (_VIZ_CHECK_BRIDGE || '') + _VIZ_PHI_BRIDGE
+        + ((typeof _VIZ_SELECTION_BRIDGE === 'string') ? _VIZ_SELECTION_BRIDGE : '');
     }
   } catch (e) { /* 常量缺席走标记抽取 */ }
-  const re = /<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:__pmViz(?:Math|Check|Phi)Booted|phymathia-theme-native)(?:(?!<\/script>)[\s\S])*?<\/script>/gi;
+  const re = /<script\b[^>]*>(?:(?!<\/script>)[\s\S])*?(?:__pmViz(?:Math|Check|Phi)Booted|__pmVizSelectionBooted|phymathia-theme-native)(?:(?!<\/script>)[\s\S])*?<\/script>/gi;
   const source = String(html || '');
   const out = [];
   let match;

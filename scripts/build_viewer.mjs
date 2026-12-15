@@ -26,6 +26,7 @@ const entries = [
   'viz-theme.js',
   'viz-labels.js',
   'viz-spec.js',
+  'viz-selection-bridge.js',
   'render.js',
   'graph-recipes.js',
   'graph.js',

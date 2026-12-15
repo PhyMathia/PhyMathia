@@ -426,6 +426,119 @@
     }
   } catch (e) { previewOwner = null; }
 
+  // ===== 第 4 期（2026-12-16）：划词助手（预览窗内桥 → 预览页应答/转发 → 主应用执行） =====
+  // 预览窗读不到按账号隔离的 localStorage：初始配置由主应用随令牌/交接消息带过来；
+  // 设置页改动后主应用也会实时推最新配置过来。没有主应用/opener 时安全降级为只复制。
+  let previewSelection = null;
+  try {
+    if (window.__VIZ_PREVIEW_PAYLOAD_SELECTION && typeof window.__VIZ_PREVIEW_PAYLOAD_SELECTION === 'object') {
+      previewSelection = window.__VIZ_PREVIEW_PAYLOAD_SELECTION;
+    } else {
+      const rawSel = sessionStorage.getItem('phymathia_viz_preview_selection');
+      previewSelection = rawSel ? JSON.parse(rawSel) : null;
+    }
+  } catch (e) { previewSelection = null; }
+
+  function previewNormalizeSelection(raw) {
+    const def = {
+      enabled: true,
+      readonly: false,
+      route: 'analysis',
+      auto: false,
+      actions: { followup: true, copy: true, search: true },
+      defQ: '请把这段再展开讲讲',
+      qLines: 3,
+      canFollow: false,
+      canSearch: false,
+    };
+    const src = (raw && typeof raw === 'object') ? raw : {};
+    const acts = (src.actions && typeof src.actions === 'object') ? src.actions : {};
+    return {
+      enabled: src.enabled !== false,
+      readonly: src.readonly === true,
+      route: (src.route === 'direct' || src.route === 'analysis' || src.route === 'auto') ? src.route : def.route,
+      auto: src.auto === true,
+      actions: {
+        followup: acts.followup !== false,
+        copy: acts.copy !== false,
+        search: acts.search !== false,
+      },
+      defQ: String(src.defQ || def.defQ),
+      qLines: (src.qLines === 1 || src.qLines === 5) ? src.qLines : 3,
+      canFollow: src.canFollow !== false && raw != null,
+      canSearch: src.canSearch !== false && raw != null,
+    };
+  }
+  if (previewSelection) previewSelection = previewNormalizeSelection(previewSelection);
+
+  function previewHasOpener() {
+    try { return !!(window.opener && !window.opener.closed); } catch (e) { return false; }
+  }
+  function previewSelectionCfg() {
+    const sel = previewNormalizeSelection(previewSelection);
+    const opener = previewHasOpener();
+    return {
+      enabled: !!sel.enabled,
+      readonly: !!sel.readonly,
+      route: sel.route,
+      auto: !!sel.auto,
+      actions: { followup: sel.actions.followup, copy: sel.actions.copy, search: sel.actions.search },
+      defQ: sel.defQ,
+      qLines: sel.qLines,
+      canFollow: !sel.readonly && sel.actions.followup && sel.canFollow && opener,
+      canSearch: sel.actions.search && sel.canSearch && opener,
+    };
+  }
+  function previewPushSelectionCfg() {
+    try {
+      const frame = document.getElementById('vizFrame');
+      if (frame && frame.contentWindow) {
+        frame.contentWindow.postMessage({ type: 'phymathia-viz-sel-cfg', cfg: previewSelectionCfg() }, '*');
+      }
+    } catch (e) {}
+  }
+  window.addEventListener('message', function (e) {
+    const d = e && e.data;
+    if (!d || typeof d !== 'object') return;
+    const frame = document.getElementById('vizFrame');
+    if (!frame || e.source !== frame.contentWindow) return;
+    if (d.type === 'phymathia-viz-sel-query') {
+      try { frame.contentWindow.postMessage({ type: 'phymathia-viz-sel-cfg', seq: d.seq, cfg: previewSelectionCfg() }, '*'); } catch (err) {}
+      return;
+    }
+    if (d.type === 'phymathia-viz-sel-action') {
+      if (d.action === 'followup' || d.action === 'search') {
+        const opener = window.opener;
+        if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
+          if (typeof window.showToast === 'function') window.showToast('主页面已关闭，预览页只能复制选段');
+          return;
+        }
+        try {
+          opener.postMessage({
+            type: 'phymathia-viz-preview-action',
+            action: d.action,
+            text: String(d.text || ''),
+            route: String(d.route || ''),
+            owner: previewOwner,
+          }, location.origin);
+        } catch (err2) {
+          if (typeof window.showToast === 'function') window.showToast('主页面已关闭，预览页只能复制选段');
+        }
+      }
+      return;
+    }
+  });
+  // 主应用设置页改动后实时推来最新配置
+  window.addEventListener('message', function (e) {
+    const d = e && e.data;
+    if (!d || d.type !== 'phymathia-viz-preview-selection') return;
+    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
+    if (d.selection && typeof d.selection === 'object') {
+      previewSelection = previewNormalizeSelection(d.selection);
+      previewPushSelectionCfg();
+    }
+  });
+
   function applyPreviewHtml(rawHtml) {
     const frame = document.getElementById('vizFrame');
     const raw = String(rawHtml || '');
@@ -475,8 +588,11 @@
     if (html === String(window.__VIZ_PREVIEW_HTML || '')) return;
     // 归属跟着换：Φ 改图要写回新卡片那条回答
     previewOwner = (d.owner && typeof d.owner === 'object')
-      ? { vizId: String(d.owner.vizId || ''), timestamp: String(d.owner.timestamp || '') }
+      ? { vizId: String(d.owner.vizId || ''), timestamp: String(d.owner.timestamp || ''), moduleKey: String(d.owner.moduleKey || '') }
       : null;
+    if (d.selection && typeof d.selection === 'object') {
+      previewSelection = previewNormalizeSelection(d.selection);
+    }
     // 主应用推来的内容：切回「跟随主应用深浅/家族」口径
     previewFollowSkin = true;
     const theme = (d.theme === 'light' || d.theme === 'dark') ? d.theme : previewCurrentTheme();
@@ -599,6 +715,7 @@
           if (t) frame.contentWindow.postMessage({ type: 'phymathia-theme', theme: t, skin: s }, '*');
         } catch (err) { /* iframe 未就绪，桥自身也会 detect */ }
         applyPreviewFrameFilter();
+        previewPushSelectionCfg();
       });
       frame.srcdoc = previewHtmlWithThemeReport(
         previewHtmlWithSkin(previewHtmlWithTheme(html, entryTheme), entrySkin)

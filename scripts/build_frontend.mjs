@@ -33,6 +33,7 @@ const entries = [
   'viz-theme.js',
   'viz-labels.js',
   'viz-spec.js',
+  'viz-selection-bridge.js',
   'render.js',
   // Φ 可视化助手（2026-12-13，第 2.5 期）：每张可视化旁常驻 Φ＋答疑/元素选择。
   // 只运行期调用 render.js 的 _vizMountSrcdoc / parseXmlSections 与 models.js 的
@@ -223,7 +224,7 @@ await writeFile(resolve(distDir, 'app.js.map'), JSON.stringify(mapObj), 'utf8');
 // Markdown/KaTeX 渲染。三件都不依赖 app 主包的 DOM（加载期零副作用）。
 // 第 3 步起加入主题/词表/内容单三件：预览页也要能“改内容单 → 本地重渲染”，
 // 与主应用同一套 vizSpecRenderHtml，不另写一份模板。
-const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec.js', 'viz-phi.js', 'viz-preview-phi.js'];
+const previewEntries = ['config.js', 'viz-theme.js', 'viz-labels.js', 'viz-spec.js', 'viz-selection-bridge.js', 'viz-phi.js', 'viz-preview-phi.js'];
 const previewJoined = [];
 for (const file of previewEntries) {
   previewJoined.push(banner(file) + await readFile(resolve(jsDir, file), 'utf8'));

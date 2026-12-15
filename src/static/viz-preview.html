@@ -40,6 +40,9 @@
     // 归属跟着令牌走：Φ 改图后写回的是这次打开的那条回答（没令牌时仍读 sessionStorage）。
     window.__VIZ_PREVIEW_PAYLOAD_OWNER = (payload && payload.owner && typeof payload.owner === 'object')
       ? payload.owner : null;
+    // 2026-12-16：划词助手初始配置（预览窗读不到主应用账号命名空间，主应用生成时带过来）。
+    window.__VIZ_PREVIEW_PAYLOAD_SELECTION = (payload && payload.selection && typeof payload.selection === 'object')
+      ? payload.selection : null;
     var m = html.match(/<html\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i)
       || html.match(/<body\b[^>]*\bdata-theme\s*=\s*["']?(light|dark)(?=["'\s>])/i);
     var theme = m ? m[1].toLowerCase() : '';
@@ -77,6 +80,7 @@
   } catch (e) {
     window.__VIZ_PREVIEW_HTML = '';
     window.__VIZ_PREVIEW_PAYLOAD_OWNER = null;
+    window.__VIZ_PREVIEW_PAYLOAD_SELECTION = null;
     window.__VIZ_PREVIEW_ENTRY_THEME = '';
     window.__VIZ_PREVIEW_URL_THEME = '';
     window.__VIZ_PREVIEW_ENTRY_SKIN = '';
@@ -123,7 +127,7 @@
 <script defer src="/vendor/marked/marked.min.js"></script>
 <script defer src="/vendor/dompurify/purify.min.js"></script>
 <script defer src="/phi/phi-pet.js"></script>
-<script defer src="/dist/viz-preview-phi.js?v=fbdac698"></script>
+<script defer src="/dist/viz-preview-phi.js?v=aac3818e"></script>
 </head>
 <body>
 <header>
