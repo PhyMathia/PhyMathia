@@ -3,6 +3,8 @@
 > **Phy**sics + **Math**ematics + Utop**ia**
 > **让物理有直觉 · 让数学看得见**
 
+[简体中文](README.md) | [English](README.en.md)
+
 **仓库地址：<https://github.com/PhyMathia/PhyMathia>**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
@@ -68,7 +70,7 @@ AI 能力接入即用——在「模型设置」里添加一个模型即可开�
 
 ### 知识大陆：跨会话生长的知识地图
 
-学过的知识点会自动投影到一张可缩放的「大陆」上——概念卡、岛、海域、城市、航线分层呈现；拉远看知识亲缘，推近无缝落回具体画布。内置本地向量模型做语义「找亲」：新知识点自动判断落在哪座岛，搜「电磁感应」也能找到只写了「法拉第」的节点。触屏双指缩放、键盘操作、搜索、加载态一应俱全。
+学过的知识点会自动投影到一张可缩放的「大陆」上——概念卡、岛、海域、城市、航线分层呈现；拉远看知识亲缘，推近无缝落回具体画布。可选本地向量模型做语义「找亲」（模型不随仓库分发，未配置时自动降级为字面匹配，启用方式见[配置模型](#配置模型)）：新知识点自动判断落在哪座岛，搜「电磁感应」也能找到只写了「法拉第」的节点。触屏双指缩放、键盘操作、搜索、加载态一应俱全。
 
 ![知识大陆：跨会话沉淀的知识地图，岛 / 海域 / 航线分层呈现](baseline/shots/readme-continent.jpg)
 
@@ -147,6 +149,15 @@ python3 src/main.py
 
 首次启动会自动创建 `data/` 目录存放运行数据（会话、知识库、公式库等），无需手动初始化。
 
+### 配置模型
+
+应用**不预置任何模型**，首次提问前先添加一个：点击顶栏「模型」→「添加模型」，然后：
+
+- **云端 API**：选一个预设供应商（DeepSeek / 智谱 GLM / Kimi / 通义千问 / OpenAI / OpenRouter / Google Gemini / Anthropic / Groq 等）填密钥即可；任意其他 OpenAI 兼容接口可在「手动添加」里填 Base URL、API Key 与模型名；
+- **本地模型**：在「手动添加」里指向本地 Ollama（或兼容）端点，例如 `http://localhost:11434/v1`，即可完全本机推理。
+
+> **关于本地向量模型**：知识大陆的语义检索与自动海域路由使用可选的本地向量模型（`bge-small-zh-v1.5`，int8 ONNX，约 24 MB）。它**不随仓库分发，也不会自动下载**。需要启用时，从 [`Xenova/bge-small-zh-v1.5`](https://huggingface.co/Xenova/bge-small-zh-v1.5) 下载 `onnx/model_quantized.onnx`（慢可用 `hf-mirror.com` 镜像）并改名为 `model_int8.onnx`，与 `tokenizer.json` 一起放进 `models/bge-small-zh-v1.5/`，或用环境变量 `PHYMATHIA_EMBEDDING_DIR` 指向同时含这两个文件的目录。未配置时自动降级为字面匹配，核心功能不受影响；设 `PHYMATHIA_EMBEDDING=0` 可显式关闭向量证据。
+
 ### 建议的第一次体验路线
 
 1. 新建画布，在中央节点输入一个物理问题，比如「什么是简谐运动」；
@@ -163,7 +174,7 @@ python3 src/main.py
 curl http://localhost:5050/health        # 返回 {"status":"ok",...} 即服务正常
 ```
 
-开发者可另跑自动化测试确认环境完整（**基线数字以 [`AGENTS.md`](AGENTS.md) 为准**，随提交刷新）：
+开发者可另跑自动化测试确认环境完整：
 
 ```bash
 python3 -m pytest tests/ -q              # 后端单测
@@ -179,7 +190,7 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 | `src/main.py` | 入口：一条命令启动整个服务 |
 | `src/server/` | 后端模块（知识提取、知识大陆、用户画像、模型路由等） |
 | `harness/` | Φ 助手后端（改图评审、撤销、澄清、流式），挂载在 `/api/harness` |
-| `src/static/js/` | 前端源码模块；`app.js` / `viewer.js` 是打包产物 |
+| `src/static/js/` | 前端源码模块；打包产物（含 `app.js` / `viewer.js`）在 `src/static/dist/` |
 | `src/static/vendor/` | KaTeX、Marked、Mermaid、DOMPurify、three.js、Muya 本地副本（零 CDN） |
 | `data/` | 运行时 JSON 数据，服务首次启动自动创建 |
 | `scripts/` | 前端构建与测试脚本 |
@@ -190,7 +201,7 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 - **后端**：Python + FastAPI + Uvicorn，回答流式输出，本地 JSON 存储，零数据库依赖
 - **前端**：原生 JavaScript，esbuild 打包为单文件 `app.js`；可视化画布为 Canvas 渲染，交互页跑在沙箱 iframe 里
 - **上下文按图构建**：当前分支只继承所在路径——上游给摘要、当前给全文、兄弟分支不串线；长会话后台异步摘要滚动记忆
-- **AI 接入**：可在应用内的模型设置中配置自己的模型槽位；可选择内置本地向量模型做语义检索，离线自动降级为字面匹配
+- **AI 接入**：可在应用内的模型设置中配置自己的模型槽位；可选本地向量模型做语义检索（模型需自备，未配置时自动降级为字面匹配，见[配置模型](#配置模型)）
 
 ### 第三方组件与许可
 
@@ -200,7 +211,6 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 
 - **改后端代码**（`src/main.py`、`src/server/`、`harness/`）后需重启服务生效；服务默认不带热重载。（提示词是代码内常量，见 `src/server/prompts.py` 与 `harness/prompts.py`——两份互不相干，别改混。）
 - **改前端源码**（`src/static/js/*.js`、CSS、`/phi/phi-pet.*`）后必须执行 `npm install && npm run build:js` 重新打包再刷新页面；只改查看器相关（`viewer-*.js`）另跑 `npm run build:viewer`。
-- **动手改代码前先读 `AGENTS.md`**（仓库根目录）——里面有每个会话都适用的硬规则，以及「改哪块先读哪本手册」的模块地图。该文件与 `docs/` 手册按「提交范围对齐开源版」策略不入库、只在本机留存，因此 GitHub 上可能看不到。
 
 ---
 
