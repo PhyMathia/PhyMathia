@@ -238,7 +238,7 @@ export function run() {
       return true;
     });
 
-    check('viz-phi：截图标注（1600 压图/附图白名单/上下文说明/桥与 Painterro 契约）', () => {
+    check('viz-phi：截图标注（1600 压图/附图白名单/上下文说明/桥与选区契约）', () => {
       const a = sandbox.vizPhiFitShot(3200, 1600);
       if (a.w !== 1600 || a.h !== 800) throw new Error('长边 1600 压图不符：' + JSON.stringify(a));
       const b = sandbox.vizPhiFitShot(800, 600);
@@ -278,14 +278,64 @@ export function run() {
       ]) {
         if (!bridge.includes(needle)) throw new Error('桥缺截图契约：' + needle);
       }
+
+      // 编辑器契约：QQ/微信式就地选区。Painterro 大窗已退役，出现即回退。
       const viz = read('viz-phi.js');
       for (const needle of [
-        'viz-phi-shot', 'viz-phi-shots', '_vizPhiRequestShot', '_vizPhiOpenEditor',
-        'src = \'/vendor/painterro/painterro.min.js\'', '/vendor/painterro/css/styles.css',
-        'hiddenTools', "defaultTool: 'rect'", 'asDataURL(\'image/jpeg\'',
-        'payload.images = images', 'st.attachments = []', 'vizPhiShotsSection',
+        'viz-phi-shot', 'viz-phi-shots', '_vizPhiRequestShot',
+        'viz-shot-overlay', 'viz-shot-freeze', 'viz-shot-selection', 'viz-shot-handle',
+        'viz-shot-toolbar', 'viz-shot-text-input', 'viz-shot-toast',
+        '_vizPhiShotOpen(target, shot, -1, true)', '_vizPhiEditShot', '_vizPhiPasteShot',
+        'ClipboardItem', "toDataURL('image/jpeg'", 'payload.images = images',
+        'st.attachments = []', 'vizPhiShotsSection',
       ]) {
-        if (!viz.includes(needle)) throw new Error('截图标注缺契约片段：' + needle);
+        if (!viz.includes(needle)) throw new Error('截图选区缺契约片段：' + needle);
+      }
+      for (const gone of ['_vizPhiOpenEditor', '_vizPhiEnsurePainterro', 'VIZ_PHI_PAINTERRO_HIDDEN', '/vendor/painterro/']) {
+        if (viz.includes(gone)) throw new Error('Painterro 旧编辑器应在退役后清干净：' + gone);
+      }
+      const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
+      for (const needle of ['.viz-shot-overlay', '.viz-shot-toolbar', '.viz-shot-handle', 'z-index: 100060']) {
+        if (!css.includes(needle)) throw new Error('截图选区缺 CSS：' + needle);
+      }
+      if (css.includes('.viz-phi-annot-')) throw new Error('旧标注窗 CSS 未清干净');
+      return true;
+    });
+
+    check('viz-phi：截图选区几何（拖框归一/夹紧/居中/锚点回退/工具条翻转/裁剪映射）', () => {
+      const r = sandbox.vizPhiShotRect(300, 260, 100, 180);
+      if (r.x !== 100 || r.y !== 180 || r.w !== 200 || r.h !== 80) {
+        throw new Error('反向拖框未归一：' + JSON.stringify(r));
+      }
+      const clamp = sandbox.vizPhiShotClampRect({ x: -20, y: 10, w: 200, h: 400 }, { x: 0, y: 0, w: 500, h: 300 });
+      if (clamp.x !== 0 || clamp.y !== 10 || clamp.w !== 180 || clamp.h !== 290) {
+        throw new Error('选区未夹进画面：' + JSON.stringify(clamp));
+      }
+      const contain = sandbox.vizPhiShotContainRect(2000, 1000, 1000, 800, 48);
+      if (contain.w !== 904 || contain.h !== 452 || contain.x !== 48 || contain.y !== 174) {
+        throw new Error('无锚点居中适配不符：' + JSON.stringify(contain));
+      }
+      const anchored = sandbox.vizPhiShotImageRect({ x: 100, y: 80, w: 640, h: 480 }, 640, 480, 1280, 800);
+      if (anchored.x !== 100 || anchored.y !== 80 || anchored.w !== 640 || anchored.h !== 480) {
+        throw new Error('可见 iframe 应原位冻结：' + JSON.stringify(anchored));
+      }
+      // iframe 只剩一角在视口里：退回居中，别让用户对着半张图拖框。
+      const fallback = sandbox.vizPhiShotImageRect({ x: 1200, y: 700, w: 640, h: 480 }, 640, 480, 1280, 800);
+      if (fallback.w !== 640 || fallback.h !== 480 || fallback.x !== 320 || fallback.y !== 160) {
+        throw new Error('不可见 iframe 未退回居中：' + JSON.stringify(fallback));
+      }
+      const bar = sandbox.vizPhiShotBarPos({ x: 800, y: 600, w: 300, h: 120 }, 1280, 800, 360, 40, 10);
+      if (bar.x !== 740 || bar.y !== 730) throw new Error('工具条默认贴右下不符：' + JSON.stringify(bar));
+      const flip = sandbox.vizPhiShotBarPos({ x: 100, y: 700, w: 300, h: 80 }, 1280, 800, 360, 40, 10);
+      if (flip.x !== 40 || flip.y !== 650) throw new Error('下方放不下时未翻到上方：' + JSON.stringify(flip));
+      const crop = sandbox.vizPhiShotCropRect(
+        { x: 100, y: 100, w: 1000, h: 500 }, 2000, 1000, { x: 350, y: 250, w: 400, h: 250 });
+      if (crop.x !== 500 || crop.y !== 300 || crop.w !== 800 || crop.h !== 500) {
+        throw new Error('屏幕选区→原图裁剪映射不符：' + JSON.stringify(crop));
+      }
+      if (sandbox.vizPhiShotCropRect({ x: 100, y: 100, w: 1000, h: 500 }, 2000, 1000,
+        { x: 1150, y: 250, w: 100, h: 100 })) {
+        throw new Error('选区完全在画面外应返回 null');
       }
       return true;
     });

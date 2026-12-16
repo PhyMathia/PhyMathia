@@ -19,8 +19,8 @@
 // 改完写回归属消息的 ```html 块 + saveCurrentSession + 重渲染；撤销栈只存在内存
 // （整页 HTML 太大，不落 localStorage）。
 // 第 4 期（2026-12-13）：截图标注已接——桥内按需加载 SnapDOM 栅格化（沙箱内完成，
-// 密码框/高亮框排除），父页面按需加载 Painterro 画框/箭头/文字，保存后变成附图
-// 缩略图随消息走现有 images 通道。截图数据只存内存，不落 localStorage。
+// 密码框/高亮框排除），父页面冻结画面、拖框选区后就地画框/箭头/文字，裁剪后变成
+// 附图缩略图随消息走现有 images 通道。截图数据只存内存，不落 localStorage。
 // 新标签页：写回经 window.vizPhiWriteBack（预览入口实现）→ postMessage 交回主页面。
 
 const VIZ_PHI_MSG_TYPE = 'phymathia-viz-phi';
@@ -50,9 +50,6 @@ const VIZ_PHI_MAX_SHOTS = 3;        // 一张卡同时挂的截图附件上限�
 const VIZ_PHI_SHOT_MAX_EDGE = 1600; // 截图长边上限（与服务端附图口径一致）
 const VIZ_PHI_SHOT_QUALITY = 0.82;  // JPEG 质量（同 _sourceBlobDataUrl）
 const VIZ_PHI_SHOT_DATAURL_MAX = 8000000; // 服务端单图 b64 上限 8M，超了不塞进请求
-// Painterro 只留框/箭头/文字/画笔/撤销/保存；默认工具不参与 hiddenTools，显式给 rect。
-const VIZ_PHI_PAINTERRO_HIDDEN = ['select', 'crop', 'line', 'ellipse', 'rotate', 'resize',
-  'open', 'close', 'zoomin', 'zoomout', 'bucket', 'pixelize', 'eraser', 'clear', 'settings', 'redo'];
 
 const _vizPhiStates = new Map();    // vizId -> state
 const _vizPhiMounts = new Map();    // `${scope}:${vizId}` -> mount
@@ -3201,13 +3198,18 @@ function _vizPhiAddChip(st, raw) {
   return chip;
 }
 
-// ===== 截图 + 标注（第 4 期）=====
+// ===== 截图 + 标注（第 4 期；2026-12-16 改为 QQ/微信式选区）=====
 // 自动截图：父侧发 `{op:'shot'}`，桥内 SnapDOM 栅格化后回传 dataURL；
-// 编辑用 Painterro（父页面按需注入 classic 脚本 + CSS），保存后变成附图缩略图。
+// 父页面把画面冻结在 iframe 原位、压暗四周，拖框选区后就地标注（矩形/椭圆/
+// 箭头/画笔/文字/马赛克/撤销/复制/完成），不再进 Painterro 大窗。
 // 自动截图不可用时（CSP/组件加载失败）仍可直接 Ctrl+V 粘贴截图，走同一个编辑器。
-let _vizPhiPtroState = 'idle';      // idle | loading | ready
-let _vizPhiPtroWaiters = [];
-let _vizPhiEditor = null;            // 同一时刻只开一个标注窗
+
+const VIZ_PHI_SHOT_MIN_SEL = 12;    // 选区最小边长（屏幕 px）
+const VIZ_PHI_SHOT_COLORS = ['#e53935', '#f9a825', '#43a047', '#1e88e5', '#111827', '#ffffff'];
+const VIZ_PHI_SHOT_TOOLS = ['move', 'rect', 'ellipse', 'arrow', 'pen', 'text', 'mosaic'];
+
+let _vizPhiShotSession = null;      // 同一时刻只开一个截图编辑器
+let _vizPhiShotFontCache = '';
 
 function _vizPhiShotFromRaw(raw) {
   if (!raw) return null;
@@ -3290,7 +3292,7 @@ function _vizPhiEditShot(mount, idx) {
   const st = _vizPhiState(mount.vizId);
   const shot = st.attachments[idx];
   if (!shot) return;
-  _vizPhiOpenEditor(mount, shot, idx);
+  _vizPhiShotOpen(mount, shot, idx, false);
 }
 
 function _vizPhiPasteShot(mount, ev) {
@@ -3316,7 +3318,7 @@ function _vizPhiPasteShot(mount, ev) {
       if (typeof showToast === 'function') showToast('这张图片太大，换一张小一点的');
       return;
     }
-    _vizPhiOpenEditor(mount, shot, -1);
+    _vizPhiShotOpen(mount, shot, -1, false);
   });
 }
 
@@ -3343,118 +3345,985 @@ async function _vizPhiShotFromFile(file) {
   }
 }
 
-function _vizPhiEnsurePainterro(next, fail) {
-  if (typeof window !== 'undefined' && typeof window.Painterro === 'function') { next(); return; }
-  _vizPhiPtroWaiters.push({ next, fail });
-  if (_vizPhiPtroState !== 'idle') return;
-  _vizPhiPtroState = 'loading';
-  const addCss = (href) => {
-    if (document.querySelector('link[href="' + href + '"]')) return;
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = href;
-    document.head.appendChild(link);
+// --- 纯几何（冒烟直测）：屏幕坐标/图片坐标互算，不碰 DOM ---
+function vizPhiShotRect(x1, y1, x2, y2) {
+  const ax = Number(x1) || 0;
+  const ay = Number(y1) || 0;
+  const bx = Number(x2) || 0;
+  const by = Number(y2) || 0;
+  return { x: Math.min(ax, bx), y: Math.min(ay, by), w: Math.abs(bx - ax), h: Math.abs(by - ay) };
+}
+
+function vizPhiShotClampRect(rect, bounds) {
+  if (!rect || !bounds) return null;
+  const bx = Number(bounds.x) || 0;
+  const by = Number(bounds.y) || 0;
+  const bw = Math.max(0, Number(bounds.w) || 0);
+  const bh = Math.max(0, Number(bounds.h) || 0);
+  const x1 = Math.max(bx, Math.min(Number(rect.x) || 0, bx + bw));
+  const y1 = Math.max(by, Math.min(Number(rect.y) || 0, by + bh));
+  const x2 = Math.max(x1, Math.min((Number(rect.x) || 0) + (Number(rect.w) || 0), bx + bw));
+  const y2 = Math.max(y1, Math.min((Number(rect.y) || 0) + (Number(rect.h) || 0), by + bh));
+  return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
+}
+
+function vizPhiShotContainRect(iw, ih, vw, vh, pad) {
+  const W = Math.max(1, Number(iw) || 1);
+  const H = Math.max(1, Number(ih) || 1);
+  const VW = Math.max(1, Number(vw) || 1);
+  const VH = Math.max(1, Number(vh) || 1);
+  const p = Math.max(0, Number(pad) || 0);
+  const scale = Math.min(1,
+    Math.max(0.01, (VW - p * 2) / W),
+    Math.max(0.01, (VH - p * 2) / H));
+  const w = Math.max(1, Math.round(W * scale));
+  const h = Math.max(1, Math.round(H * scale));
+  return { x: Math.round((VW - w) / 2), y: Math.round((VH - h) / 2), w, h };
+}
+
+// 冻结画面放哪：优先贴 iframe 原位（至少露出四成才用），否则居中适配。
+function vizPhiShotImageRect(anchor, iw, ih, vw, vh) {
+  const W = Math.max(1, Number(iw) || 1);
+  const H = Math.max(1, Number(ih) || 1);
+  const VW = Math.max(1, Number(vw) || 1);
+  const VH = Math.max(1, Number(vh) || 1);
+  const a = anchor && Number(anchor.w) > 0 && Number(anchor.h) > 0 ? anchor : null;
+  if (a) {
+    const inter = vizPhiShotClampRect({ x: a.x, y: a.y, w: a.w, h: a.h }, { x: 0, y: 0, w: VW, h: VH });
+    if (inter && inter.w >= Math.min(120, Number(a.w) * 0.4) && inter.h >= Math.min(90, Number(a.h) * 0.4)) {
+      return { x: Number(a.x) || 0, y: Number(a.y) || 0, w: Number(a.w), h: Number(a.h) };
+    }
+  }
+  return vizPhiShotContainRect(W, H, VW, VH, 48);
+}
+
+// 工具条默认贴选区右下角外侧；下方放不下就翻到上方，左右夹在视口内。
+function vizPhiShotBarPos(sel, vw, vh, bw, bh, gap) {
+  const VW = Math.max(1, Number(vw) || 1);
+  const VH = Math.max(1, Number(vh) || 1);
+  const BW = Math.max(1, Number(bw) || 1);
+  const BH = Math.max(1, Number(bh) || 1);
+  const g = Math.max(0, Number(gap) || 0);
+  const margin = 8;
+  let x = Math.round((Number(sel.x) || 0) + (Number(sel.w) || 0) - BW);
+  let y = Math.round((Number(sel.y) || 0) + (Number(sel.h) || 0) + g);
+  if (y + BH > VH - margin) y = Math.round((Number(sel.y) || 0) - BH - g);
+  if (y < margin) y = margin;
+  x = Math.max(margin, Math.min(x, VW - BW - margin));
+  return { x, y };
+}
+
+// 屏幕选区 → 原图裁剪框（图片坐标）；选区在图片内时四边都夹紧。
+function vizPhiShotCropRect(imgRect, imgW, imgH, sel) {
+  if (!imgRect || !sel || imgRect.w <= 0 || imgRect.h <= 0) return null;
+  const W = Math.max(1, Number(imgW) || 1);
+  const H = Math.max(1, Number(imgH) || 1);
+  const x = Math.max(0, Math.min(W, ((Number(sel.x) || 0) - imgRect.x) / imgRect.w * W));
+  const y = Math.max(0, Math.min(H, ((Number(sel.y) || 0) - imgRect.y) / imgRect.h * H));
+  if (x >= W || y >= H) return null;
+  const w = Math.max(1, Math.min(W - x, (Number(sel.w) || 0) / imgRect.w * W));
+  const h = Math.max(1, Math.min(H - y, (Number(sel.h) || 0) / imgRect.h * H));
+  return { x, y, w, h };
+}
+
+// --- 编辑器 DOM ---
+function _vizPhiShotIcon(body) {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" '
+    + 'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + '</svg>';
+}
+
+function _vizPhiShotColorName(color) {
+  const map = {
+    '#e53935': '红色', '#f9a825': '黄色', '#43a047': '绿色',
+    '#1e88e5': '蓝色', '#111827': '黑色', '#ffffff': '白色',
   };
-  addCss('/vendor/painterro/css/styles.css');
-  addCss('/vendor/painterro/css/icons/ptroiconfont.css');
-  const script = document.createElement('script');
-  script.src = '/vendor/painterro/painterro.min.js';
-  const flush = (err) => {
-    const waiters = _vizPhiPtroWaiters.slice();
-    _vizPhiPtroWaiters = [];
-    _vizPhiPtroState = err ? 'idle' : 'ready';
-    waiters.forEach((item) => {
-      try { if (err) item.fail(err); else item.next(); } catch (e) { /* 单个回调失败不连带 */ }
+  return map[String(color || '').toLowerCase()] || '颜色';
+}
+
+function _vizPhiShotHandlesHtml() {
+  return ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'].map((dir) =>
+    '<span class="viz-shot-handle" data-dir="' + dir + '"></span>').join('');
+}
+
+function _vizPhiShotToolbarHtml() {
+  const tools = [
+    ['move', '移动选区', _vizPhiShotIcon('<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>')],
+    ['rect', '矩形', _vizPhiShotIcon('<rect x="4" y="5" width="16" height="14" rx="1.5"></rect>')],
+    ['ellipse', '椭圆', _vizPhiShotIcon('<ellipse cx="12" cy="12" rx="8" ry="6.5"></ellipse>')],
+    ['arrow', '箭头', _vizPhiShotIcon('<path d="M4 20 20 4"></path><path d="M11 4h9v9"></path>')],
+    ['pen', '画笔', _vizPhiShotIcon('<path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>')],
+    ['text', '文字', _vizPhiShotIcon('<path d="M5 6V4h14v2"></path><path d="M12 4v16"></path><path d="M8 20h8"></path>')],
+    ['mosaic', '马赛克', _vizPhiShotIcon('<rect x="4" y="4" width="5" height="5"></rect><rect x="15" y="4" width="5" height="5"></rect><rect x="9.5" y="9.5" width="5" height="5"></rect><rect x="4" y="15" width="5" height="5"></rect><rect x="15" y="15" width="5" height="5"></rect>')],
+  ];
+  const icons = {
+    undo: _vizPhiShotIcon('<path d="M9 14 4 9l5-5"></path><path d="M4 9h9a7 7 0 0 1 0 14H8"></path>'),
+    copy: _vizPhiShotIcon('<rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>'),
+    done: _vizPhiShotIcon('<path d="M20 6 9 17l-5-5"></path>'),
+    cancel: _vizPhiShotIcon('<path d="M6 6l12 12M18 6 6 18"></path>'),
+  };
+  let html = '<div class="viz-shot-tools">';
+  tools.forEach((item) => {
+    html += '<button type="button" class="viz-shot-tool' + (item[0] === 'move' ? ' active' : '')
+      + '" data-tool="' + item[0] + '" title="' + item[1] + '" aria-label="' + item[1] + '">' + item[2] + '</button>';
+  });
+  html += '</div><span class="viz-shot-sep"></span>';
+  html += '<button type="button" class="viz-shot-act" data-act="undo" title="撤销" aria-label="撤销" disabled>'
+    + icons.undo + '</button>';
+  html += '<span class="viz-shot-sep"></span><div class="viz-shot-colors">';
+  VIZ_PHI_SHOT_COLORS.forEach((color, i) => {
+    const name = _vizPhiShotColorName(color);
+    html += '<button type="button" class="viz-shot-color' + (i === 0 ? ' active' : '')
+      + '" data-color="' + color + '" style="--shot-color:' + color
+      + '" title="' + name + '" aria-label="' + name + '"></button>';
+  });
+  html += '</div><span class="viz-shot-sep"></span>';
+  html += '<button type="button" class="viz-shot-act" data-act="copy" title="复制" aria-label="复制">'
+    + icons.copy + '</button>';
+  html += '<button type="button" class="viz-shot-act viz-shot-done" data-act="done" title="完成" aria-label="完成">'
+    + icons.done + '</button>';
+  html += '<button type="button" class="viz-shot-act" data-act="cancel" title="取消" aria-label="取消">'
+    + icons.cancel + '</button>';
+  return html;
+}
+
+function _vizPhiShotBox(el, x, y, w, h) {
+  if (!el || !el.style) return;
+  el.style.left = Math.round(x) + 'px';
+  el.style.top = Math.round(y) + 'px';
+  el.style.width = Math.max(0, Math.round(w)) + 'px';
+  el.style.height = Math.max(0, Math.round(h)) + 'px';
+}
+
+function _vizPhiShotClosest(el, selector) {
+  try { return !!(el && el.closest && el.closest(selector)); } catch (e) { return false; }
+}
+
+function _vizPhiShotPoint(ev) {
+  return { x: Number(ev && ev.clientX) || 0, y: Number(ev && ev.clientY) || 0 };
+}
+
+function _vizPhiShotInside(rect, pt) {
+  return !!rect && pt.x >= rect.x && pt.x <= rect.x + rect.w && pt.y >= rect.y && pt.y <= rect.y + rect.h;
+}
+
+function _vizPhiShotToImage(s, x, y) {
+  const r = s.imgRect;
+  const sx = r.w > 0 ? s.imgW / r.w : 1;
+  const sy = r.h > 0 ? s.imgH / r.h : 1;
+  return {
+    x: Math.max(0, Math.min(s.imgW, (x - r.x) * sx)),
+    y: Math.max(0, Math.min(s.imgH, (y - r.y) * sy)),
+  };
+}
+
+function _vizPhiShotToast(msg) {
+  const s = _vizPhiShotSession;
+  if (s && s.toast) {
+    s.toast.textContent = String(msg || '');
+    s.toast.hidden = false;
+    window.clearTimeout(s.toastTimer);
+    s.toastTimer = window.setTimeout(() => {
+      if (_vizPhiShotSession === s && s.toast) s.toast.hidden = true;
+    }, 1800);
+    return;
+  }
+  try { if (typeof showToast === 'function') { showToast(msg); return; } } catch (e) { /* 无 toast */ }
+  try {
+    if (s) _vizPhiAssistantNotice(s.st, msg, 'notice');
+  } catch (e) { /* 无面板 */ }
+}
+
+function _vizPhiShotFont() {
+  if (_vizPhiShotFontCache) return _vizPhiShotFontCache;
+  let family = '';
+  try {
+    if (typeof getComputedStyle === 'function' && typeof document !== 'undefined' && document.body) {
+      family = getComputedStyle(document.body).fontFamily || '';
+    }
+  } catch (e) { family = ''; }
+  _vizPhiShotFontCache = family || 'system-ui, -apple-system, "Segoe UI", sans-serif';
+  return _vizPhiShotFontCache;
+}
+
+function _vizPhiShotBuild(s) {
+  const vw = Math.max(1, (typeof window !== 'undefined' && window.innerWidth) || 1);
+  const vh = Math.max(1, (typeof window !== 'undefined' && window.innerHeight) || 1);
+  s.imgRect = vizPhiShotImageRect(s.anchor, s.imgW, s.imgH, vw, vh);
+  s.limit = vizPhiShotClampRect(s.imgRect, { x: 0, y: 0, w: vw, h: vh }) || { x: 0, y: 0, w: 0, h: 0 };
+  const root = document.createElement('div');
+  root.className = 'viz-shot-overlay';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-label', '截图');
+  root.innerHTML = ''
+    + '<div class="viz-shot-dim" data-dim="top"></div>'
+    + '<div class="viz-shot-dim" data-dim="bottom"></div>'
+    + '<div class="viz-shot-dim" data-dim="left"></div>'
+    + '<div class="viz-shot-dim" data-dim="right"></div>'
+    + '<div class="viz-shot-selection" hidden>'
+    + '<canvas class="viz-shot-canvas"></canvas>'
+    + _vizPhiShotHandlesHtml()
+    + '</div>'
+    + '<div class="viz-shot-size" hidden></div>'
+    + '<div class="viz-shot-hint">拖拽选择区域 · Esc 取消</div>'
+    + '<div class="viz-shot-toolbar" hidden>' + _vizPhiShotToolbarHtml() + '</div>'
+    + '<div class="viz-shot-toast" hidden></div>';
+  s.image.className = 'viz-shot-freeze';
+  s.image.alt = '';
+  root.insertBefore(s.image, root.firstChild);
+  document.body.appendChild(root);
+  s.root = root;
+  s.dims = {
+    top: root.querySelector('[data-dim="top"]'),
+    bottom: root.querySelector('[data-dim="bottom"]'),
+    left: root.querySelector('[data-dim="left"]'),
+    right: root.querySelector('[data-dim="right"]'),
+  };
+  s.selBox = root.querySelector('.viz-shot-selection');
+  s.canvas = root.querySelector('.viz-shot-canvas');
+  s.sizeTag = root.querySelector('.viz-shot-size');
+  s.hint = root.querySelector('.viz-shot-hint');
+  s.toolbar = root.querySelector('.viz-shot-toolbar');
+  s.toast = root.querySelector('.viz-shot-toast');
+  s.toastTimer = 0;
+  s.undoBtn = root.querySelector('[data-act="undo"]');
+  s.handles = Array.prototype.slice.call(root.querySelectorAll('.viz-shot-handle'));
+  _vizPhiShotBind(s);
+  _vizPhiShotLayout(s);
+}
+
+function _vizPhiShotBind(s) {
+  const root = s.root;
+  root.addEventListener('pointerdown', (ev) => _vizPhiShotOnDown(s, ev));
+  root.addEventListener('pointermove', (ev) => {
+    if (s.drag) return;
+    const pt = _vizPhiShotPoint(ev);
+    root.style.cursor = (s.tool === 'move' && _vizPhiShotInside(s.sel, pt)) ? 'move' : 'crosshair';
+  });
+  root.addEventListener('contextmenu', (ev) => {
+    ev.preventDefault();
+    _vizPhiShotClose(true);
+  });
+  root.addEventListener('wheel', (ev) => { ev.preventDefault(); }, { passive: false });
+  s.toolbar.addEventListener('click', (ev) => _vizPhiShotOnToolbar(s, ev));
+  s.handles.forEach((handle) => {
+    handle.addEventListener('pointerdown', (ev) => _vizPhiShotOnHandleDown(s, ev, handle));
+  });
+  s.onKey = (ev) => _vizPhiShotOnKey(s, ev);
+  document.addEventListener('keydown', s.onKey, true);
+  s.onResize = () => _vizPhiShotRelayout(s);
+  window.addEventListener('resize', s.onResize);
+}
+
+function _vizPhiShotRelayout(s) {
+  if (!s || _vizPhiShotSession !== s || !s.root) return;
+  if (s.useAnchor) {
+    const ctx = _vizPhiResolveMount(s.mount);
+    const iframe = (ctx && ctx.iframe) || s.mount.iframe || null;
+    try {
+      const rect = iframe && iframe.getBoundingClientRect ? iframe.getBoundingClientRect() : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        s.anchor = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+      }
+    } catch (e) { /* 保持旧锚点 */ }
+  }
+  const vw = Math.max(1, (typeof window !== 'undefined' && window.innerWidth) || 1);
+  const vh = Math.max(1, (typeof window !== 'undefined' && window.innerHeight) || 1);
+  s.imgRect = vizPhiShotImageRect(s.anchor, s.imgW, s.imgH, vw, vh);
+  s.limit = vizPhiShotClampRect(s.imgRect, { x: 0, y: 0, w: vw, h: vh }) || { x: 0, y: 0, w: 0, h: 0 };
+  if (s.sel) {
+    s.sel = vizPhiShotClampRect(s.sel, s.limit);
+    if (!s.sel || s.sel.w < VIZ_PHI_SHOT_MIN_SEL || s.sel.h < VIZ_PHI_SHOT_MIN_SEL) {
+      s.sel = null;
+      s.strokes = [];
+      s.draft = null;
+    }
+  }
+  _vizPhiShotLayout(s);
+}
+
+function _vizPhiShotLayout(s) {
+  if (!s || !s.root) return;
+  const vw = Math.max(1, (typeof window !== 'undefined' && window.innerWidth) || 1);
+  const vh = Math.max(1, (typeof window !== 'undefined' && window.innerHeight) || 1);
+  _vizPhiShotBox(s.image, s.imgRect.x, s.imgRect.y, s.imgRect.w, s.imgRect.h);
+  const sel = s.sel;
+  if (!sel) {
+    _vizPhiShotBox(s.dims.top, 0, 0, vw, vh);
+    _vizPhiShotBox(s.dims.bottom, 0, vh, 0, 0);
+    _vizPhiShotBox(s.dims.left, 0, 0, 0, 0);
+    _vizPhiShotBox(s.dims.right, 0, 0, 0, 0);
+    s.selBox.hidden = true;
+    s.sizeTag.hidden = true;
+    s.hint.hidden = false;
+    s.toolbar.hidden = true;
+    return;
+  }
+  const x1 = Math.max(0, sel.x);
+  const y1 = Math.max(0, sel.y);
+  const x2 = Math.min(vw, sel.x + sel.w);
+  const y2 = Math.min(vh, sel.y + sel.h);
+  _vizPhiShotBox(s.dims.top, 0, 0, vw, y1);
+  _vizPhiShotBox(s.dims.bottom, 0, y2, vw, vh - y2);
+  _vizPhiShotBox(s.dims.left, 0, y1, x1, y2 - y1);
+  _vizPhiShotBox(s.dims.right, x2, y1, vw - x2, y2 - y1);
+  s.selBox.hidden = false;
+  s.selBox.classList.toggle('selecting', !!s.selecting);
+  _vizPhiShotBox(s.selBox, sel.x, sel.y, sel.w, sel.h);
+  s.sizeTag.hidden = false;
+  const crop = vizPhiShotCropRect(s.imgRect, s.imgW, s.imgH, sel);
+  s.sizeTag.textContent = crop ? (Math.round(crop.w) + ' × ' + Math.round(crop.h)) : '';
+  const tagX = Math.max(4, Math.min(sel.x, vw - 120));
+  let tagY = sel.y - 26;
+  if (tagY < 4) tagY = sel.y + 4;
+  s.sizeTag.style.left = Math.round(tagX) + 'px';
+  s.sizeTag.style.top = Math.round(tagY) + 'px';
+  s.hint.hidden = true;
+  if (s.selecting) {
+    s.toolbar.hidden = true;
+  } else {
+    s.toolbar.hidden = false;
+    const bw = s.toolbar.offsetWidth || 360;
+    const bh = s.toolbar.offsetHeight || 40;
+    const pos = vizPhiShotBarPos(sel, vw, vh, bw, bh, 10);
+    s.toolbar.style.left = pos.x + 'px';
+    s.toolbar.style.top = pos.y + 'px';
+  }
+  _vizPhiShotRender(s);
+  _vizPhiShotSyncTools(s);
+}
+
+function _vizPhiShotSyncTools(s) {
+  if (!s || !s.toolbar) return;
+  const toolBtns = s.toolbar.querySelectorAll('[data-tool]');
+  for (let i = 0; i < toolBtns.length; i++) {
+    const tool = String((toolBtns[i].dataset && toolBtns[i].dataset.tool) || '');
+    toolBtns[i].classList.toggle('active', tool === s.tool);
+  }
+  const colorBtns = s.toolbar.querySelectorAll('[data-color]');
+  for (let i = 0; i < colorBtns.length; i++) {
+    const color = String((colorBtns[i].dataset && colorBtns[i].dataset.color) || '');
+    colorBtns[i].classList.toggle('active', color === s.color);
+  }
+  if (s.undoBtn) s.undoBtn.disabled = !s.strokes.length;
+}
+
+function _vizPhiShotRender(s) {
+  if (!s || !s.sel || !s.canvas) return;
+  const dpr = Math.max(1, Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+  const cw = Math.max(1, Math.round(s.sel.w * dpr));
+  const ch = Math.max(1, Math.round(s.sel.h * dpr));
+  if (s.canvas.width !== cw) s.canvas.width = cw;
+  if (s.canvas.height !== ch) s.canvas.height = ch;
+  const ctx = s.canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, s.sel.w, s.sel.h);
+  const sx = s.imgRect.w > 0 ? s.imgRect.w / s.imgW : 1;
+  const sy = s.imgRect.h > 0 ? s.imgRect.h / s.imgH : 1;
+  const map = (x, y) => ({
+    x: s.imgRect.x + x * sx - s.sel.x,
+    y: s.imgRect.y + y * sy - s.sel.y,
+  });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, s.sel.w, s.sel.h);
+  ctx.clip();
+  s.strokes.forEach((cmd) => _vizPhiShotDrawCmd(ctx, cmd, map, (sx + sy) / 2, s.base));
+  if (s.draft) _vizPhiShotDrawCmd(ctx, s.draft, map, (sx + sy) / 2, s.base);
+  ctx.restore();
+}
+
+function _vizPhiShotDrawCmd(ctx, cmd, map, scale, base) {
+  if (!ctx || !cmd) return;
+  const color = cmd.color || '#e53935';
+  const width = Math.max(1, (Number(cmd.width) || 3) * scale);
+  const a = map(Number(cmd.x1) || 0, Number(cmd.y1) || 0);
+  const b = map(Number(cmd.x2) || 0, Number(cmd.y2) || 0);
+  ctx.lineWidth = width;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  if (cmd.tool === 'rect') {
+    ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    return;
+  }
+  if (cmd.tool === 'ellipse') {
+    ctx.beginPath();
+    ctx.ellipse((a.x + b.x) / 2, (a.y + b.y) / 2,
+      Math.max(0.5, Math.abs(b.x - a.x) / 2), Math.max(0.5, Math.abs(b.y - a.y) / 2), 0, 0, Math.PI * 2);
+    ctx.stroke();
+    return;
+  }
+  if (cmd.tool === 'arrow') {
+    const angle = Math.atan2(b.y - a.y, b.x - a.x);
+    const head = Math.max(8, 12 * scale);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x - head * Math.cos(angle - Math.PI / 6), b.y - head * Math.sin(angle - Math.PI / 6));
+    ctx.moveTo(b.x, b.y);
+    ctx.lineTo(b.x - head * Math.cos(angle + Math.PI / 6), b.y - head * Math.sin(angle + Math.PI / 6));
+    ctx.stroke();
+    return;
+  }
+  if (cmd.tool === 'pen') {
+    const points = Array.isArray(cmd.points) ? cmd.points : [];
+    if (points.length < 2) return;
+    ctx.beginPath();
+    const first = map(points[0].x, points[0].y);
+    ctx.moveTo(first.x, first.y);
+    for (let i = 1; i < points.length; i++) {
+      const p = map(points[i].x, points[i].y);
+      ctx.lineTo(p.x, p.y);
+    }
+    ctx.stroke();
+    return;
+  }
+  if (cmd.tool === 'text') {
+    const p = map(Number(cmd.x) || 0, Number(cmd.y) || 0);
+    const size = Math.max(10, (Number(cmd.size) || 16) * scale);
+    ctx.font = '600 ' + size + 'px ' + _vizPhiShotFont();
+    ctx.textBaseline = 'top';
+    String(cmd.text || '').split('\n').forEach((line, i) => {
+      ctx.fillText(line, p.x, p.y + i * size * 1.35);
     });
+    return;
+  }
+  if (cmd.tool === 'mosaic') {
+    if (!base) return;
+    const x1 = Math.min(Number(cmd.x1) || 0, Number(cmd.x2) || 0);
+    const y1 = Math.min(Number(cmd.y1) || 0, Number(cmd.y2) || 0);
+    const iw = Math.abs((Number(cmd.x2) || 0) - (Number(cmd.x1) || 0));
+    const ih = Math.abs((Number(cmd.y2) || 0) - (Number(cmd.y1) || 0));
+    if (iw < 2 || ih < 2) return;
+    if (!cmd._mosaic) {
+      const cols = Math.max(1, Math.round(iw / 10));
+      const rows = Math.max(1, Math.round(ih / 10));
+      const tmp = document.createElement('canvas');
+      tmp.width = cols;
+      tmp.height = rows;
+      const tctx = tmp.getContext('2d');
+      if (!tctx) return;
+      tctx.imageSmoothingEnabled = true;
+      tctx.drawImage(base, x1, y1, iw, ih, 0, 0, cols, rows);
+      cmd._mosaic = tmp;
+    }
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(cmd._mosaic, Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+    ctx.restore();
+  }
+}
+
+function _vizPhiShotFlatten(s, maxEdge) {
+  if (!s || !s.base || !s.sel) return null;
+  const crop = vizPhiShotCropRect(s.imgRect, s.imgW, s.imgH, s.sel);
+  if (!crop) return null;
+  const cap = Math.max(1, Number(maxEdge) || VIZ_PHI_SHOT_MAX_EDGE);
+  const k = Math.min(1, cap / Math.max(crop.w, crop.h));
+  const outW = Math.max(1, Math.round(crop.w * k));
+  const outH = Math.max(1, Math.round(crop.h * k));
+  const canvas = document.createElement('canvas');
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(s.base, crop.x, crop.y, crop.w, crop.h, 0, 0, outW, outH);
+  const kx = outW / crop.w;
+  const ky = outH / crop.h;
+  const map = (x, y) => ({ x: (x - crop.x) * kx, y: (y - crop.y) * ky });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, outW, outH);
+  ctx.clip();
+  s.strokes.forEach((cmd) => _vizPhiShotDrawCmd(ctx, cmd, map, (kx + ky) / 2, s.base));
+  ctx.restore();
+  return canvas;
+}
+
+function _vizPhiShotUndo(s) {
+  if (!s) return;
+  if (s.text) { _vizPhiShotTextCommit(s); return; }
+  if (!s.strokes.length) return;
+  s.strokes.pop();
+  _vizPhiShotRender(s);
+  _vizPhiShotSyncTools(s);
+}
+
+function _vizPhiShotCmdValid(cmd) {
+  if (!cmd) return false;
+  if (cmd.tool === 'pen') return Array.isArray(cmd.points) && cmd.points.length >= 2;
+  const w = Math.abs((Number(cmd.x2) || 0) - (Number(cmd.x1) || 0));
+  const h = Math.abs((Number(cmd.y2) || 0) - (Number(cmd.y1) || 0));
+  if (cmd.tool === 'arrow') return Math.hypot(w, h) >= 6;
+  return w >= 3 && h >= 3;
+}
+
+function _vizPhiShotOnDown(s, ev) {
+  if (!s || !s.root) return;
+  if (ev.button != null && ev.button !== 0) return;
+  if (_vizPhiShotClosest(ev.target, '.viz-shot-toolbar')
+    || _vizPhiShotClosest(ev.target, '.viz-shot-text-input')
+    || _vizPhiShotClosest(ev.target, '.viz-shot-handle')) return;
+  ev.preventDefault();
+  const pt = _vizPhiShotPoint(ev);
+  if (s.text) _vizPhiShotTextCommit(s);
+  const sel = s.sel;
+  if (sel && _vizPhiShotInside(sel, pt)) {
+    if (s.tool === 'move') {
+      s.drag = {
+        kind: 'move',
+        startX: pt.x,
+        startY: pt.y,
+        origin: { x: sel.x, y: sel.y, w: sel.w, h: sel.h },
+      };
+      _vizPhiShotBindDrag(s);
+      return;
+    }
+    if (s.tool === 'text') {
+      _vizPhiShotTextStart(s, pt);
+      return;
+    }
+    const img = _vizPhiShotToImage(s, pt.x, pt.y);
+    // 线宽存图像坐标，但按当前显示比例折算：屏幕上恒约 3px，截图缩小后不会细成一条。
+    const perScreen = s.imgRect.h > 0 ? s.imgH / s.imgRect.h : 1;
+    const cmd = {
+      tool: s.tool, x1: img.x, y1: img.y, x2: img.x, y2: img.y,
+      color: s.color, width: Math.max(1, 3 * perScreen),
+    };
+    if (s.tool === 'pen') cmd.points = [{ x: img.x, y: img.y }];
+    s.drag = { kind: 'draw', cmd };
+    s.draft = cmd;
+    _vizPhiShotRender(s);
+    _vizPhiShotBindDrag(s);
+    return;
+  }
+  s.sel = null;
+  s.strokes = [];
+  s.draft = null;
+  s.selecting = true;
+  s.drag = { kind: 'select', startX: pt.x, startY: pt.y };
+  _vizPhiShotLayout(s);
+  _vizPhiShotBindDrag(s);
+}
+
+function _vizPhiShotOnHandleDown(s, ev, handle) {
+  if (!s || !s.sel) return;
+  if (ev.button != null && ev.button !== 0) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  if (s.text) _vizPhiShotTextCommit(s);
+  s.drag = {
+    kind: 'resize',
+    dir: String((handle.dataset && handle.dataset.dir) || 'se'),
+    origin: { x: s.sel.x, y: s.sel.y, w: s.sel.w, h: s.sel.h },
   };
-  script.onload = () => flush(null);
-  script.onerror = () => flush(new Error('标注组件加载失败'));
-  document.head.appendChild(script);
+  _vizPhiShotBindDrag(s);
 }
 
-function _vizPhiCloseEditor() {
-  const ed = _vizPhiEditor;
-  if (!ed) return;
-  _vizPhiEditor = null;
-  try { if (ed.ptro && typeof ed.ptro.hide === 'function') ed.ptro.hide(); } catch (e) { /* 已收 */ }
-  try { if (ed.overlay && ed.overlay.parentNode) ed.overlay.parentNode.removeChild(ed.overlay); } catch (e) { /* 已移 */ }
-  if (ed.onKey) document.removeEventListener('keydown', ed.onKey, true);
+function _vizPhiShotOnMove(s, ev) {
+  const d = s && s.drag;
+  if (!d) return;
+  const pt = _vizPhiShotPoint(ev);
+  if (d.kind === 'select') {
+    s.sel = vizPhiShotClampRect(vizPhiShotRect(d.startX, d.startY, pt.x, pt.y), s.limit);
+    _vizPhiShotLayout(s);
+    return;
+  }
+  if (d.kind === 'move') {
+    const dx = pt.x - d.startX;
+    const dy = pt.y - d.startY;
+    const x = Math.max(s.limit.x, Math.min(d.origin.x + dx, s.limit.x + s.limit.w - d.origin.w));
+    const y = Math.max(s.limit.y, Math.min(d.origin.y + dy, s.limit.y + s.limit.h - d.origin.h));
+    s.sel = { x, y, w: d.origin.w, h: d.origin.h };
+    _vizPhiShotLayout(s);
+    return;
+  }
+  if (d.kind === 'resize') {
+    const r = d.origin;
+    let x1 = r.x;
+    let y1 = r.y;
+    let x2 = r.x + r.w;
+    let y2 = r.y + r.h;
+    if (d.dir.indexOf('w') >= 0) x1 = Math.min(pt.x, x2 - VIZ_PHI_SHOT_MIN_SEL);
+    if (d.dir.indexOf('e') >= 0) x2 = Math.max(pt.x, x1 + VIZ_PHI_SHOT_MIN_SEL);
+    if (d.dir.indexOf('n') >= 0) y1 = Math.min(pt.y, y2 - VIZ_PHI_SHOT_MIN_SEL);
+    if (d.dir.indexOf('s') >= 0) y2 = Math.max(pt.y, y1 + VIZ_PHI_SHOT_MIN_SEL);
+    const clamped = vizPhiShotClampRect({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 }, s.limit);
+    if (clamped && clamped.w >= VIZ_PHI_SHOT_MIN_SEL && clamped.h >= VIZ_PHI_SHOT_MIN_SEL) {
+      s.sel = clamped;
+      _vizPhiShotLayout(s);
+    }
+    return;
+  }
+  if (d.kind === 'draw') {
+    const img = _vizPhiShotToImage(s, pt.x, pt.y);
+    const cmd = d.cmd;
+    cmd.x2 = img.x;
+    cmd.y2 = img.y;
+    if (cmd.tool === 'pen') {
+      const points = cmd.points;
+      const last = points[points.length - 1];
+      if (!last || Math.abs(last.x - img.x) + Math.abs(last.y - img.y) > 0.5) points.push(img);
+    }
+    s.draft = cmd;
+    _vizPhiShotRender(s);
+  }
 }
 
-function _vizPhiOpenEditor(mount, shot, replaceIdx) {
+function _vizPhiShotOnUp(s) {
+  const d = s && s.drag;
+  if (!d) return;
+  _vizPhiShotUnbindDrag(s);
+  s.drag = null;
+  if (d.kind === 'select') {
+    s.selecting = false;
+    if (s.sel && s.sel.w >= VIZ_PHI_SHOT_MIN_SEL && s.sel.h >= VIZ_PHI_SHOT_MIN_SEL) {
+      s.strokes = [];
+      s.draft = null;
+      s.tool = 'move';
+      _vizPhiShotLayout(s);
+    } else {
+      s.sel = null;
+      s.strokes = [];
+      s.draft = null;
+      _vizPhiShotLayout(s);
+    }
+    return;
+  }
+  if (d.kind === 'draw') {
+    const cmd = d.cmd;
+    s.draft = null;
+    if (_vizPhiShotCmdValid(cmd)) {
+      s.strokes.push(cmd);
+      _vizPhiShotRender(s);
+      _vizPhiShotSyncTools(s);
+    } else {
+      _vizPhiShotRender(s);
+    }
+  }
+}
+
+function _vizPhiShotBindDrag(s) {
+  if (!s || !s.drag) return;
+  _vizPhiShotUnbindDrag(s);
+  const move = (ev) => _vizPhiShotOnMove(s, ev);
+  const up = (ev) => {
+    _vizPhiShotUnbindDrag(s);
+    _vizPhiShotOnUp(s, ev);
+  };
+  const cancel = () => {
+    _vizPhiShotUnbindDrag(s);
+    s.drag = null;
+    s.draft = null;
+    s.selecting = false;
+    _vizPhiShotLayout(s);
+  };
+  s.drag.listeners = { move, up, cancel };
+  window.addEventListener('pointermove', move, { passive: false });
+  window.addEventListener('pointerup', up, { once: true });
+  window.addEventListener('pointercancel', cancel, { once: true });
+}
+
+function _vizPhiShotUnbindDrag(s) {
+  const d = s && s.drag;
+  const listeners = d && d.listeners;
+  if (!listeners) return;
+  window.removeEventListener('pointermove', listeners.move);
+  window.removeEventListener('pointerup', listeners.up);
+  window.removeEventListener('pointercancel', listeners.cancel);
+  d.listeners = null;
+}
+
+function _vizPhiShotOnToolbar(s, ev) {
+  const target = ev.target && ev.target.closest ? ev.target.closest('button') : null;
+  if (!target) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  const tool = String((target.dataset && target.dataset.tool) || '');
+  if (tool) {
+    if (s.text) _vizPhiShotTextCommit(s);
+    s.tool = VIZ_PHI_SHOT_TOOLS.indexOf(tool) >= 0 ? tool : 'move';
+    _vizPhiShotSyncTools(s);
+    _vizPhiShotRender(s);
+    return;
+  }
+  const color = String((target.dataset && target.dataset.color) || '');
+  if (color) {
+    s.color = color;
+    if (s.text) s.text.input.style.color = color;
+    _vizPhiShotSyncTools(s);
+    return;
+  }
+  const act = String((target.dataset && target.dataset.act) || '');
+  if (act === 'undo') { _vizPhiShotUndo(s); return; }
+  if (act === 'copy') { _vizPhiShotCopy(s); return; }
+  if (act === 'done') { _vizPhiShotDone(s); return; }
+  if (act === 'cancel') _vizPhiShotClose(true);
+}
+
+function _vizPhiShotOnKey(s, ev) {
+  if (!s || _vizPhiShotSession !== s) return;
+  if (s.text && s.text.input === ev.target) return;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    ev.stopPropagation();
+    _vizPhiShotClose(true);
+    return;
+  }
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    _vizPhiShotDone(s);
+    return;
+  }
+  if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
+    const key = String(ev.key || '').toLowerCase();
+    if (key === 'c' && s.sel) {
+      ev.preventDefault();
+      _vizPhiShotCopy(s);
+      return;
+    }
+    if (key === 'z') {
+      ev.preventDefault();
+      _vizPhiShotUndo(s);
+    }
+  }
+}
+
+function _vizPhiShotTextStart(s, pt) {
+  if (!s || !s.sel) return;
+  _vizPhiShotTextCommit(s);
+  const input = document.createElement('textarea');
+  input.className = 'viz-shot-text-input';
+  input.rows = 1;
+  input.spellcheck = false;
+  input.style.left = Math.round(pt.x) + 'px';
+  input.style.top = Math.round(pt.y) + 'px';
+  input.style.color = s.color;
+  s.root.appendChild(input);
+  const text = { input, x: pt.x, y: pt.y };
+  s.text = text;
+  const grow = () => {
+    input.style.height = '20px';
+    input.style.height = Math.max(20, input.scrollHeight) + 'px';
+    input.style.width = Math.max(96, Math.min(320, (input.scrollWidth || 0) + 12)) + 'px';
+  };
+  input.addEventListener('input', grow);
+  input.addEventListener('keydown', (ev) => {
+    ev.stopPropagation();
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      _vizPhiShotTextCancel(s);
+      return;
+    }
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      _vizPhiShotTextCommit(s);
+    }
+  });
+  input.addEventListener('blur', () => {
+    if (s.text === text) _vizPhiShotTextCommit(s);
+  });
+  grow();
+  window.setTimeout(() => { try { input.focus(); } catch (e) { /* 已关闭 */ } }, 0);
+}
+
+function _vizPhiShotTextCommit(s) {
+  if (!s || !s.text) return;
+  const text = s.text;
+  s.text = null;
+  const value = String(text.input.value || '');
+  try { if (text.input.parentNode) text.input.parentNode.removeChild(text.input); } catch (e) { /* 已移除 */ }
+  if (!value.trim() || !s.sel) return;
+  const img = _vizPhiShotToImage(s, text.x, text.y);
+  const sy = s.imgRect.h > 0 ? s.imgH / s.imgRect.h : 1;
+  s.strokes.push({
+    tool: 'text',
+    x: img.x,
+    y: img.y,
+    text: value,
+    color: s.color,
+    size: 16 * sy,
+  });
+  _vizPhiShotRender(s);
+  _vizPhiShotSyncTools(s);
+}
+
+function _vizPhiShotTextCancel(s) {
+  if (!s || !s.text) return;
+  const text = s.text;
+  s.text = null;
+  try { if (text.input.parentNode) text.input.parentNode.removeChild(text.input); } catch (e) { /* 已移除 */ }
+}
+
+function _vizPhiShotCopy(s) {
+  if (!s || !s.sel) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotFlatten(s, 4096);
+  if (!canvas) { _vizPhiShotToast('截图生成失败，请重试'); return; }
+  const download = () => {
+    try {
+      const a = document.createElement('a');
+      a.href = canvas.toDataURL('image/png');
+      a.download = 'phymathia-shot-' + Date.now() + '.png';
+      document.body.appendChild(a);
+      a.click();
+      if (a.parentNode) a.parentNode.removeChild(a);
+      _vizPhiShotToast('已下载截图');
+    } catch (e) { _vizPhiShotToast('复制失败'); }
+  };
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard
+      && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
+      const blobPromise = new Promise((resolve, reject) => {
+        try {
+          canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error('encode')); }, 'image/png');
+        } catch (e) { reject(e); }
+      });
+      navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })]).then(() => {
+        _vizPhiShotToast('已复制，可粘贴到别处');
+      }, download);
+      return;
+    }
+  } catch (e) { /* 落到下载 */ }
+  download();
+}
+
+function _vizPhiShotDone(s) {
+  if (!s || !s.sel) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotFlatten(s, VIZ_PHI_SHOT_MAX_EDGE);
+  if (!canvas) { _vizPhiShotToast('截图生成失败，请重试'); return; }
+  let dataUrl = canvas.toDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY);
+  if (dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) dataUrl = canvas.toDataURL('image/jpeg', 0.55);
+  if (!/^data:image\/jpeg;base64,/.test(dataUrl) || dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) {
+    _vizPhiShotToast('截图太大，换个小一点的区域再试');
+    return;
+  }
+  const st = s.st;
+  const replaceIdx = s.replaceIdx;
+  const source = s.source;
+  _vizPhiShotClose(false);
+  _vizPhiAddShot(st, { dataUrl, width: canvas.width, height: canvas.height, source }, replaceIdx);
+}
+
+function _vizPhiShotClose(cancelled) {
+  const s = _vizPhiShotSession;
+  if (!s) return;
+  _vizPhiShotSession = null;
+  try {
+    if (s.image) {
+      s.image.onload = null;
+      s.image.onerror = null;
+    }
+  } catch (e) { /* 已释放 */ }
+  if (s.text) {
+    const text = s.text;
+    s.text = null;
+    try { if (text.input.parentNode) text.input.parentNode.removeChild(text.input); } catch (e) { /* 已移除 */ }
+  }
+  _vizPhiShotUnbindDrag(s);
+  if (s.onResize) {
+    try { window.removeEventListener('resize', s.onResize); } catch (e) { /* 已移除 */ }
+    s.onResize = null;
+  }
+  if (s.toastTimer) {
+    window.clearTimeout(s.toastTimer);
+    s.toastTimer = 0;
+  }
+  if (s.onKey) {
+    try { document.removeEventListener('keydown', s.onKey, true); } catch (e) { /* 已移除 */ }
+    s.onKey = null;
+  }
+  try { if (s.root && s.root.parentNode) s.root.parentNode.removeChild(s.root); } catch (e) { /* 已移除 */ }
+  s.root = null;
+  if (cancelled && typeof s.onCancel === 'function') {
+    try { s.onCancel(); } catch (e) { /* 单个回调失败不连带 */ }
+  }
+}
+
+function _vizPhiShotOpen(mount, shot, replaceIdx, useAnchor) {
   if (!mount || !shot) return;
   const st = _vizPhiState(mount.vizId);
   _vizPhiActiveMount = mount;
-  _vizPhiCloseEditor();
-  const overlay = document.createElement('div');
-  overlay.className = 'viz-phi-annot-overlay';
-  overlay.innerHTML = ''
-    + '<div class="viz-phi-annot-window" role="dialog" aria-label="截图标注">'
-    + '<div class="viz-phi-annot-head">'
-    + '<span class="viz-phi-annot-title">截图标注</span>'
-    + '<span class="viz-phi-annot-hint">画框 / 箭头 / 文字后点右上保存</span>'
-    + '<button type="button" class="viz-phi-annot-cancel">取消</button>'
-    + '</div>'
-    + '<div class="viz-phi-annot-host"></div>'
-    + '</div>';
-  document.body.appendChild(overlay);
-  const host = overlay.querySelector('.viz-phi-annot-host');
-  host.id = 'vizPhiAnnotHost_' + Date.now().toString(36);
-  const onKey = (ev) => {
-    if (ev.key !== 'Escape') return;
-    ev.preventDefault();
-    ev.stopPropagation();
-    _vizPhiCloseEditor();
+  _vizPhiShotClose(false);
+  const s = {
+    mount,
+    st,
+    replaceIdx: Number.isInteger(Number(replaceIdx)) ? Number(replaceIdx) : -1,
+    source: shot.source === 'paste' ? 'paste' : 'auto',
+    useAnchor: !!useAnchor,
+    imgW: Math.max(1, Number(shot.width) || 1),
+    imgH: Math.max(1, Number(shot.height) || 1),
+    anchor: null,
+    imgRect: null,
+    limit: null,
+    sel: null,
+    selecting: false,
+    tool: 'move',
+    color: VIZ_PHI_SHOT_COLORS[0],
+    strokes: [],
+    draft: null,
+    drag: null,
+    text: null,
+    image: null,
+    base: null,
+    root: null,
+    dims: null,
+    selBox: null,
+    canvas: null,
+    sizeTag: null,
+    hint: null,
+    toolbar: null,
+    undoBtn: null,
+    toast: null,
+    toastTimer: 0,
+    handles: [],
+    onKey: null,
+    onResize: null,
   };
-  document.addEventListener('keydown', onKey, true);
-  overlay.querySelector('.viz-phi-annot-cancel').addEventListener('click', () => _vizPhiCloseEditor());
-  const ed = { overlay, host, ptro: null, onKey };
-  _vizPhiEditor = ed;
-  _vizPhiEnsurePainterro(() => {
-    if (_vizPhiEditor !== ed) return;
-    let ptro = null;
+  if (useAnchor) {
+    const ctx = _vizPhiResolveMount(mount);
+    const iframe = (ctx && ctx.iframe) || mount.iframe || null;
     try {
-      ptro = window.Painterro({
-        id: host.id,
-        hiddenTools: VIZ_PHI_PAINTERRO_HIDDEN,
-        defaultTool: 'rect',
-        saveHandler: (image, done) => {
-          let dataUrl = '';
-          try { dataUrl = image.asDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY); } catch (e) { dataUrl = ''; }
-          try { done(true); } catch (e) { /* 关闭失败也要收尾 */ }
-          // 不能在这里同步移除标注窗：saveHandler 还在 Painterro 的 save 工具栈上，
-          // 它随后会 closeActiveTool + setActiveTool(defaultTool) 回切到 rect，并往
-          // 工具条里重新绑控件；DOM 先被删掉就会 getElementById 拿到 null
-          // （第 4 期真机踩到：TypeError: Cannot set properties of null (setting 'onclick')）。
-          // 延到下一轮事件循环再收，done(true) 已经把编辑器隐藏了。
-          window.setTimeout(() => { if (_vizPhiEditor === ed) _vizPhiCloseEditor(); }, 0);
-          if (!dataUrl) {
-            _vizPhiAssistantNotice(st, '标注图导出失败，请重试。', 'notice');
-            return;
-          }
-          _vizPhiAddShot(st, {
-            dataUrl,
-            width: shot.width,
-            height: shot.height,
-            source: shot.source,
-          }, replaceIdx);
-        },
-      });
+      const rect = iframe && iframe.getBoundingClientRect ? iframe.getBoundingClientRect() : null;
+      if (rect && rect.width > 0 && rect.height > 0) {
+        s.anchor = { x: rect.left, y: rect.top, w: rect.width, h: rect.height };
+      }
+    } catch (e) { s.anchor = null; }
+  }
+  const image = new Image();
+  s.image = image;
+  image.onload = () => {
+    if (_vizPhiShotSession !== s) return;
+    try {
+      s.imgW = Math.max(1, image.naturalWidth || s.imgW);
+      s.imgH = Math.max(1, image.naturalHeight || s.imgH);
+      s.base = document.createElement('canvas');
+      s.base.width = s.imgW;
+      s.base.height = s.imgH;
+      const bctx = s.base.getContext('2d');
+      if (!bctx) throw new Error('canvas');
+      bctx.drawImage(image, 0, 0, s.imgW, s.imgH);
+      _vizPhiShotBuild(s);
     } catch (e) {
-      ptro = null;
+      _vizPhiShotClose(false);
+      _vizPhiAssistantNotice(st, '截图载入失败，可以直接按 Ctrl+V 把截图粘贴到对话窗。', 'notice');
     }
-    if (!ptro) {
-      if (_vizPhiEditor === ed) _vizPhiCloseEditor();
-      _vizPhiAssistantNotice(st, '标注组件启动失败，可以直接把截图粘贴到对话窗再试。', 'notice');
-      return;
-    }
-    ed.ptro = ptro;
-    try { ptro.show(String(shot.dataUrl)); } catch (e) { _vizPhiCloseEditor(); }
-  }, (err) => {
-    if (_vizPhiEditor === ed) _vizPhiCloseEditor();
-    _vizPhiAssistantNotice(st, '截图标注组件加载失败（' + vizPhiClamp((err && err.message) || err, 120)
-      + '），可以直接按 Ctrl+V 把截图粘贴到对话窗。', 'notice');
-  });
+  };
+  image.onerror = () => {
+    if (_vizPhiShotSession !== s) return;
+    _vizPhiShotClose(false);
+    _vizPhiAssistantNotice(st, '截图载入失败，可以直接按 Ctrl+V 把截图粘贴到对话窗。', 'notice');
+  };
+  _vizPhiShotSession = s;
+  image.src = String(shot.dataUrl || '');
 }
 
 // ===== 运行错误 =====
@@ -3548,7 +4417,7 @@ function _vizPhiOnMessage(ev) {
       _vizPhiAssistantNotice(st, '截图已附加，可点缩略图再标注。', 'notice');
       return;
     }
-    _vizPhiOpenEditor(target, shot, -1);
+    _vizPhiShotOpen(target, shot, -1, true);
     return;
   }
   if (d.op === 'shot-error') {
