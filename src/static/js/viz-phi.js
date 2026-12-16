@@ -31,6 +31,7 @@ const VIZ_PHI_MAX_HTML = 48000;
 const VIZ_PHI_MAX_CHIPS = 5;        // 一张卡同时挂的元素标签上限
 const VIZ_PHI_MAX_MESSAGES = 40;    // 每个会话的消息上限（只留最近）
 const VIZ_PHI_MAX_THREADS = 12;     // 每张图最多保留的会话数（超出删最旧的非当前）
+const VIZ_PHI_MAX_THREAD_TITLE = 30;    // 会话改名长度上限（与主页面 Φ 会话一致）
 const VIZ_PHI_MAX_HISTORY_MSG = 4000;   // 同会话历史里单条助手消息字符上限
 const VIZ_PHI_MAX_HISTORY_CHARS = 20000; // 同会话历史总预算（从新到旧累加）
 const VIZ_PHI_MAX_ERRORS = 20;      // 运行错误去重后上限
@@ -103,6 +104,13 @@ function vizPhiThreadTitle(text) {
   const clean = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
   if (!clean) return '新会话';
   return clean.length > 16 ? clean.slice(0, 16) + '…' : clean;
+}
+
+// 会话改名口径（纯函数，冒烟直测）：压缩空白、去首尾、截 30 字符；空串返回 ''
+// （调用方按「取消改名」保留旧标题，不把会话名改成空）。
+function vizPhiThreadRenameTitle(text) {
+  const clean = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  return clean.slice(0, VIZ_PHI_MAX_THREAD_TITLE);
 }
 
 function _vizPhiScopeKey(vizId, scope) {
@@ -1204,6 +1212,7 @@ function _vizPhiCreateThread(title) {
   return {
     id: _vizPhiNewThreadId(),
     title: title || '新会话',
+    titleCustom: false,
     at: now,
     updatedAt: now,
     messages: [],
@@ -1264,7 +1273,7 @@ function _vizPhiPushMessage(st, thread, msg) {
   while (thread.messages.length > VIZ_PHI_MAX_MESSAGES) thread.messages.shift();
   thread.updatedAt = Date.now();
   if (!thread.at) thread.at = thread.updatedAt;
-  if (msg.role === 'user' && (!thread.title || thread.title === '新会话')) {
+  if (msg.role === 'user' && !thread.titleCustom && (!thread.title || thread.title === '新会话')) {
     thread.title = vizPhiThreadTitle(msg.text);
   }
   return msg;
@@ -1309,6 +1318,7 @@ function _vizPhiNormalizeStored(data) {
       out.threads.push({
         id: String(raw.id || '') || _vizPhiNewThreadId(),
         title: String(raw.title || '').trim() || _vizPhiTitleFromMessages(messages),
+        titleCustom: !!raw.titleCustom,
         at: Number(raw.at) || 0,
         updatedAt: Number(raw.updatedAt) || Number(raw.at) || 0,
         messages,
@@ -1323,6 +1333,7 @@ function _vizPhiNormalizeStored(data) {
     out.threads.push({
       id: 't_default',
       title: _vizPhiTitleFromMessages(messages),
+      titleCustom: false,
       at: 0,
       updatedAt: 0,
       messages,
@@ -1402,6 +1413,7 @@ function _vizPhiState(vizId) {
     petMode: 'idle',
     celebrateTimer: 0,
     editing: null,        // 仅内存：{ threadId, msgId }
+    renamingThreadId: '', // 仅内存：会话列表里正在改名的会话 id
     sourceHint: '',       // 仅内存：上次答疑源码被省略时的提示文案
     _msgSeq: 0,
   };
@@ -1452,6 +1464,7 @@ function _vizPhiSaveState(st) {
     const threads = (Array.isArray(st.threads) ? st.threads : []).slice(0, VIZ_PHI_MAX_THREADS).map((t) => ({
       id: String((t && t.id) || ''),
       title: String((t && t.title) || '').trim() || _vizPhiTitleFromMessages(t && t.messages),
+      titleCustom: !!(t && t.titleCustom),
       at: Number(t && t.at) || 0,
       updatedAt: Number(t && t.updatedAt) || Number(t && t.at) || 0,
       messages: (Array.isArray(t && t.messages) ? t.messages : [])
@@ -1777,6 +1790,7 @@ function _vizPhiBindMount(mount) {
     if (target.closest('.viz-phi-fold')) { _vizPhiToggleCollapse(mount); return; }
     if (target.closest('.viz-phi-sessions')) { _vizPhiToggleThreadList(mount); return; }
     if (target.closest('.viz-phi-new')) { _vizPhiNewThread(mount); return; }
+    if (target.closest('.viz-phi-thread-rename-input')) return;
     if (target.closest('.viz-phi-edit-cancel')) { _vizPhiCancelEdit(mount); return; }
     if (target.closest('.viz-phi-send')) { _vizPhiSubmit(mount); return; }
     if (target.closest('.viz-phi-stop')) { _vizPhiStop(); return; }
@@ -1785,6 +1799,25 @@ function _vizPhiBindMount(mount) {
     if (target.closest('.viz-phi-undo')) { _vizPhiUndo(mount); return; }
     if (target.closest('.viz-phi-error-fix')) { _vizPhiAskFix(mount); return; }
     if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(mount); return; }
+    const threadRename = target.closest('.viz-phi-thread-rename');
+    if (threadRename) {
+      const tid = threadRename.dataset ? String(threadRename.dataset.threadId || '') : '';
+      const row = threadRename.closest('.viz-phi-thread-row');
+      _vizPhiStartThreadRename(mount, tid || (row && row.dataset ? String(row.dataset.threadId || '') : ''));
+      return;
+    }
+    const threadRenameOk = target.closest('.viz-phi-thread-rename-ok');
+    if (threadRenameOk) {
+      const row = threadRenameOk.closest('.viz-phi-thread-row');
+      const input = row && row.querySelector ? row.querySelector('.viz-phi-thread-rename-input') : null;
+      const tid = threadRenameOk.dataset ? String(threadRenameOk.dataset.threadId || '') : '';
+      _vizPhiCommitThreadRename(mount, tid || (row && row.dataset ? String(row.dataset.threadId || '') : ''), input ? input.value : '');
+      return;
+    }
+    if (target.closest('.viz-phi-thread-rename-cancel')) {
+      _vizPhiCancelThreadRename(mount);
+      return;
+    }
     const threadDel = target.closest('.viz-phi-thread-del');
     if (threadDel) {
       const tid = threadDel.dataset ? String(threadDel.dataset.threadId || '') : '';
@@ -2390,7 +2423,10 @@ function _vizPhiRelTime(ts) {
 }
 
 function _vizPhiClearEditing(st) {
-  if (st) st.editing = null;
+  if (st) {
+    st.editing = null;
+    st.renamingThreadId = '';
+  }
   if (!st) return;
   _vizPhiMountsOf(st.vizId).forEach((m) => {
     if (!m || !m.input) return;
@@ -2424,6 +2460,47 @@ function _vizPhiNewThread(mount) {
   _vizPhiClearEditing(st);
   _vizPhiMountsOf(st.vizId).forEach((m) => { if (m) m.view = 'chat'; });
   _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiStartThreadRename(mount, threadId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const id = String(threadId || '');
+  if (!id || !st.threads.some((t) => t && t.id === id)) return;
+  st.renamingThreadId = id;
+  _vizPhiRenderAll(st);
+  const input = mount.threadList && mount.threadList.querySelector
+    ? mount.threadList.querySelector('.viz-phi-thread-rename-input') : null;
+  if (input && typeof input.focus === 'function') {
+    try {
+      input.focus();
+      if (typeof input.select === 'function') input.select();
+    } catch (e) { /* 合成环境 */ }
+  }
+}
+
+function _vizPhiCommitThreadRename(mount, threadId, value) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const id = String(threadId || '');
+  const thread = st.threads.find((t) => t && t.id === id);
+  if (st.renamingThreadId === id) st.renamingThreadId = '';
+  if (!thread) { _vizPhiRenderAll(st); return; }
+  const prev = String(thread.title || '').trim() || _vizPhiTitleFromMessages(thread.messages);
+  const next = vizPhiThreadRenameTitle(value);
+  if (next && next !== prev) {
+    thread.title = next;
+    thread.titleCustom = true;
+    _vizPhiSaveState(st);
+  }
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiCancelThreadRename(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  st.renamingThreadId = '';
   _vizPhiRenderAll(st);
 }
 
@@ -2461,6 +2538,7 @@ function _vizPhiDeleteThread(mount, threadId) {
     });
     st.activeThreadId = best.id;
   }
+  if (st.renamingThreadId === id) st.renamingThreadId = '';
   if (wasActive || (st.editing && st.editing.threadId === id)) {
     _vizPhiClearEditing(st);
     st.sourceHint = '';
@@ -2507,6 +2585,7 @@ function _vizPhiStartEdit(mount, msgId) {
   const msg = (thread.messages || []).find((m) => m && m.id === id);
   if (!msg || msg.role !== 'user') return;
   st.editing = { threadId: thread.id, msgId: msg.id };
+  st.renamingThreadId = '';
   _vizPhiActiveMount = mount;
   _vizPhiMountsOf(st.vizId).forEach((m) => {
     if (!m) return;
@@ -2640,7 +2719,7 @@ async function _vizPhiSubmitEdit(mount, st, thread, text) {
   target.id = target.id || _vizPhiNewMsgId(st);
   delete target._before;
   thread.messages = thread.messages.slice(0, plan.removeFrom).concat(target);
-  if (wasFirstUser) thread.title = vizPhiThreadTitle(target.text);
+  if (wasFirstUser && !thread.titleCustom) thread.title = vizPhiThreadTitle(target.text);
   thread.updatedAt = Date.now();
   st.editing = null;
   _vizPhiMountsOf(st.vizId).forEach((m) => {
@@ -2704,31 +2783,90 @@ function _vizPhiRenderThreadList(mount, st) {
     const tb = Number(b && b.updatedAt) || Number(b && b.at) || 0;
     return tb - ta;
   });
+  if (st.renamingThreadId && !threads.some((t) => t && t.id === st.renamingThreadId)) {
+    st.renamingThreadId = '';
+  }
   threads.forEach((t) => {
     if (!t) return;
+    const tid = String(t.id || '');
+    const titleText = String(t.title || '').trim() || _vizPhiTitleFromMessages(t.messages);
+    const isRenaming = !!st.renamingThreadId && st.renamingThreadId === tid;
     const row = document.createElement('div');
-    row.className = 'viz-phi-thread-row' + (t.id === st.activeThreadId ? ' active' : '');
-    row.dataset.threadId = String(t.id || '');
+    row.className = 'viz-phi-thread-row' + (tid === st.activeThreadId ? ' active' : '')
+      + (isRenaming ? ' renaming' : '');
+    row.dataset.threadId = tid;
+    if (isRenaming) {
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'viz-phi-thread-rename-input';
+      input.maxLength = VIZ_PHI_MAX_THREAD_TITLE;
+      input.value = titleText;
+      input.placeholder = '会话名';
+      input.setAttribute('aria-label', '会话名');
+      const finish = (ok) => {
+        if (st.renamingThreadId !== tid) return;
+        if (ok) _vizPhiCommitThreadRename(mount, tid, input.value);
+        else _vizPhiCancelThreadRename(mount);
+      };
+      input.addEventListener('keydown', (ev) => {
+        if (ev.isComposing || ev.keyCode === 229) return;
+        if (ev.key === 'Enter') { ev.preventDefault(); finish(true); }
+        else if (ev.key === 'Escape') { ev.preventDefault(); finish(false); }
+      });
+      input.addEventListener('blur', () => finish(true));
+      const ok = document.createElement('button');
+      ok.type = 'button';
+      ok.className = 'viz-phi-thread-rename-ok';
+      ok.dataset.threadId = tid;
+      ok.title = '保存';
+      ok.setAttribute('aria-label', '保存');
+      _vizPhiSetBtnIcon(ok, 'check', '✓');
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.className = 'viz-phi-thread-rename-cancel';
+      cancel.dataset.threadId = tid;
+      cancel.title = '取消';
+      cancel.setAttribute('aria-label', '取消');
+      _vizPhiSetBtnIcon(cancel, 'close', '×');
+      // 按下按钮时别让输入框先失焦触发 blur 保存/重渲染，否则「取消」会被吃成保存。
+      [ok, cancel].forEach((btn) => btn.addEventListener('mousedown', (ev) => ev.preventDefault()));
+      row.appendChild(input);
+      row.appendChild(ok);
+      row.appendChild(cancel);
+      wrap.appendChild(row);
+      return;
+    }
     const main = document.createElement('div');
     main.className = 'viz-phi-thread-main';
     const title = document.createElement('div');
     title.className = 'viz-phi-thread-title';
-    title.textContent = String(t.title || '').trim() || _vizPhiTitleFromMessages(t.messages);
+    title.textContent = titleText;
     const meta = document.createElement('div');
     meta.className = 'viz-phi-thread-meta';
     const count = Array.isArray(t.messages) ? t.messages.length : 0;
     meta.textContent = _vizPhiRelTime(Number(t.updatedAt) || Number(t.at) || Date.now()) + ' · ' + count + ' 条';
     main.appendChild(title);
     main.appendChild(meta);
+    const acts = document.createElement('div');
+    acts.className = 'viz-phi-thread-acts';
+    const ren = document.createElement('button');
+    ren.type = 'button';
+    ren.className = 'viz-phi-thread-rename';
+    ren.dataset.threadId = tid;
+    ren.title = '重命名会话';
+    ren.setAttribute('aria-label', '重命名会话');
+    _vizPhiSetBtnIcon(ren, 'pencil', '✎');
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'viz-phi-thread-del';
-    del.dataset.threadId = String(t.id || '');
+    del.dataset.threadId = tid;
     del.title = '删除会话';
     del.setAttribute('aria-label', '删除会话');
     del.textContent = '×';
+    acts.appendChild(ren);
+    acts.appendChild(del);
     row.appendChild(main);
-    row.appendChild(del);
+    row.appendChild(acts);
     wrap.appendChild(row);
   });
 }
@@ -2781,6 +2919,9 @@ function _vizPhiRenderMessages(mount, st) {
     const row = document.createElement('div');
     row.className = 'viz-phi-msg ' + (msg.role === 'user' ? 'user' : 'assistant') + (msg.kind === 'error' ? ' error' : '') + (msg.kind === 'notice' ? ' notice' : '');
     if (msg.id) row.dataset.msgId = String(msg.id);
+    // 气泡与悬停操作拆成兄弟节点：操作钮在气泡外侧（不压在气泡/正文上）。
+    const bubble = document.createElement('div');
+    bubble.className = 'viz-phi-msg-bubble';
     const text = document.createElement('div');
     text.className = 'viz-phi-msg-text';
     if (msg.role === 'assistant' && msg.kind !== 'notice' && msg.kind !== 'error' && !msg.streaming) {
@@ -2793,7 +2934,7 @@ function _vizPhiRenderMessages(mount, st) {
     } else {
       text.textContent = String(msg.text || '');
     }
-    row.appendChild(text);
+    bubble.appendChild(text);
     if (msg.role === 'user' && Array.isArray(msg.chips) && msg.chips.length) {
       const tags = document.createElement('div');
       tags.className = 'viz-phi-msg-chips';
@@ -2803,7 +2944,7 @@ function _vizPhiRenderMessages(mount, st) {
         tag.textContent = (c.tagName || 'ELEMENT') + (c.text ? ' · ' + c.text : '');
         tags.appendChild(tag);
       });
-      row.appendChild(tags);
+      bubble.appendChild(tags);
     }
     if (msg.role === 'user' && Array.isArray(msg.shots) && msg.shots.length) {
       const tags = document.createElement('div');
@@ -2812,8 +2953,9 @@ function _vizPhiRenderMessages(mount, st) {
       tag.className = 'viz-phi-msg-chip viz-phi-msg-shot';
       tag.textContent = '截图 ×' + msg.shots.length;
       tags.appendChild(tag);
-      row.appendChild(tags);
+      bubble.appendChild(tags);
     }
+    row.appendChild(bubble);
     const acts = document.createElement('div');
     acts.className = 'viz-phi-msg-acts';
     let actCount = 0;
@@ -3452,6 +3594,7 @@ function _vizPhiOnStorage(ev) {
     try { parsed = _vizPhiNormalizeStored(ev.newValue ? JSON.parse(ev.newValue) : null); } catch (e) { return; }
     // 只同步会话线程与当前会话；本页的 chips/errors/ui/undoStack/attachments 保持内存口径。
     st.threads = parsed.threads;
+    st.renamingThreadId = '';
     if (parsed.active && st.threads.some((t) => t && t.id === parsed.active)) {
       st.activeThreadId = parsed.active;
     } else if (!st.threads.some((t) => t && t.id === st.activeThreadId)) {

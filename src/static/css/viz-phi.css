@@ -266,32 +266,61 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   gap: 8px;
 }
 .viz-phi-msgs[hidden] { display: none; }
+/* 消息行＝气泡＋外侧操作列（2026-12-16 修正：操作钮不再绝对定位压在气泡上）。
+   用户消息气泡靠右、操作列在气泡左侧；助手消息气泡占满、操作列在右侧竖排，
+   保持气泡正文不被遮挡。 */
 .viz-phi-msg {
-  position: relative;
-  border-radius: var(--r-md);
-  padding: 7px 9px;
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  max-width: 100%;
   font-size: var(--fs-md);
   line-height: 1.6;
   word-break: break-word;
+}
+.viz-phi-msg.user {
+  flex-direction: row-reverse;
+  align-self: flex-end;
+  max-width: 92%;
+}
+.viz-phi-msg.assistant { align-self: stretch; }
+.viz-phi-msg-bubble {
+  min-width: 0;
+  max-width: 100%;
+  border-radius: var(--r-md);
+  padding: 7px 9px;
+}
+.viz-phi-msg.user .viz-phi-msg-bubble {
+  background: var(--viz-btn-bg);
+  border: 1px solid var(--viz-btn-border);
+}
+.viz-phi-msg.assistant .viz-phi-msg-bubble {
+  flex: 1 1 auto;
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+}
+.viz-phi-msg.notice .viz-phi-msg-bubble {
+  border-style: dashed;
+  color: var(--text-secondary);
+}
+.viz-phi-msg.error .viz-phi-msg-bubble {
+  background: var(--danger-bg);
+  border-color: var(--danger-border);
+  color: var(--danger-fg);
 }
 /* 消息悬停操作（2026-12-16 编辑/复制/重新生成）：桌面悬停才露出，触屏
    （@media (hover: none)）常驻低对比显示（见下方媒体查询）。动作区纯图标，
    文字走 title/aria-label，口径同输入区动作钮。 */
 .viz-phi-msg-acts {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  display: inline-flex;
+  flex: none;
+  display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 2px;
-  padding: 1px;
-  border-radius: var(--r-sm);
-  border: 1px solid var(--border);
-  background: var(--surface-1);
   opacity: 0;
   pointer-events: none;
   transition: opacity var(--dur-base) var(--ease-out);
-  z-index: 1;
 }
 .viz-phi-msg:hover .viz-phi-msg-acts,
 .viz-phi-msg:focus-within .viz-phi-msg-acts {
@@ -370,7 +399,16 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   font-size: var(--fs-2xs);
   color: var(--text-secondary);
 }
-.viz-phi-thread-del {
+.viz-phi-thread-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+.viz-phi-thread-rename,
+.viz-phi-thread-del,
+.viz-phi-thread-rename-ok,
+.viz-phi-thread-rename-cancel {
   width: 22px;
   height: 22px;
   display: inline-flex;
@@ -386,10 +424,41 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   cursor: pointer;
   flex: none;
 }
-.viz-phi-thread-del:hover {
+.viz-phi-thread-rename svg,
+.viz-phi-thread-rename-ok svg,
+.viz-phi-thread-rename-cancel svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+.viz-phi-thread-rename:hover,
+.viz-phi-thread-rename-ok:hover {
+  background: var(--viz-btn-bg);
+  color: var(--accent);
+}
+.viz-phi-thread-del:hover,
+.viz-phi-thread-rename-cancel:hover {
   background: var(--danger-bg);
   color: var(--danger-fg);
 }
+/* 会话行内改名（2026-12-16）：输入框占满主区，右侧保存/取消两枚纯图标钮。 */
+.viz-phi-thread-row.renaming {
+  cursor: default;
+  border-color: var(--accent);
+  background: var(--viz-btn-bg);
+}
+.viz-phi-thread-rename-input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--accent);
+  background: var(--field-bg);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+.viz-phi-thread-rename-input:focus { border-color: var(--accent); }
 /* 编辑态细条与源码提示行（2026-12-16）：都在输入区上方，一两行内不抢空间；
    提示条不落盘、空态不显示（由 viz-phi.js 控制 hidden）。 */
 .viz-phi-edit-bar,
@@ -424,27 +493,6 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 .viz-phi-edit-cancel:hover {
   background: var(--viz-btn-bg);
   color: var(--text-primary);
-}
-.viz-phi-msg.user {
-  background: var(--viz-btn-bg);
-  border: 1px solid var(--viz-btn-border);
-  align-self: flex-end;
-  max-width: 92%;
-}
-.viz-phi-msg.assistant {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  color: var(--text-primary);
-  align-self: stretch;
-}
-.viz-phi-msg.notice {
-  border-style: dashed;
-  color: var(--text-secondary);
-}
-.viz-phi-msg.error {
-  background: var(--danger-bg);
-  border-color: var(--danger-border);
-  color: var(--danger-fg);
 }
 .viz-phi-msg-text {
   overflow-wrap: anywhere;

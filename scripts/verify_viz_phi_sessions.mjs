@@ -378,8 +378,52 @@ async function run() {
         return !!(list && String(list.textContent || '').includes('回答一：这是第一个会话') && !String(list.textContent || '').includes('第二会话'));
       }, null, { timeout: 4000 });
 
-      // 列表里删除第二会话
+      // 消息悬停操作在气泡外侧：几何上不能与气泡相交（2026-12-16 用户实报重叠）
+      const overlap = await page.evaluate(() => {
+        const root = document.querySelector('.viz-phi-assist[data-scope="fullscreen"]');
+        const rows = root ? Array.from(root.querySelectorAll('.viz-phi-msgs .viz-phi-msg')) : [];
+        for (const row of rows) {
+          const bubble = row.querySelector('.viz-phi-msg-bubble');
+          const acts = row.querySelector('.viz-phi-msg-acts');
+          if (!bubble || !acts) continue;
+          const b = bubble.getBoundingClientRect();
+          const a = acts.getBoundingClientRect();
+          if (a.width > 0 && a.height > 0
+            && a.left < b.right - 0.5 && a.right > b.left + 0.5
+            && a.top < b.bottom - 0.5 && a.bottom > b.top + 0.5) return true;
+        }
+        return false;
+      });
+      if (overlap) throw new Error('消息操作钮仍与气泡重叠');
+
+      // 列表里给第一会话改名并落盘
       await page.click('.viz-phi-assist[data-scope="fullscreen"] .viz-phi-sessions');
+      await page.waitForFunction(() => document.querySelectorAll('.viz-phi-assist[data-scope="fullscreen"] .viz-phi-thread-row').length === 2, null, { timeout: 4000 });
+      const renameOpened = await page.evaluate(() => {
+        const root = document.querySelector('.viz-phi-assist[data-scope="fullscreen"]');
+        const row = Array.from(root.querySelectorAll('.viz-phi-thread-row')).find((r) => String(r.textContent || '').includes('第一会话'));
+        const btn = row && row.querySelector('.viz-phi-thread-rename');
+        if (!btn) return false;
+        btn.click();
+        return true;
+      });
+      if (!renameOpened) throw new Error('找不到第一会话重命名按钮');
+      const renameInput = page.locator('.viz-phi-assist[data-scope="fullscreen"] .viz-phi-thread-rename-input');
+      await renameInput.waitFor({ state: 'visible', timeout: 4000 });
+      await renameInput.fill('我的会话名');
+      await renameInput.press('Enter');
+      await page.waitForFunction(() => {
+        const root = document.querySelector('.viz-phi-assist[data-scope="fullscreen"]');
+        if (!root || root.querySelector('.viz-phi-thread-rename-input')) return false;
+        return Array.from(root.querySelectorAll('.viz-phi-thread-title')).some((el) => String(el.textContent || '') === '我的会话名');
+      }, null, { timeout: 4000 });
+      saved = await storedState(page, K1);
+      const renamedThread = saved && saved.threads && saved.threads.find((t) => t && t.title === '我的会话名');
+      if (!renamedThread || renamedThread.titleCustom !== true) {
+        throw new Error('会话改名未落盘：' + JSON.stringify(saved && saved.threads));
+      }
+
+      // 列表里删除第二会话（改名后仍停在列表视图）
       await page.waitForFunction(() => document.querySelectorAll('.viz-phi-assist[data-scope="fullscreen"] .viz-phi-thread-row').length === 2, null, { timeout: 4000 });
       const deleted = await page.evaluate(() => {
         const root = document.querySelector('.viz-phi-assist[data-scope="fullscreen"]');
@@ -405,6 +449,7 @@ async function run() {
       await wait(500);
       const saved = await storedState(page, K1);
       if (!saved || saved.threads.length !== 1) throw new Error('刷新后 localStorage 会话丢失');
+      if (saved.threads[0].title !== '我的会话名') throw new Error('刷新后自定义会话名丢失：' + saved.threads[0].title);
       await openFullscreen(page, 'v_s1_reloaded', HTML_S1, K1);
       const text = await panelText(page, 'fullscreen');
       if (!text.includes('第一会话的问题是什么') || !text.includes('回答一：这是第一个会话')) {

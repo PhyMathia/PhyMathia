@@ -829,6 +829,10 @@ export function run() {
       // 标题纯函数：空 → 新会话；短 → 原样；多空白压单空格
       if (sandbox.vizPhiThreadTitle('   ') !== '新会话') throw new Error('空标题口径不符');
       if (sandbox.vizPhiThreadTitle('  a   b\n c ') !== 'a b c') throw new Error('标题空白压缩不符');
+      // 改名纯函数：压空白、截 30、空串返回空（调用方保留旧名）
+      if (sandbox.vizPhiThreadRenameTitle('  ') !== '') throw new Error('空改名应返回空串');
+      if (sandbox.vizPhiThreadRenameTitle('  我的  会话\n名 ') !== '我的 会话 名') throw new Error('改名空白压缩不符');
+      if (sandbox.vizPhiThreadRenameTitle('x'.repeat(40)).length !== 30) throw new Error('改名未截 30 字符');
       // 落盘 schema v2；内存字段 _before/_shotsData 不落盘
       st.threads[0].messages[0]._before = { kind: 'html', html: 'x' };
       st.threads[0].messages[0]._shotsData = [{ dataUrl: 'data:image/jpeg;base64,AAAA', width: 1, height: 1, source: 'auto' }];
@@ -851,6 +855,21 @@ export function run() {
         if (again.threads[0].messages[0].text !== oldText) throw new Error('回读消息内容不符');
       } finally {
         restoreWindowStub('vizPhiConvKeyProvider', prevProvider);
+      }
+      // 自定义会话名：新消息不覆盖；titleCustom 随线程落盘（编辑首条消息也保留）
+      const stRename = sandbox._vizPhiState('viz-smoke-v2-rename');
+      cleanupKeys.push(sandbox.vizPhiStorageKey('viz-smoke-v2-rename'));
+      stRename.threads = [{
+        id: 't_r', title: '自定义会话名', titleCustom: true, at: 1, updatedAt: 1,
+        messages: [{ role: 'user', id: 'm_1', text: '原始问题', at: 1 }], pending: false, abort: null,
+      }];
+      stRename.activeThreadId = 't_r';
+      sandbox._vizPhiPushMessage(stRename, stRename.threads[0], { role: 'user', text: '第二条问题', at: 2 });
+      if (stRename.threads[0].title !== '自定义会话名') throw new Error('自定义会话名被新消息覆盖');
+      sandbox._vizPhiSaveState(stRename);
+      const rawRename = JSON.parse(sandbox.localStorage.getItem(sandbox.vizPhiStorageKey('viz-smoke-v2-rename')) || '{}');
+      if (!rawRename.threads || rawRename.threads[0].title !== '自定义会话名' || rawRename.threads[0].titleCustom !== true) {
+        throw new Error('自定义会话名/titleCustom 未落盘');
       }
       // 线程上限 12：自动清最旧非当前会话，当前会话即使最旧也受保护
       const st2 = sandbox._vizPhiState('viz-smoke-v2-trim');
@@ -1103,7 +1122,10 @@ export function run() {
       const viz = read('viz-phi.js');
       for (const needle of [
         'viz-phi-head-btns', 'viz-phi-sessions', 'title="会话"', 'title="新会话"',
-        'viz-phi-thread-list', 'viz-phi-edit-bar', 'viz-phi-edit-cancel', 'viz-phi-source-hint',
+        'viz-phi-thread-list', 'viz-phi-thread-rename', 'viz-phi-thread-rename-input',
+        'viz-phi-thread-rename-ok', 'viz-phi-thread-rename-cancel', "ren.title = '重命名会话'",
+        'vizPhiThreadRenameTitle', 'titleCustom', 'viz-phi-msg-bubble',
+        'viz-phi-edit-bar', 'viz-phi-edit-cancel', 'viz-phi-source-hint',
         'viz-phi-msg-acts', "'编辑'", "'复制'", "'重新生成'", "del.title = '删除会话'",
         'window.vizPhiSwitchViz', 'window.vizPhiResetViz',
         'vizPhiEditPlan', 'vizPhiRollbackToBefore', 'vizPhiHistoryMessages',
@@ -1147,12 +1169,18 @@ export function run() {
       if (!build.includes("'viz-phi.js'") || !build.includes('previewEntries')) throw new Error('构建未登记 viz-phi/预览包');
       const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
       for (const sel of [
-        '.viz-phi-head-btns', '.viz-phi-thread-list', '.viz-phi-edit-bar',
+        '.viz-phi-head-btns', '.viz-phi-thread-list', '.viz-phi-thread-rename',
+        '.viz-phi-thread-rename-input', '.viz-phi-thread-acts', '.viz-phi-msg-bubble',
+        '.viz-phi-edit-bar',
         '.viz-phi-source-hint', '.viz-phi-msg-acts', '.viz-phi-msg:hover .viz-phi-msg-acts',
         '.viz-phi-edit-bar[hidden]', '.viz-phi-source-hint[hidden]',
       ]) {
         if (!css.includes(sel)) throw new Error('viz-phi.css 缺样式：' + sel);
       }
+      // 操作钮改到气泡外侧：绝不能再绝对定位压在气泡上（2026-12-16 用户实报重叠）。
+      const actsCss = css.slice(css.indexOf('.viz-phi-msg-acts {'), css.indexOf('.viz-phi-msg-act {'));
+      if (actsCss.includes('position: absolute')) throw new Error('消息操作钮仍在绝对定位（会压住气泡）');
+      if (!css.includes('.viz-phi-msg-bubble')) throw new Error('缺气泡节点样式');
       return true;
     });
   } finally {
