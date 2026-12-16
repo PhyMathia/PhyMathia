@@ -47,9 +47,19 @@ const VIZ_PHI_MAX_SPEC = 30000;      // 内容单字符上限（与 viz-spec.js 
 const VIZ_PHI_MAX_FIX_HTML = 120000; // 改图必须拿完整源码（截断就没法整体返回），超了明说
 const VIZ_PHI_MAX_UNDO = 8;         // 撤销栈上限（内存态；每项是一整页 HTML）
 const VIZ_PHI_MAX_SHOTS = 3;        // 一张卡同时挂的截图附件上限（缩略图条）
-const VIZ_PHI_SHOT_MAX_EDGE = 1600; // 截图长边上限（与服务端附图口径一致）
-const VIZ_PHI_SHOT_QUALITY = 0.82;  // JPEG 质量（同 _sourceBlobDataUrl）
-const VIZ_PHI_SHOT_DATAURL_MAX = 8000000; // 服务端单图 b64 上限 8M，超了不塞进请求
+// 2026-12-16：编辑底图走高清 PNG，不再一回来就压到 1600；附件另压一份给模型。
+const VIZ_PHI_SHOT_EDIT_MAX_EDGE = 4096;      // 编辑底图长边上限
+const VIZ_PHI_SHOT_EDIT_MAX_PIXELS = 16000000; // 编辑底图像素上限（约 16MP）
+const VIZ_PHI_SHOT_ATTACH_MAX_EDGE = 2400;    // 普通截图送模型的长边上限
+const VIZ_PHI_SHOT_ATTACH_QUALITY = 0.9;      // 送模型 JPEG 质量（自适应降到塞得进 8M）
+const VIZ_PHI_SHOT_ATTACH_MAX_WIDTH = 1800;   // 长图附件分段时的宽上限
+const VIZ_PHI_SHOT_SEG_MAX_H = 1800;          // 长图单段最大高度
+const VIZ_PHI_SHOT_SEG_MIN_H = 640;           // 长图单段最小高度
+const VIZ_PHI_SHOT_DATAURL_MAX = 8000000;     // 服务端单图 b64 上限 8M
+const VIZ_PHI_SHOT_RAW_MAX = 48000000;        // 内存编辑底图 dataURL 上限（不直接送服务端）
+const VIZ_PHI_SHOT_LONG_MAX_PIXELS = 16000000; // 长图拼接像素上限
+const VIZ_PHI_SHOT_MAX_IMAGES = 6;            // 服务端一次请求的图片张数上限
+const VIZ_PHI_SHOT_LONG_MAX_H = 20000;        // 长图输出最大高度（像素）
 
 const _vizPhiStates = new Map();    // vizId -> state
 const _vizPhiMounts = new Map();    // `${scope}:${vizId}` -> mount
@@ -123,11 +133,11 @@ function _vizPhiCardScopeAllowed() {
 }
 
 // ===== 截图（纯函数，冒烟直测） =====
-// 长边压到上限内（只缩不放）；父侧粘贴图与桥内自动截图用同一口径。
+// 只缩不放：普通长边上限；粘贴/桥截图另有像素总上限（高清底图，不提前压成 1600）。
 function vizPhiFitShot(w, h, maxEdge) {
   const width = Math.max(1, Number(w) || 1);
   const height = Math.max(1, Number(h) || 1);
-  const cap = Number(maxEdge) || VIZ_PHI_SHOT_MAX_EDGE;
+  const cap = Number(maxEdge) || VIZ_PHI_SHOT_EDIT_MAX_EDGE;
   const scale = Math.min(1, cap / Math.max(width, height));
   return {
     w: Math.max(1, Math.round(width * scale)),
@@ -135,14 +145,142 @@ function vizPhiFitShot(w, h, maxEdge) {
   };
 }
 
-// 附图只挑合法 data URL（服务端 whitelist 同款正则），最多 6 张（服务端上限）。
+// 编辑底图尺寸：同时受长边与总像素约束；只缩不放。
+function vizPhiShotEditFit(w, h) {
+  const width = Math.max(1, Number(w) || 1);
+  const height = Math.max(1, Number(h) || 1);
+  const scale = Math.min(1,
+    VIZ_PHI_SHOT_EDIT_MAX_EDGE / Math.max(width, height),
+    Math.sqrt(VIZ_PHI_SHOT_EDIT_MAX_PIXELS / (width * height)));
+  return {
+    w: Math.max(1, Math.round(width * scale)),
+    h: Math.max(1, Math.round(height * scale)),
+  };
+}
+
+// 长截图附件分段计划：先按宽度上限缩图，再尽量均分成可读高度（等分，不留碎段）。
+function vizPhiShotSegmentPlan(w, h) {
+  const width = Math.max(1, Math.round(Number(w) || 1));
+  const height = Math.max(1, Math.round(Number(h) || 1));
+  const scale = Math.min(1, VIZ_PHI_SHOT_ATTACH_MAX_WIDTH / width);
+  const outW = Math.max(1, Math.round(width * scale));
+  const outH = Math.max(1, Math.round(height * scale));
+  const ideal = Math.max(VIZ_PHI_SHOT_SEG_MIN_H,
+    Math.min(VIZ_PHI_SHOT_SEG_MAX_H, Math.round(outW * 1.25)));
+  const count = Math.max(1, Math.ceil(outH / ideal));
+  return {
+    width: outW,
+    height: outH,
+    count,
+    segmentHeight: Math.max(1, Math.ceil(outH / count)),
+  };
+}
+
+// 长图拼接：按滚动位移算本帧新增行。返回 gap=true 表示两次截图之间漏了内容。
+function vizPhiShotStitchStep(prevBottom, scrollDelta, cropH) {
+  const bottom = Math.max(0, Number(prevBottom) || 0);
+  const d = Math.max(0, Number(scrollDelta) || 0);
+  const H = Math.max(1, Math.round(Number(cropH) || 1));
+  const frameBottom = d + H;
+  if (frameBottom <= bottom + 0.5) return { rowStart: 0, rows: 0, newBottom: bottom, gap: false };
+  const gap = d > bottom + 0.5;
+  const rowStart = gap ? 0 : Math.max(0, Math.round(bottom - d));
+  const rows = Math.max(0, H - rowStart);
+  return { rowStart, rows, newBottom: d + H, gap };
+}
+
+// 把附件展开成实际要发的图片序列：长截图按段展开，普通截图 1 张。
+function vizPhiShotPlan(shots) {
+  const list = (Array.isArray(shots) ? shots : []).filter(Boolean);
+  const out = [];
+  list.forEach((shot, shotIndex) => {
+    const segs = (shot.long && Array.isArray(shot.segments)) ? shot.segments.filter(Boolean) : [];
+    if (shot.long) {
+      if (segs.length) {
+        segs.forEach((seg, segmentIndex) => {
+          out.push({
+            shot,
+            shotIndex,
+            segmentIndex,
+            segmentCount: segs.length,
+            dataUrl: String((seg && seg.dataUrl) || ''),
+            width: Math.max(0, Math.round(Number(seg && seg.width) || 0)),
+            height: Math.max(0, Math.round(Number(seg && seg.height) || 0)),
+            label: '长截图第 ' + (segmentIndex + 1) + '/' + segs.length + ' 段',
+          });
+        });
+        return;
+      }
+      // 长截图必须按段发送：段数据缺失时也占一条非法项，交给发送守卫明确报错，
+      // 不能悄悄退化成单张图或丢段。
+      out.push({
+        shot,
+        shotIndex,
+        segmentIndex: 0,
+        segmentCount: Math.max(1, Math.round(Number(shot.segmentCount) || 1)),
+        dataUrl: '',
+        width: Math.max(0, Math.round(Number(shot.width) || 0)),
+        height: Math.max(0, Math.round(Number(shot.height) || 0)),
+        label: '长截图',
+      });
+      return;
+    }
+    out.push({
+      shot,
+      shotIndex,
+      segmentIndex: 0,
+      segmentCount: 1,
+      dataUrl: String(shot.attachDataUrl || shot.dataUrl || ''),
+      width: Math.max(0, Math.round(Number(shot.width) || 0)),
+      height: Math.max(0, Math.round(Number(shot.height) || 0)),
+      label: shot.long ? '长截图' : '',
+    });
+  });
+  return out;
+}
+
+// 附件会展开成多少张图（UI 提前警示用；长截图按段数算）。
+function vizPhiShotPlannedCount(shots) {
+  let total = 0;
+  (Array.isArray(shots) ? shots : []).forEach((shot) => {
+    if (!shot) return;
+    if (shot.long) {
+      const segs = Array.isArray(shot.segments) ? shot.segments.filter(Boolean).length : 0;
+      total += segs || Math.max(1, Math.round(Number(shot.segmentCount) || 1));
+      return;
+    }
+    total += 1;
+  });
+  return total;
+}
+
+// 发送前守卫：超过服务端 6 张、或某张图数据缺失/过大时返回明确文案（绝不静默丢段）。
+function vizPhiShotPayloadProblem(shots) {
+  const list = (Array.isArray(shots) ? shots : []).filter(Boolean);
+  if (!list.length) return '';
+  const total = vizPhiShotPlannedCount(list);
+  if (total > VIZ_PHI_SHOT_MAX_IMAGES) {
+    return '附件会展开为 ' + total + ' 张图片，超过一次最多发送 ' + VIZ_PHI_SHOT_MAX_IMAGES
+      + ' 张的上限；请移除部分截图或缩短长截图。';
+  }
+  const plan = vizPhiShotPlan(list);
+  for (let i = 0; i < plan.length; i++) {
+    const entry = plan[i];
+    if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(entry.dataUrl)
+      || entry.dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) {
+      return (entry.label || '截图附件') + '的数据不完整或过大，请重新截图。';
+    }
+  }
+  return '';
+}
+
+// 附图按实际图片顺序展开（长截图分段有序），不再在 6 张处静默截断。
 function vizPhiShotDataUrls(shots) {
   const out = [];
-  (Array.isArray(shots) ? shots : []).forEach((shot) => {
-    const url = String((shot && shot.dataUrl) || '');
+  vizPhiShotPlan(shots).forEach((entry) => {
+    const url = String(entry.dataUrl || '');
     if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(url)) return;
     if (url.length > VIZ_PHI_SHOT_DATAURL_MAX) return;
-    if (out.length >= 6) return;
     out.push(url);
   });
   return out;
@@ -156,6 +294,21 @@ function vizPhiShotsSection(shots) {
   list.forEach((shot, i) => {
     const w = Math.max(0, Math.round(Number(shot.width) || 0));
     const h = Math.max(0, Math.round(Number(shot.height) || 0));
+    if (shot.long) {
+      const segCount = Array.isArray(shot.segments) && shot.segments.length
+        ? shot.segments.length
+        : Math.max(1, Math.round(Number(shot.segmentCount) || 1));
+      lines.push((i + 1) + '. 长截图' + (w && h ? (' ' + w + '×' + h) : '')
+        + '：已按从上到下拆为 ' + segCount + ' 段随本条消息发送，请按顺序连续阅读。');
+      for (let j = 0; j < segCount; j++) {
+        const seg = Array.isArray(shot.segments) && shot.segments[j] ? shot.segments[j] : null;
+        const sw = seg ? Math.max(0, Math.round(Number(seg.width) || 0)) : 0;
+        const sh = seg ? Math.max(0, Math.round(Number(seg.height) || 0)) : 0;
+        lines.push('   长截图第 ' + (j + 1) + '/' + segCount + ' 段'
+          + (sw && sh ? (' ' + sw + '×' + sh) : '') + '（图片已随本条消息按顺序发送）');
+      }
+      return;
+    }
     const src = shot.source === 'paste' ? '粘贴的截图' : '自动截图';
     lines.push((i + 1) + '. ' + src + (w && h ? (' ' + w + '×' + h) : '') + '（图片已随本条消息发送）');
   });
@@ -165,11 +318,20 @@ function vizPhiShotsSection(shots) {
 
 // 消息里只留截图元信息（dataURL 太大，不落 localStorage）。
 function vizPhiShotMeta(shots) {
-  return (Array.isArray(shots) ? shots : []).slice(0, VIZ_PHI_MAX_SHOTS).map((shot) => ({
-    width: Math.max(0, Math.round(Number(shot && shot.width) || 0)),
-    height: Math.max(0, Math.round(Number(shot && shot.height) || 0)),
-    source: (shot && shot.source === 'paste') ? 'paste' : 'auto',
-  }));
+  return (Array.isArray(shots) ? shots : []).slice(0, VIZ_PHI_MAX_SHOTS).map((shot) => {
+    const long = !!(shot && shot.long);
+    const segCount = long
+      ? (Array.isArray(shot.segments) && shot.segments.length
+        ? shot.segments.length : Math.max(1, Math.round(Number(shot.segmentCount) || 1)))
+      : 0;
+    return {
+      width: Math.max(0, Math.round(Number(shot && shot.width) || 0)),
+      height: Math.max(0, Math.round(Number(shot && shot.height) || 0)),
+      source: (shot && shot.source === 'paste') ? 'paste' : 'auto',
+      long,
+      segmentCount: segCount,
+    };
+  });
 }
 
 // 剥掉四座桥：_vizStore 存的是注入桥之后的成品 iframe 源，送给模型的必须是原文。
@@ -501,7 +663,7 @@ function _vizPhiFieldMapSection(fieldMap, chips) {
 }
 
 // 内容单改图上下文：当前 JSON＋字段映射＋点选元素＋要求。不送整页 HTML。
-function vizPhiBuildSpecFixContext(spec, chips, instruction, fieldMap, errors) {
+function vizPhiBuildSpecFixContext(spec, chips, instruction, fieldMap, errors, shots) {
   const parts = [];
   const json = JSON.stringify(spec, null, 2);
   parts.push('【当前可视化内容单（只改这张单，不写页面代码）】');
@@ -519,6 +681,8 @@ function vizPhiBuildSpecFixContext(spec, chips, instruction, fieldMap, errors) {
     errList.forEach((err, i) => { if (err) lines.push((i + 1) + '. ' + vizPhiClamp(err.message, 500)); });
     parts.push(lines.join('\n'));
   }
+  const shotsSection = vizPhiShotsSection(shots);
+  if (shotsSection) parts.push(shotsSection);
   parts.push('【修改要求】\n' + String(instruction || '').trim());
   parts.push('返回要求：只输出一个 ```json 代码块，内含从 schema_version 开始的完整内容单；' +
     '不要输出 HTML、CSS、脚本、解释、diff 或省略号。颜色/字体/布局/主题由主题控制，不要改；' +
@@ -1629,6 +1793,46 @@ function _vizPhiPostMount(mount, cmd) {
   } catch (e) { return false; }
 }
 
+// 2026-12-16：带 reqId 的请求/响应等待表（长截图驱动滚动、刷新冻结画面用）。
+// 桥回传若带 reqId，在 _vizPhiOnMessage 最前头兑付，不再走普通 shot 流程。
+const _vizPhiReqWaiters = new Map();
+let _vizPhiReqSeq = 0;
+function _vizPhiSettleWaiter(reqId, ok, payload) {
+  const w = _vizPhiReqWaiters.get(reqId);
+  if (!w) return false;
+  window.clearTimeout(w.timer);
+  _vizPhiReqWaiters.delete(reqId);
+  if (ok) w.resolve(payload);
+  else w.reject(payload instanceof Error ? payload : new Error(String(payload || '操作失败')));
+  return true;
+}
+function _vizPhiReqBridgeIframe(iframe, cmd, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let win = null;
+    try { win = iframe && iframe.contentWindow; } catch (e) { win = null; }
+    if (!win) { reject(new Error('可视化还没加载好')); return; }
+    const reqId = 'r' + (++_vizPhiReqSeq) + '_' + Date.now().toString(36);
+    const timer = window.setTimeout(() => {
+      if (_vizPhiReqWaiters.has(reqId)) _vizPhiSettleWaiter(reqId, false, new Error('操作超时'));
+    }, timeoutMs > 0 ? timeoutMs : 20000);
+    _vizPhiReqWaiters.set(reqId, { iframe, timer, resolve, reject });
+    try {
+      win.postMessage(Object.assign({ type: VIZ_PHI_CMD_TYPE, reqId }, cmd), '*');
+    } catch (e) {
+      _vizPhiSettleWaiter(reqId, false, new Error('无法发送指令'));
+    }
+  });
+}
+function _vizPhiReqMount(mount, cmd, timeoutMs) {
+  const ctx = _vizPhiResolveMount(mount);
+  const iframe = (ctx && ctx.iframe) || (mount && mount.iframe) || null;
+  if (!iframe) return Promise.reject(new Error('可视化还没加载好'));
+  try {
+    if (iframe.hasAttribute('data-viz-id') && typeof _vizMountSrcdoc === 'function') _vizMountSrcdoc(iframe);
+  } catch (e) { /* 静态兜底 */ }
+  return _vizPhiReqBridgeIframe(iframe, cmd, timeoutMs);
+}
+
 // ===== 常驻助手 DOM =====
 function _vizPhiCreateMount(st, anchor) {
   const root = document.createElement('div');
@@ -2650,6 +2854,7 @@ function _vizPhiRegenerate(mount, msgId) {
     }
     shots = userMsg._shotsData.slice(0, VIZ_PHI_MAX_SHOTS);
   }
+  if (!_vizPhiShotsGuard(st, shots, thread)) return;
   msgs.pop();
   st.sourceHint = '';
   _vizPhiSaveState(st);
@@ -2697,6 +2902,7 @@ async function _vizPhiSubmitEdit(mount, st, thread, text) {
     }
     shots = target._shotsData.slice(0, VIZ_PHI_MAX_SHOTS);
   }
+  if (!_vizPhiShotsGuard(st, shots, thread)) return;
   if (plan.rollbackFixMsgIds.length) {
     const rb = await vizPhiRollbackToBefore(st, plan.rollbackFixMsgIds);
     if (!rb || !rb.ok) {
@@ -2948,7 +3154,20 @@ function _vizPhiRenderMessages(mount, st) {
       tags.className = 'viz-phi-msg-chips';
       const tag = document.createElement('span');
       tag.className = 'viz-phi-msg-chip viz-phi-msg-shot';
-      tag.textContent = '截图 ×' + msg.shots.length;
+      let longCount = 0;
+      let longSegs = 0;
+      let normalCount = 0;
+      msg.shots.forEach((sh) => {
+        if (sh && sh.long) {
+          longCount++;
+          longSegs += Math.max(1, Math.round(Number(sh.segmentCount) || 1));
+        } else {
+          normalCount++;
+        }
+      });
+      tag.textContent = longCount
+        ? ('长图 ' + longCount + ' 张（' + longSegs + ' 段）' + (normalCount ? ' ＋ 截图 ×' + normalCount : ''))
+        : ('截图 ×' + normalCount);
       tags.appendChild(tag);
       bubble.appendChild(tags);
     }
@@ -3053,12 +3272,21 @@ function _vizPhiRenderShots(mount, st) {
     thumb.type = 'button';
     thumb.className = 'viz-phi-shot-thumb';
     thumb.dataset.idx = String(idx);
-    thumb.title = '重新标注';
+    thumb.title = shot.long ? '重新编辑长截图' : '重新标注';
     const img = document.createElement('img');
     img.src = shot.dataUrl;
-    img.alt = '截图附件';
+    img.alt = shot.long ? '长截图附件' : '截图附件';
     img.loading = 'lazy';
     thumb.appendChild(img);
+    if (shot.long) {
+      const badge = document.createElement('span');
+      badge.className = 'viz-phi-shot-badge';
+      const n = Array.isArray(shot.segments) && shot.segments.length
+        ? shot.segments.length
+        : Math.max(1, Math.round(Number(shot.segmentCount) || 1));
+      badge.textContent = '长图·' + n + '段';
+      thumb.appendChild(badge);
+    }
     const x = document.createElement('button');
     x.type = 'button';
     x.className = 'viz-phi-shot-x';
@@ -3070,6 +3298,17 @@ function _vizPhiRenderShots(mount, st) {
     item.appendChild(x);
     wrap.appendChild(item);
   });
+  if (list.length) {
+    const problem = vizPhiShotPayloadProblem(list);
+    if (problem) {
+      const warn = document.createElement('div');
+      warn.className = 'viz-phi-shots-warn';
+      warn.setAttribute('role', 'alert');
+      warn.textContent = problem;
+      warn.title = problem;
+      wrap.appendChild(warn);
+    }
+  }
 }
 
 function _vizPhiRenderErrors(mount, st) {
@@ -3209,14 +3448,19 @@ const VIZ_PHI_SHOT_COLORS = ['#e53935', '#f9a825', '#43a047', '#1e88e5', '#11182
 const VIZ_PHI_SHOT_TOOLS = ['move', 'rect', 'ellipse', 'arrow', 'pen', 'text', 'mosaic'];
 
 let _vizPhiShotSession = null;      // 同一时刻只开一个截图编辑器
+let _vizPhiLongCapture = null;      // 长截图滚动作业（同一时刻只一个）
 let _vizPhiShotFontCache = '';
+
+function _vizPhiShotDataOk(url, maxLen) {
+  const s = String(url || '');
+  return /^data:image\/(?:png|jpeg|webp);base64,/.test(s) && s.length <= maxLen;
+}
 
 function _vizPhiShotFromRaw(raw) {
   if (!raw) return null;
   const dataUrl = String(raw.dataUrl || '');
-  if (!/^data:image\/(?:png|jpeg|webp);base64,/.test(dataUrl)) return null;
-  if (dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) return null;
-  return {
+  if (!_vizPhiShotDataOk(dataUrl, VIZ_PHI_SHOT_RAW_MAX)) return null;
+  const shot = {
     id: 'shot_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5),
     dataUrl,
     width: Math.max(0, Math.round(Number(raw.width) || 0)),
@@ -3224,6 +3468,37 @@ function _vizPhiShotFromRaw(raw) {
     source: raw.source === 'paste' ? 'paste' : 'auto',
     at: Number(raw.at) || Date.now(),
   };
+  const attach = String(raw.attachDataUrl || '');
+  if (_vizPhiShotDataOk(attach, VIZ_PHI_SHOT_DATAURL_MAX)) shot.attachDataUrl = attach;
+  if (Array.isArray(raw.segments)) {
+    const segs = [];
+    raw.segments.forEach((seg) => {
+      if (!seg) {
+        segs.push({ dataUrl: '', width: 0, height: 0 });
+        return;
+      }
+      const url = String(seg.dataUrl || '');
+      // 保留占位，不在解析阶段静默丢段；缺失/非法段由发送前守卫明确报错。
+      segs.push({
+        dataUrl: _vizPhiShotDataOk(url, VIZ_PHI_SHOT_DATAURL_MAX) ? url : '',
+        width: Math.max(0, Math.round(Number(seg.width) || 0)),
+        height: Math.max(0, Math.round(Number(seg.height) || 0)),
+      });
+    });
+    if (segs.length) {
+      shot.segments = segs;
+      shot.long = true;
+      shot.segmentCount = Math.max(segs.length, Math.round(Number(raw.segmentCount) || 0));
+    }
+  }
+  if (raw.long) {
+    shot.long = true;
+    shot.segmentCount = Math.max(1, Math.round(Number(raw.segmentCount) || (shot.segments ? shot.segments.length : 1)));
+  }
+  if (raw.meta && typeof raw.meta === 'object') {
+    try { shot.meta = JSON.parse(JSON.stringify(raw.meta)); } catch (e) { /* 桥元信息只是增强 */ }
+  }
+  return shot;
 }
 
 function _vizPhiAddShot(st, raw, replaceIdx) {
@@ -3292,7 +3567,8 @@ function _vizPhiEditShot(mount, idx) {
   const st = _vizPhiState(mount.vizId);
   const shot = st.attachments[idx];
   if (!shot) return;
-  _vizPhiShotOpen(mount, shot, idx, false);
+  if (shot.long) _vizPhiShotOpenLong(mount, shot, idx);
+  else _vizPhiShotOpen(mount, shot, idx, false);
 }
 
 function _vizPhiPasteShot(mount, ev) {
@@ -3325,7 +3601,7 @@ function _vizPhiPasteShot(mount, ev) {
 async function _vizPhiShotFromFile(file) {
   try {
     const bitmap = await createImageBitmap(file);
-    const box = vizPhiFitShot(bitmap.width, bitmap.height, VIZ_PHI_SHOT_MAX_EDGE);
+    const box = vizPhiShotEditFit(bitmap.width, bitmap.height);
     const canvas = document.createElement('canvas');
     canvas.width = box.w;
     canvas.height = box.h;
@@ -3333,16 +3609,124 @@ async function _vizPhiShotFromFile(file) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, box.w, box.h);
     ctx.drawImage(bitmap, 0, 0, box.w, box.h);
-    bitmap.close();
+    try { bitmap.close(); } catch (e) { /* 已释放 */ }
+    const enc = _vizPhiShotEncodeEdit(canvas);
+    if (!enc) return null;
     return {
-      dataUrl: canvas.toDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY),
-      width: box.w,
-      height: box.h,
+      dataUrl: enc.dataUrl,
+      width: enc.width,
+      height: enc.height,
       source: 'paste',
     };
   } catch (e) {
     return null;
   }
+}
+
+// 编辑底图编码：优先无损 PNG；极端复杂/超大才退 JPEG q0.95，仍超内存上限再等比缩。
+// 这是父页面手里继续裁剪/标注的高清底图，草稿不进服务端请求（附件另压）。
+function _vizPhiShotEncodeEdit(canvas) {
+  if (!canvas) return null;
+  let work = canvas;
+  for (let round = 0; round < 5 && work; round++) {
+    let url = '';
+    let mime = 'image/png';
+    try { url = work.toDataURL('image/png'); } catch (e) { url = ''; }
+    if (!_vizPhiShotDataOk(url, VIZ_PHI_SHOT_RAW_MAX)) {
+      mime = 'image/jpeg';
+      try { url = work.toDataURL('image/jpeg', 0.95); } catch (e) { url = ''; }
+    }
+    if (_vizPhiShotDataOk(url, VIZ_PHI_SHOT_RAW_MAX)) {
+      return { dataUrl: url, mime, width: Math.max(1, work.width), height: Math.max(1, work.height) };
+    }
+    if (round === 4) break;
+    const next = document.createElement('canvas');
+    next.width = Math.max(1, Math.round(work.width * 0.82));
+    next.height = Math.max(1, Math.round(work.height * 0.82));
+    const g = next.getContext('2d');
+    if (!g) break;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, next.width, next.height);
+    g.drawImage(work, 0, 0, next.width, next.height);
+    work = next;
+  }
+  return null;
+}
+
+// 送模型的附件编码：与编辑底图分开，质量 0.9 起步；超 8M 逐档降质/缩图，
+// 保证每张都塞得进服务端单图上限，不静默丢图。
+function _vizPhiShotEncodeJpeg(canvas) {
+  let work = canvas;
+  for (let round = 0; round < 5 && work; round++) {
+    let q = VIZ_PHI_SHOT_ATTACH_QUALITY;
+    while (q >= 0.49) {
+      let url = '';
+      try { url = work.toDataURL('image/jpeg', q); } catch (e) { url = ''; }
+      if (_vizPhiShotDataOk(url, VIZ_PHI_SHOT_DATAURL_MAX) && /^data:image\/jpeg;base64,/.test(url)) return url;
+      q = Math.round((q - 0.1) * 100) / 100;
+    }
+    if (round === 4) break;
+    const next = document.createElement('canvas');
+    next.width = Math.max(1, Math.round(work.width * 0.82));
+    next.height = Math.max(1, Math.round(work.height * 0.82));
+    const g = next.getContext('2d');
+    if (!g) break;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, next.width, next.height);
+    g.drawImage(work, 0, 0, next.width, next.height);
+    work = next;
+  }
+  return '';
+}
+
+function _vizPhiShotAttachJpeg(canvas) {
+  if (!canvas) return '';
+  const box = vizPhiFitShot(canvas.width, canvas.height, VIZ_PHI_SHOT_ATTACH_MAX_EDGE);
+  if (box.w === canvas.width && box.h === canvas.height) return _vizPhiShotEncodeJpeg(canvas);
+  const scaled = document.createElement('canvas');
+  scaled.width = box.w;
+  scaled.height = box.h;
+  const g = scaled.getContext('2d');
+  if (!g) return '';
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, box.w, box.h);
+  g.drawImage(canvas, 0, 0, box.w, box.h);
+  return _vizPhiShotEncodeJpeg(scaled);
+}
+
+// 长截图附件：宽压到 1800 内，再从上到下均分成可读高度的 JPEG 段（顺序即阅读顺序）。
+function _vizPhiShotLongSegments(canvas) {
+  if (!canvas) return null;
+  const plan = vizPhiShotSegmentPlan(canvas.width, canvas.height);
+  let scaled = canvas;
+  if (canvas.width !== plan.width || canvas.height !== plan.height) {
+    scaled = document.createElement('canvas');
+    scaled.width = plan.width;
+    scaled.height = plan.height;
+    const g = scaled.getContext('2d');
+    if (!g) return null;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, plan.width, plan.height);
+    g.drawImage(canvas, 0, 0, plan.width, plan.height);
+  }
+  const segs = [];
+  for (let i = 0; i < plan.count; i++) {
+    const y = i * plan.segmentHeight;
+    const h = Math.min(plan.segmentHeight, plan.height - y);
+    if (h <= 0) break;
+    const slice = document.createElement('canvas');
+    slice.width = plan.width;
+    slice.height = h;
+    const g = slice.getContext('2d');
+    if (!g) return null;
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, slice.width, slice.height);
+    g.drawImage(scaled, 0, y, plan.width, h, 0, 0, plan.width, h);
+    const url = _vizPhiShotEncodeJpeg(slice);
+    if (!url) return null;
+    segs.push({ dataUrl: url, width: slice.width, height: slice.height });
+  }
+  return segs.length ? segs : null;
 }
 
 // --- 纯几何（冒烟直测）：屏幕坐标/图片坐标互算，不碰 DOM ---
@@ -3455,9 +3839,9 @@ function _vizPhiShotHandlesHtml() {
     '<span class="viz-shot-handle" data-dir="' + dir + '"></span>').join('');
 }
 
-function _vizPhiShotToolbarHtml() {
+function _vizPhiShotToolbarHtml(longMode) {
   const tools = [
-    ['move', '移动选区', _vizPhiShotIcon('<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>')],
+    ['move', longMode ? '拖动浏览' : '移动选区', _vizPhiShotIcon('<path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path>')],
     ['rect', '矩形', _vizPhiShotIcon('<rect x="4" y="5" width="16" height="14" rx="1.5"></rect>')],
     ['ellipse', '椭圆', _vizPhiShotIcon('<ellipse cx="12" cy="12" rx="8" ry="6.5"></ellipse>')],
     ['arrow', '箭头', _vizPhiShotIcon('<path d="M4 20 20 4"></path><path d="M11 4h9v9"></path>')],
@@ -3465,9 +3849,14 @@ function _vizPhiShotToolbarHtml() {
     ['text', '文字', _vizPhiShotIcon('<path d="M5 6V4h14v2"></path><path d="M12 4v16"></path><path d="M8 20h8"></path>')],
     ['mosaic', '马赛克', _vizPhiShotIcon('<rect x="4" y="4" width="5" height="5"></rect><rect x="15" y="4" width="5" height="5"></rect><rect x="9.5" y="9.5" width="5" height="5"></rect><rect x="4" y="15" width="5" height="5"></rect><rect x="15" y="15" width="5" height="5"></rect>')],
   ];
+  if (longMode) {
+    tools.unshift(['crop', '裁剪（单击取消裁剪）', _vizPhiShotIcon('<path d="M6 2v14a2 2 0 0 0 2 2h14"></path><path d="M18 22V8a2 2 0 0 0-2-2H2"></path>')]);
+  }
   const icons = {
     undo: _vizPhiShotIcon('<path d="M9 14 4 9l5-5"></path><path d="M4 9h9a7 7 0 0 1 0 14H8"></path>'),
     copy: _vizPhiShotIcon('<rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>'),
+    save: _vizPhiShotIcon('<path d="M12 3v12"></path><path d="m7 10 5 5 5-5"></path><path d="M5 21h14"></path>'),
+    long: _vizPhiShotIcon('<rect x="6" y="3" width="12" height="18" rx="2"></rect><path d="M9 7h6M9 11h6M9 15h6"></path>'),
     done: _vizPhiShotIcon('<path d="M20 6 9 17l-5-5"></path>'),
     cancel: _vizPhiShotIcon('<path d="M6 6l12 12M18 6 6 18"></path>'),
   };
@@ -3487,7 +3876,13 @@ function _vizPhiShotToolbarHtml() {
       + '" title="' + name + '" aria-label="' + name + '"></button>';
   });
   html += '</div><span class="viz-shot-sep"></span>';
-  html += '<button type="button" class="viz-shot-act" data-act="copy" title="复制" aria-label="复制">'
+  if (!longMode) {
+    html += '<button type="button" class="viz-shot-act viz-shot-long" data-act="long" title="长截图" aria-label="长截图">'
+      + icons.long + '</button>';
+  }
+  html += '<button type="button" class="viz-shot-act" data-act="save" title="保存 PNG" aria-label="保存 PNG">'
+    + icons.save + '</button>';
+  html += '<button type="button" class="viz-shot-act" data-act="copy" title="复制 PNG" aria-label="复制 PNG">'
     + icons.copy + '</button>';
   html += '<button type="button" class="viz-shot-act viz-shot-done" data-act="done" title="完成" aria-label="完成">'
     + icons.done + '</button>';
@@ -3526,7 +3921,9 @@ function _vizPhiShotToImage(s, x, y) {
   };
 }
 
-function _vizPhiShotToast(msg) {
+function _vizPhiShotToast(sOrMsg, maybeMsg) {
+  // 兼容两参 _vizPhiShotToast(s, msg) 与单参 _vizPhiShotToast(msg)。
+  const msg = maybeMsg !== undefined ? maybeMsg : sOrMsg;
   const s = _vizPhiShotSession;
   if (s && s.toast) {
     s.toast.textContent = String(msg || '');
@@ -3601,6 +3998,139 @@ function _vizPhiShotBuild(s) {
   _vizPhiShotLayout(s);
 }
 
+// 普通截图窗滚轮：未选区时真滚动 iframe 并刷新冻结画面；已选区/已标注时
+// 明确拦截，绝不悄悄换掉用户正在标注的图（2026-12-16）。
+function _vizPhiShotLocalPoint(s, ev) {
+  const meta = s && s.meta && s.meta.scroll ? s.meta : null;
+  const iframe = (function () {
+    try {
+      const ctx = _vizPhiResolveMount(s.mount);
+      return (ctx && ctx.iframe) || (s.mount && s.mount.iframe) || null;
+    } catch (e) { return null; }
+  })();
+  const iw = Math.max(1, Number(meta && s.meta.innerW) || Number(iframe && iframe.clientWidth) || s.imgW || 1);
+  const ih = Math.max(1, Number(meta && s.meta.innerH) || Number(iframe && iframe.clientHeight) || s.imgH || 1);
+  let nx = 0.5;
+  let ny = 0.5;
+  const r = s.imgRect;
+  if (ev && r && r.w > 0 && r.h > 0) {
+    const x = (Number(ev.clientX) - r.x) / r.w;
+    const y = (Number(ev.clientY) - r.y) / r.h;
+    if (x >= 0 && x <= 1 && y >= 0 && y <= 1) { nx = x; ny = y; }
+  }
+  return { x: nx * iw, y: ny * ih };
+}
+
+function _vizPhiShotOnWheel(s, ev) {
+  if (!s || !s.root || s.kind === 'long') return;
+  ev.preventDefault();
+  if (s.sel) {
+    const now = Date.now();
+    if (!s.wheelToastAt || now - s.wheelToastAt > 1200) {
+      s.wheelToastAt = now;
+      _vizPhiShotToast(s, '已选区域：点空白处取消后再滚动');
+    }
+    return;
+  }
+  if (s.source === 'paste' || !s.meta || !s.meta.scroll) {
+    const now = Date.now();
+    if (!s.wheelToastAt || now - s.wheelToastAt > 1200) {
+      s.wheelToastAt = now;
+      _vizPhiShotToast(s, '当前画面不能滚动刷新，请直接拖拽选择区域');
+    }
+    return;
+  }
+  if (ev.ctrlKey) return; // 触控板捏合缩放不要当成滚动
+  const unitY = ev.deltaMode === 1 ? 16 : (ev.deltaMode === 2 ? Math.max(1, s.imgRect ? s.imgRect.h : 400) : 1);
+  const unitX = ev.deltaMode === 1 ? 16 : (ev.deltaMode === 2 ? Math.max(1, s.imgRect ? s.imgRect.w : 600) : 1);
+  const dx = Number(ev.deltaX || 0) * unitX;
+  const dy = Number(ev.deltaY || 0) * unitY;
+  if (!dx && !dy) return;
+  const pt = _vizPhiShotLocalPoint(s, ev);
+  const ok = _vizPhiPostMount(s.mount, { op: 'scroll', dx: dx, dy: dy, point: { x: pt.x, y: pt.y } });
+  if (!ok) {
+    _vizPhiShotToast(s, '可视化还没加载好，稍后再试');
+    return;
+  }
+  // 立刻露出真页面滚动；停手后再抓一张新冻结画面替换。
+  s.refreshToken = (s.refreshToken || 0) + 1;
+  s.refreshing = false;
+  s.root.classList.add('scrolling');
+  if (s.hint) s.hint.textContent = '滚动中，停手后自动刷新画面…';
+  s.scrollSeq = (s.scrollSeq || 0) + 1;
+  const seq = s.scrollSeq;
+  if (s.scrollTimer) window.clearTimeout(s.scrollTimer);
+  s.scrollTimer = window.setTimeout(() => {
+    s.scrollTimer = 0;
+    if (_vizPhiShotSession !== s) return;
+    _vizPhiShotScrollRefresh(s, seq, pt);
+  }, 150);
+}
+
+function _vizPhiShotScrollRefresh(s, seq, pt) {
+  if (!s || _vizPhiShotSession !== s) return;
+  const token = (s.refreshToken || 0) + 1;
+  s.refreshToken = token;
+  s.refreshing = true;
+  _vizPhiReqMount(s.mount, { op: 'shot', point: { x: pt.x, y: pt.y } }, 20000).then((res) => {
+    if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+    const shot = _vizPhiShotFromRaw(res && res.shot);
+    if (!shot) throw new Error('截图无效');
+    const img = new Image();
+    img.onload = () => {
+      if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+      try {
+        const w = Math.max(1, img.naturalWidth || shot.width || 1);
+        const h = Math.max(1, img.naturalHeight || shot.height || 1);
+        const base = document.createElement('canvas');
+        base.width = w;
+        base.height = h;
+        const g = base.getContext('2d');
+        if (!g) throw new Error('canvas');
+        g.fillStyle = '#ffffff';
+        g.fillRect(0, 0, w, h);
+        g.drawImage(img, 0, 0, w, h);
+        s.base = base;
+        s.imgW = w;
+        s.imgH = h;
+        s.meta = shot.meta || s.meta;
+        s.image.onload = null;
+        s.image.onerror = null;
+        s.image.src = shot.dataUrl;
+        s.sel = null;
+        s.strokes = [];
+        s.draft = null;
+        s.refreshing = false;
+        s.root.classList.remove('scrolling');
+        if (s.hint) {
+          s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
+          s.hint.hidden = false;
+        }
+        _vizPhiShotRelayout(s);
+      } catch (e) {
+        s.refreshing = false;
+        s.root.classList.remove('scrolling');
+        if (s.hint) s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
+        _vizPhiShotToast(s, '滚动后刷新画面失败，请重试');
+      }
+    };
+    img.onerror = () => {
+      if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+      s.refreshing = false;
+      s.root.classList.remove('scrolling');
+      if (s.hint) s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
+      _vizPhiShotToast(s, '滚动后刷新画面失败，请重试');
+    };
+    img.src = shot.dataUrl;
+  }).catch((err) => {
+    if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+    s.refreshing = false;
+    s.root.classList.remove('scrolling');
+    if (s.hint) s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
+    _vizPhiShotToast(s, '滚动刷新失败：' + vizPhiClamp((err && err.message) || '请重试', 40));
+  });
+}
+
 function _vizPhiShotBind(s) {
   const root = s.root;
   root.addEventListener('pointerdown', (ev) => _vizPhiShotOnDown(s, ev));
@@ -3613,7 +4143,7 @@ function _vizPhiShotBind(s) {
     ev.preventDefault();
     _vizPhiShotClose(true);
   });
-  root.addEventListener('wheel', (ev) => { ev.preventDefault(); }, { passive: false });
+  root.addEventListener('wheel', (ev) => _vizPhiShotOnWheel(s, ev), { passive: false });
   s.toolbar.addEventListener('click', (ev) => _vizPhiShotOnToolbar(s, ev));
   s.handles.forEach((handle) => {
     handle.addEventListener('pointerdown', (ev) => _vizPhiShotOnHandleDown(s, ev, handle));
@@ -3714,7 +4244,7 @@ function _vizPhiShotSyncTools(s) {
     const color = String((colorBtns[i].dataset && colorBtns[i].dataset.color) || '');
     colorBtns[i].classList.toggle('active', color === s.color);
   }
-  if (s.undoBtn) s.undoBtn.disabled = !s.strokes.length;
+  if (s.undoBtn) s.undoBtn.disabled = !s.strokes.length && !(s.kind === 'long' && s.cropUndo);
 }
 
 function _vizPhiShotRender(s) {
@@ -3833,7 +4363,7 @@ function _vizPhiShotFlatten(s, maxEdge) {
   if (!s || !s.base || !s.sel) return null;
   const crop = vizPhiShotCropRect(s.imgRect, s.imgW, s.imgH, s.sel);
   if (!crop) return null;
-  const cap = Math.max(1, Number(maxEdge) || VIZ_PHI_SHOT_MAX_EDGE);
+  const cap = Math.max(1, Number(maxEdge) || VIZ_PHI_SHOT_EDIT_MAX_EDGE);
   const k = Math.min(1, cap / Math.max(crop.w, crop.h));
   const outW = Math.max(1, Math.round(crop.w * k));
   const outH = Math.max(1, Math.round(crop.h * k));
@@ -3860,6 +4390,7 @@ function _vizPhiShotFlatten(s, maxEdge) {
 function _vizPhiShotUndo(s) {
   if (!s) return;
   if (s.text) { _vizPhiShotTextCommit(s); return; }
+  if (s.kind === 'long') { _vizPhiShotLongUndo(s); return; }
   if (!s.strokes.length) return;
   s.strokes.pop();
   _vizPhiShotRender(s);
@@ -3881,6 +4412,11 @@ function _vizPhiShotOnDown(s, ev) {
   if (_vizPhiShotClosest(ev.target, '.viz-shot-toolbar')
     || _vizPhiShotClosest(ev.target, '.viz-shot-text-input')
     || _vizPhiShotClosest(ev.target, '.viz-shot-handle')) return;
+  if (s.kind !== 'long' && (s.refreshing || s.scrollTimer || (s.root && s.root.classList.contains('scrolling')))) {
+    ev.preventDefault();
+    _vizPhiShotToast(s, '正在刷新画面，请稍候');
+    return;
+  }
   ev.preventDefault();
   const pt = _vizPhiShotPoint(ev);
   if (s.text) _vizPhiShotTextCommit(s);
@@ -4059,6 +4595,14 @@ function _vizPhiShotOnToolbar(s, ev) {
   const tool = String((target.dataset && target.dataset.tool) || '');
   if (tool) {
     if (s.text) _vizPhiShotTextCommit(s);
+    if (s.kind === 'long') {
+      const next = (tool === 'crop' || VIZ_PHI_SHOT_TOOLS.indexOf(tool) >= 0) ? tool : 'move';
+      if (s.tool === 'crop' && next !== 'crop') _vizPhiShotLongCropClear(s);
+      s.tool = next;
+      _vizPhiShotSyncTools(s);
+      _vizPhiShotLongRender(s);
+      return;
+    }
     s.tool = VIZ_PHI_SHOT_TOOLS.indexOf(tool) >= 0 ? tool : 'move';
     _vizPhiShotSyncTools(s);
     _vizPhiShotRender(s);
@@ -4073,7 +4617,16 @@ function _vizPhiShotOnToolbar(s, ev) {
   }
   const act = String((target.dataset && target.dataset.act) || '');
   if (act === 'undo') { _vizPhiShotUndo(s); return; }
+  if (act === 'long') { _vizPhiLongStart(s); return; }
+  if (s.kind === 'long') {
+    if (act === 'copy') { _vizPhiShotLongCopy(s); return; }
+    if (act === 'save') { _vizPhiShotLongSave(s); return; }
+    if (act === 'done') { _vizPhiShotLongDone(s); return; }
+    if (act === 'cancel') _vizPhiShotClose(true);
+    return;
+  }
   if (act === 'copy') { _vizPhiShotCopy(s); return; }
+  if (act === 'save') { _vizPhiShotSave(s); return; }
   if (act === 'done') { _vizPhiShotDone(s); return; }
   if (act === 'cancel') _vizPhiShotClose(true);
 }
@@ -4087,16 +4640,17 @@ function _vizPhiShotOnKey(s, ev) {
     _vizPhiShotClose(true);
     return;
   }
-  if (ev.key === 'Enter') {
+  if (ev.key === 'Enter' && s.kind !== 'long') {
     ev.preventDefault();
     _vizPhiShotDone(s);
     return;
   }
   if ((ev.ctrlKey || ev.metaKey) && !ev.altKey) {
     const key = String(ev.key || '').toLowerCase();
-    if (key === 'c' && s.sel) {
+    if (key === 'c' && (s.kind === 'long' || s.sel)) {
       ev.preventDefault();
-      _vizPhiShotCopy(s);
+      if (s.kind === 'long') _vizPhiShotLongCopy(s);
+      else _vizPhiShotCopy(s);
       return;
     }
     if (key === 'z') {
@@ -4107,7 +4661,7 @@ function _vizPhiShotOnKey(s, ev) {
 }
 
 function _vizPhiShotTextStart(s, pt) {
-  if (!s || !s.sel) return;
+  if (!s || (!s.sel && s.kind !== 'long')) return;
   _vizPhiShotTextCommit(s);
   const input = document.createElement('textarea');
   input.className = 'viz-shot-text-input';
@@ -4117,7 +4671,9 @@ function _vizPhiShotTextStart(s, pt) {
   input.style.top = Math.round(pt.y) + 'px';
   input.style.color = s.color;
   s.root.appendChild(input);
-  const text = { input, x: pt.x, y: pt.y };
+  const img = _vizPhiShotToImage(s, pt.x, pt.y);
+  const sy = s.imgRect.h > 0 ? s.imgH / s.imgRect.h : 1;
+  const text = { input, x: pt.x, y: pt.y, imgX: img.x, imgY: img.y, size: 16 * sy };
   s.text = text;
   const grow = () => {
     input.style.height = '20px';
@@ -4150,18 +4706,22 @@ function _vizPhiShotTextCommit(s) {
   s.text = null;
   const value = String(text.input.value || '');
   try { if (text.input.parentNode) text.input.parentNode.removeChild(text.input); } catch (e) { /* 已移除 */ }
-  if (!value.trim() || !s.sel) return;
+  if (!value.trim() || (!s.sel && s.kind !== 'long')) return;
   const img = _vizPhiShotToImage(s, text.x, text.y);
-  const sy = s.imgRect.h > 0 ? s.imgH / s.imgRect.h : 1;
   s.strokes.push({
     tool: 'text',
-    x: img.x,
-    y: img.y,
+    x: (typeof text.imgX === 'number') ? text.imgX : img.x,
+    y: (typeof text.imgY === 'number') ? text.imgY : img.y,
     text: value,
     color: s.color,
-    size: 16 * sy,
+    size: Number(text.size) > 0 ? Number(text.size) : 16,
   });
-  _vizPhiShotRender(s);
+  if (s.kind === 'long') {
+    s.cropUndo = null;
+    _vizPhiShotLongRender(s);
+  } else {
+    _vizPhiShotRender(s);
+  }
   _vizPhiShotSyncTools(s);
 }
 
@@ -4172,55 +4732,119 @@ function _vizPhiShotTextCancel(s) {
   try { if (text.input.parentNode) text.input.parentNode.removeChild(text.input); } catch (e) { /* 已移除 */ }
 }
 
-function _vizPhiShotCopy(s) {
-  if (!s || !s.sel) return;
-  if (s.text) _vizPhiShotTextCommit(s);
-  const canvas = _vizPhiShotFlatten(s, 4096);
-  if (!canvas) { _vizPhiShotToast('截图生成失败，请重试'); return; }
-  const download = () => {
+function _vizPhiShotTriggerDownload(canvas, filename) {
+  if (!canvas) return false;
+  const name = filename || ('phymathia-shot-' + Date.now() + '.png');
+  const click = (href) => {
     try {
       const a = document.createElement('a');
-      a.href = canvas.toDataURL('image/png');
-      a.download = 'phymathia-shot-' + Date.now() + '.png';
+      a.href = href;
+      a.download = name;
       document.body.appendChild(a);
       a.click();
       if (a.parentNode) a.parentNode.removeChild(a);
-      _vizPhiShotToast('已下载截图');
-    } catch (e) { _vizPhiShotToast('复制失败'); }
+      return true;
+    } catch (e) { return false; }
+  };
+  try {
+    if (typeof canvas.toBlob === 'function' && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      let queued = false;
+      try {
+        canvas.toBlob((blob) => {
+          let url = '';
+          if (blob) {
+            try { url = URL.createObjectURL(blob); } catch (e) { url = ''; }
+          }
+          if (!url) {
+            try { url = canvas.toDataURL('image/png'); } catch (e) { url = ''; }
+          }
+          if (!url) return;
+          click(url);
+          if (blob && url.indexOf('blob:') === 0) {
+            try { setTimeout(() => { try { URL.revokeObjectURL(url); } catch (e) { /* 已回收 */ } }, 2000); } catch (e) { /* 忽略 */ }
+          }
+        }, 'image/png');
+        queued = true;
+      } catch (e) { queued = false; }
+      if (queued) return true;
+    }
+  } catch (e) { /* 落到 dataURL */ }
+  try { return click(canvas.toDataURL('image/png')); } catch (e) { return false; }
+}
+
+// 高清 PNG 复制：能写剪贴板就写 PNG；不能写时明确提示并落到下载。
+function _vizPhiShotCopyCanvas(canvas, prefix, toast) {
+  if (!canvas) return;
+  const notify = typeof toast === 'function' ? toast : () => {};
+  const fallback = () => {
+    if (_vizPhiShotTriggerDownload(canvas, (prefix || 'phymathia-shot') + '-' + Date.now() + '.png')) {
+      notify('当前环境不能写剪贴板，已下载高清 PNG');
+    } else {
+      notify('复制失败');
+    }
   };
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard
       && typeof navigator.clipboard.write === 'function' && typeof ClipboardItem !== 'undefined') {
       const blobPromise = new Promise((resolve, reject) => {
         try {
-          canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error('encode')); }, 'image/png');
+          if (typeof canvas.toBlob === 'function') {
+            canvas.toBlob((blob) => { if (blob) resolve(blob); else reject(new Error('encode')); }, 'image/png');
+            return;
+          }
+          reject(new Error('no-blob'));
         } catch (e) { reject(e); }
       });
       navigator.clipboard.write([new ClipboardItem({ 'image/png': blobPromise })]).then(() => {
-        _vizPhiShotToast('已复制，可粘贴到别处');
-      }, download);
+        notify('已复制高清 PNG，可粘贴到别处');
+      }, fallback);
       return;
     }
   } catch (e) { /* 落到下载 */ }
-  download();
+  fallback();
+}
+
+function _vizPhiShotCopy(s) {
+  if (!s || !s.sel) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotFlatten(s, VIZ_PHI_SHOT_EDIT_MAX_EDGE);
+  if (!canvas) { _vizPhiShotToast(s, '截图生成失败，请重试'); return; }
+  _vizPhiShotCopyCanvas(canvas, 'phymathia-shot', (msg) => _vizPhiShotToast(s, msg));
+}
+
+function _vizPhiShotSave(s) {
+  if (!s || !s.sel) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotFlatten(s, VIZ_PHI_SHOT_EDIT_MAX_EDGE);
+  if (!canvas) { _vizPhiShotToast(s, '截图生成失败，请重试'); return; }
+  if (_vizPhiShotTriggerDownload(canvas, 'phymathia-shot-' + Date.now() + '.png')) {
+    _vizPhiShotToast(s, '已保存高清 PNG');
+  } else {
+    _vizPhiShotToast(s, '保存失败，请重试');
+  }
 }
 
 function _vizPhiShotDone(s) {
   if (!s || !s.sel) return;
   if (s.text) _vizPhiShotTextCommit(s);
-  const canvas = _vizPhiShotFlatten(s, VIZ_PHI_SHOT_MAX_EDGE);
-  if (!canvas) { _vizPhiShotToast('截图生成失败，请重试'); return; }
-  let dataUrl = canvas.toDataURL('image/jpeg', VIZ_PHI_SHOT_QUALITY);
-  if (dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) dataUrl = canvas.toDataURL('image/jpeg', 0.55);
-  if (!/^data:image\/jpeg;base64,/.test(dataUrl) || dataUrl.length > VIZ_PHI_SHOT_DATAURL_MAX) {
-    _vizPhiShotToast('截图太大，换个小一点的区域再试');
-    return;
-  }
+  const canvas = _vizPhiShotFlatten(s, VIZ_PHI_SHOT_EDIT_MAX_EDGE);
+  if (!canvas) { _vizPhiShotToast(s, '截图生成失败，请重试'); return; }
+  const edit = _vizPhiShotEncodeEdit(canvas);
+  if (!edit) { _vizPhiShotToast(s, '截图编码失败，换个小一点的区域再试'); return; }
+  const attach = _vizPhiShotAttachJpeg(canvas);
+  if (!attach) { _vizPhiShotToast(s, '截图太大，换个小一点的区域再试'); return; }
   const st = s.st;
   const replaceIdx = s.replaceIdx;
   const source = s.source;
   _vizPhiShotClose(false);
-  _vizPhiAddShot(st, { dataUrl, width: canvas.width, height: canvas.height, source }, replaceIdx);
+  _vizPhiAddShot(st, {
+    dataUrl: edit.dataUrl,
+    attachDataUrl: attach,
+    width: edit.width,
+    height: edit.height,
+    source,
+    meta: s.meta || undefined,
+  }, replaceIdx);
 }
 
 function _vizPhiShotClose(cancelled) {
@@ -4247,6 +4871,12 @@ function _vizPhiShotClose(cancelled) {
     window.clearTimeout(s.toastTimer);
     s.toastTimer = 0;
   }
+  if (s.scrollTimer) {
+    window.clearTimeout(s.scrollTimer);
+    s.scrollTimer = 0;
+  }
+  s.refreshToken = (s.refreshToken || 0) + 1;
+  s.refreshing = false;
   if (s.onKey) {
     try { document.removeEventListener('keydown', s.onKey, true); } catch (e) { /* 已移除 */ }
     s.onKey = null;
@@ -4258,10 +4888,1284 @@ function _vizPhiShotClose(cancelled) {
   }
 }
 
+
+// ===== 长截图：滚动作业（2026-12-16） =====
+// 选区在普通截图窗里定好后点「长截图」：桥内按步长滚动 → 每步抓一帧（后续帧
+// 跳过 fixed/sticky）→ 按实际滚动位移在父页面拼接，最后打开可滚动长图编辑器。
+function _vizPhiLongPreviewUrl(base) {
+  if (!base) return '';
+  const bw = Math.max(1, Number(base.width) || 1);
+  const bh = Math.max(1, Number(base.height) || 1);
+  const maxPix = 3000000;
+  let k = Math.min(1, Math.sqrt(maxPix / (bw * bh)));
+  if (base.tagName === 'CANVAS' || base.getContext) {
+    // 捕获结果已在内存里，预览图不需要原分辨率；省内存也省编码时间。
+    const maxW = 1000;
+    k = Math.min(k, maxW / bw);
+  }
+  const w = Math.max(1, Math.round(bw * k));
+  const h = Math.max(1, Math.round(bh * k));
+  try {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const g = c.getContext('2d');
+    if (!g) return '';
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, w, h);
+    g.drawImage(base, 0, 0, w, h);
+    return c.toDataURL('image/jpeg', 0.86);
+  } catch (e) {
+    return '';
+  }
+}
+
+function _vizPhiLongCaptureIframe(L) {
+  if (!L) return null;
+  try {
+    const ctx = _vizPhiResolveMount(L.mount);
+    return (ctx && ctx.iframe) || (L.mount && L.mount.iframe) || L.iframe || null;
+  } catch (e) { return L.iframe || null; }
+}
+
+function _vizPhiLongCaptureSyncBox(L) {
+  if (!L) return;
+  const iframe = _vizPhiLongCaptureIframe(L);
+  let rect = null;
+  try {
+    if (iframe && iframe.getBoundingClientRect) rect = iframe.getBoundingClientRect();
+  } catch (e) { rect = null; }
+  const visible = !!(rect && rect.width > 0 && rect.height > 0);
+  if (L.catcher) {
+    if (visible) {
+      _vizPhiShotBox(L.catcher, rect.left, rect.top, rect.width, rect.height);
+      L.catcher.style.display = 'block';
+    } else {
+      _vizPhiShotBox(L.catcher, 0, 0, 0, 0);
+      L.catcher.style.display = 'none';
+    }
+  }
+  if (L.frame) {
+    if (visible && L.cropCss && L.innerW && L.innerH) {
+      const sx = rect.width / L.innerW;
+      const sy = rect.height / L.innerH;
+      _vizPhiShotBox(L.frame,
+        rect.left + L.cropCss.x * sx,
+        rect.top + L.cropCss.y * sy,
+        L.cropCss.w * sx,
+        L.cropCss.h * sy);
+      L.frame.hidden = false;
+    } else {
+      L.frame.hidden = true;
+    }
+  }
+  if (L.iframeRect) L.iframeRect = rect;
+}
+
+function _vizPhiLongCaptureToast(L, msg) {
+  if (!L || !L.toast) return;
+  L.toast.textContent = String(msg || '');
+  L.toast.hidden = false;
+  if (L.toastTimer) window.clearTimeout(L.toastTimer);
+  L.toastTimer = window.setTimeout(() => {
+    if (_vizPhiLongCapture === L && L.toast) L.toast.hidden = true;
+  }, 1800);
+}
+
+function _vizPhiLongCaptureBuild(L) {
+  const root = document.createElement('div');
+  root.className = 'viz-shot-overlay viz-shot-long-capture';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-label', '长截图');
+  root.innerHTML = ''
+    + '<div class="viz-shot-long-catcher"></div>'
+    + '<div class="viz-shot-long-frame" hidden></div>'
+    + '<div class="viz-shot-long-hud">'
+    + '<div class="viz-shot-long-status">正在准备长截图…</div>'
+    + '<div class="viz-shot-long-actions">'
+    + '<button type="button" class="viz-shot-long-btn" data-long="auto" disabled>自动滚到底</button>'
+    + '<button type="button" class="viz-shot-long-btn primary" data-long="finish" disabled>完成</button>'
+    + '<button type="button" class="viz-shot-long-btn" data-long="cancel">取消</button>'
+    + '</div>'
+    + '<div class="viz-shot-long-tip">滚轮向下继续截取，滚到需要的位置后点「完成」</div>'
+    + '</div>'
+    + '<div class="viz-shot-toast" hidden></div>';
+  document.body.appendChild(root);
+  L.root = root;
+  L.catcher = root.querySelector('.viz-shot-long-catcher');
+  L.frame = root.querySelector('.viz-shot-long-frame');
+  L.hud = root.querySelector('.viz-shot-long-hud');
+  L.status = root.querySelector('.viz-shot-long-status');
+  L.autoBtn = root.querySelector('[data-long="auto"]');
+  L.finishBtn = root.querySelector('[data-long="finish"]');
+  L.toast = root.querySelector('.viz-shot-toast');
+  L.toastTimer = 0;
+  L.wheelToastAt = 0;
+  L.ready = false;
+  L.wheelAccum = 0;
+  L.autoScrolling = false;
+  L.pumping = false;
+  L.finishing = false;
+  L.atBottom = false;
+  L.capped = false;
+  L.frameCount = 0;
+  L.outH = 0;
+  L.closed = false;
+  _vizPhiLongCaptureSyncBox(L);
+  L.onWheel = (ev) => {
+    if (!L || L.closed) return;
+    ev.preventDefault();
+    if (L.finishing) return;
+    if (!L.ready && L.frameCount === 0) return;
+    if (L.atBottom || L.capped) {
+      const now = Date.now();
+      if (!L.wheelToastAt || now - L.wheelToastAt > 1500) {
+        L.wheelToastAt = now;
+        _vizPhiLongCaptureToast(L, L.atBottom ? '已滚到底，点「完成」生成长图' : '已达长图上限，点「完成」生成长图');
+      }
+      return;
+    }
+    const unit = ev.deltaMode === 1 ? 16
+      : (ev.deltaMode === 2 ? Math.max(1, L.cropCss ? L.cropCss.h : 400) : 1);
+    const dy = Number(ev.deltaY || 0) * unit;
+    if (dy <= 0) {
+      const now = Date.now();
+      if (!L.wheelToastAt || now - L.wheelToastAt > 1500) {
+        L.wheelToastAt = now;
+        _vizPhiLongCaptureToast(L, '长截图只向下延伸，请向下滚动');
+      }
+      return;
+    }
+    if (L.autoScrolling) return;
+    L.wheelAccum = Math.min((L.stepLimitCss || 300) * 2, (L.wheelAccum || 0) + dy);
+    _vizPhiLongCapturePump(L).catch(() => {});
+  };
+  window.addEventListener('wheel', L.onWheel, { passive: false });
+  L.onKey = (ev) => {
+    if (!L || L.closed) return;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      ev.stopPropagation();
+      _vizPhiLongCaptureClose(L, true);
+    }
+  };
+  document.addEventListener('keydown', L.onKey, true);
+  L.onResize = () => _vizPhiLongCaptureSyncBox(L);
+  window.addEventListener('resize', L.onResize);
+  root.addEventListener('click', (ev) => {
+    const btn = ev.target && ev.target.closest ? ev.target.closest('[data-long]') : null;
+    if (!btn) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const act = String(btn.dataset.long || '');
+    if (act === 'cancel') { _vizPhiLongCaptureClose(L, true); return; }
+    if (act === 'finish') { _vizPhiLongCaptureFinish(L); return; }
+    if (act === 'auto') { _vizPhiLongCaptureToggleAuto(L); return; }
+  });
+  root.addEventListener('contextmenu', (ev) => {
+    if (ev.target && ev.target.closest && ev.target.closest('.viz-shot-long-hud')) return;
+    ev.preventDefault();
+  });
+}
+
+function _vizPhiLongCaptureEnable(L, on) {
+  if (!L || L.closed) return;
+  L.ready = !!on;
+  if (L.autoBtn) {
+    L.autoBtn.disabled = !on || L.maxScrollDeltaCss <= 0 || !!L.finishing;
+  }
+  if (L.finishBtn) {
+    L.finishBtn.disabled = !on || !L.frameCount || !!L.finishing;
+  }
+}
+
+function _vizPhiLongCaptureUpdateHud(L) {
+  if (!L || L.closed || !L.status) return;
+  const parts = [];
+  if (L.frameCount) parts.push('已截取 ' + L.outH + ' px · ' + L.frameCount + ' 帧');
+  else parts.push('正在截取第一屏…');
+  if (L.atBottom) parts.push('已到底');
+  else if (L.capped || (L.maxOutH && L.outH >= L.maxOutH - 0.5)) parts.push('已到长图上限');
+  else if (L.scaleY && L.cropCss && L.maxScrollDeltaCss > 0) {
+    const tail = Math.max(L.cropCss.h, (Number(L.viewBottom) || 0) - L.cropCss.y);
+    const total = Math.min(L.maxOutH || 999999, Math.round((L.maxScrollDeltaCss + tail) * L.scaleY));
+    if (total > L.outH) parts.push('约 ' + total + ' px');
+  }
+  if (L.autoScrolling) parts.push('自动滚动中…');
+  L.status.textContent = parts.join(' · ');
+  if (L.autoBtn) {
+    if (L.autoScrolling) {
+      L.autoBtn.textContent = '停止滚动';
+      L.autoBtn.classList.add('stopping');
+      L.autoBtn.disabled = !!L.finishing;
+    } else {
+      L.autoBtn.textContent = '自动滚到底';
+      L.autoBtn.classList.remove('stopping');
+      L.autoBtn.disabled = !L.ready || L.maxScrollDeltaCss <= 0 || L.atBottom || L.capped || !!L.finishing;
+    }
+  }
+  if (L.finishBtn) L.finishBtn.disabled = !L.ready || !L.frameCount || !!L.finishing;
+}
+
+function _vizPhiLongCaptureMaxTarget(L) {
+  if (!L || !L.outCanvas || !L.outHFrame) return L ? L.currentDeltaCss : 0;
+  const overlapPx = Math.max(4, Math.round(L.outHFrame * 0.12));
+  const byOverlap = (L.outH - overlapPx) / L.scaleY;
+  const byHeight = (L.maxOutH - L.outHFrame) / L.scaleY;
+  return Math.max(L.currentDeltaCss, Math.min(L.maxScrollDeltaCss, byOverlap, byHeight));
+}
+
+async function _vizPhiLongCaptureFrame(L, opts) {
+  if (!L || L.closed) throw new Error('已取消');
+  const deltaCss = Math.max(0, Number(opts && opts.deltaCss) || 0);
+  const res = await _vizPhiReqBridgeIframe(L.iframe, {
+    op: 'shot',
+    scale: L.scaleRequest,
+    skipFixed: L.frameCount > 0,
+    point: { x: L.point.x, y: L.point.y },
+  }, 30000);
+  if (!L || L.closed) return;
+  const raw = res && res.shot;
+  if (!raw || !_vizPhiShotDataOk(raw.dataUrl, VIZ_PHI_SHOT_RAW_MAX)) throw new Error('截图数据无效');
+  const meta = raw.meta || {};
+  const innerW = Math.max(1, Number(meta.innerW) || L.innerW);
+  const innerH = Math.max(1, Number(meta.innerH) || L.innerH);
+  const img = await new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => resolve(im);
+    im.onerror = () => reject(new Error('截图解码失败'));
+    im.src = raw.dataUrl;
+  });
+  if (!L || L.closed) return;
+  if (L.frameCount === 0) {
+    const shotW = Math.max(1, Number(raw.width) || img.naturalWidth || 1);
+    const shotH = Math.max(1, Number(raw.height) || img.naturalHeight || 1);
+    const sx = Math.max(0.01, shotW / innerW);
+    const sy = Math.max(0.01, shotH / innerH);
+    L.outW = Math.max(1, Math.round(L.cropCss.w * sx));
+    L.outHFrame = Math.max(1, Math.round(L.cropCss.h * sy));
+    L.scaleY = L.outHFrame / L.cropCss.h;
+    L.maxOutH = Math.min(VIZ_PHI_SHOT_LONG_MAX_H,
+      Math.max(1, Math.floor(VIZ_PHI_SHOT_LONG_MAX_PIXELS / L.outW)));
+    if (L.outHFrame > L.maxOutH) throw new Error('选区过高，超出长图尺寸上限');
+    L.outCanvas = document.createElement('canvas');
+    L.outCanvas.width = L.outW;
+    L.outCanvas.height = L.outHFrame;
+    L.accH = L.outHFrame;
+    L.outH = 0;
+  }
+  const deltaPx = Math.max(0, Math.round(deltaCss * L.scaleY));
+  const step = vizPhiShotStitchStep(L.outH, deltaPx, L.outHFrame);
+  if (step.gap) throw new Error('两次截图之间漏了内容，请重新长截图');
+  L.currentDeltaCss = Math.max(0, deltaCss);
+  if (step.rows <= 0) { img.src = ''; return; }
+  const rows = Math.max(1, step.rows);
+  const shotW = Math.max(1, Number(raw.width) || img.naturalWidth || 1);
+  const shotH = Math.max(1, Number(raw.height) || img.naturalHeight || 1);
+  const srcScaleX = shotW / innerW;
+  const srcScaleY = shotH / innerH;
+  const baseSrcX = L.cropCss.x * srcScaleX;
+  const baseSrcY = L.cropCss.y * srcScaleY;
+  const srcW = Math.max(1, L.cropCss.w * srcScaleX);
+  const srcH = Math.max(1, L.cropCss.h * srcScaleY);
+  const newBottom = L.outH + rows;
+  if (newBottom > L.maxOutH) {
+    img.src = '';
+    L.capped = true;
+    return;
+  }
+  // 滚到页面/容器底部时，选区下沿到可视区底部还可能有内容（浏览器无法再滚）；
+  // 这不是重叠帧，而应作为最后一截补齐，避免“自动滚到底”漏掉页面尾部。
+  let extraRows = 0;
+  if (opts && opts.extendBottom && !L.bottomExtended) {
+    L.bottomExtended = true;
+    const viewBottom = Number(L.viewBottom) || 0;
+    const cropBottom = L.cropCss.y + L.cropCss.h;
+    const extraCss = Math.max(0, viewBottom - cropBottom);
+    const wantRows = Math.round(extraCss * L.scaleY);
+    if (wantRows > 0) {
+      extraRows = Math.min(wantRows, Math.max(0, L.maxOutH - newBottom));
+      if (extraRows < wantRows) L.capped = true;
+      var extraSrcY = baseSrcY + srcH;
+      var extraSrcH = Math.max(0, Math.min(shotH - extraSrcY, (extraRows / L.scaleY) * srcScaleY));
+      if (extraSrcH <= 0) extraRows = 0;
+    }
+  }
+  const totalBottom = newBottom + extraRows;
+  if (totalBottom > L.outCanvas.height) {
+    const next = document.createElement('canvas');
+    next.width = L.outW;
+    next.height = Math.min(L.maxOutH, Math.max(totalBottom, Math.min(L.maxOutH, Math.max(L.accH * 2, totalBottom))));
+    const ng = next.getContext('2d');
+    if (!ng) throw new Error('无法创建长图画布');
+    ng.fillStyle = '#ffffff';
+    ng.fillRect(0, 0, next.width, next.height);
+    ng.drawImage(L.outCanvas, 0, 0);
+    L.outCanvas = next;
+    L.accH = next.height;
+  }
+  const g = L.outCanvas.getContext('2d');
+  if (!g) throw new Error('无法创建长图画布');
+  const rowStart = L.outHFrame - rows;
+  const sliceSrcY = baseSrcY + (rowStart / L.outHFrame) * srcH;
+  const sliceH = (rows / L.outHFrame) * srcH;
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, L.outH, L.outW, rows);
+  g.drawImage(img, baseSrcX, sliceSrcY, srcW, sliceH, 0, L.outH, L.outW, rows);
+  if (extraRows > 0) {
+    g.fillRect(0, newBottom, L.outW, extraRows);
+    g.drawImage(img, baseSrcX, extraSrcY, srcW, extraSrcH, 0, newBottom, L.outW, extraRows);
+  }
+  L.outH = totalBottom;
+  L.frameCount++;
+  try { img.src = ''; } catch (e) { /* 释放 */ }
+  if (L.outH >= L.maxOutH - 0.5) L.capped = true;
+}
+
+async function _vizPhiLongCapturePump(L, force) {
+  if (!L || L.closed || L.pumping || L.finishing) return;
+  if (!L.ready && L.frameCount === 0) return;
+  L.pumping = true;
+  try {
+    while (L === _vizPhiLongCapture && !L.closed && !L.finishing) {
+      if (!L.frameCount) break;
+      let advance = 0;
+      if (L.autoScrolling) advance = L.stepLimitCss;
+      else {
+        if (!force && L.wheelAccum < 12) break;
+        advance = Math.min(L.stepLimitCss, L.wheelAccum);
+        if (advance <= 0) break;
+      }
+      const maxT = _vizPhiLongCaptureMaxTarget(L);
+      const target = Math.min(L.maxScrollDeltaCss, maxT, L.currentDeltaCss + advance);
+      if (target <= L.currentDeltaCss + 0.25) {
+        L.autoScrolling = false;
+        L.wheelAccum = 0;
+        if (L.currentDeltaCss >= L.maxScrollDeltaCss - 0.5) L.atBottom = true;
+        else L.capped = true;
+        break;
+      }
+      if (!L.autoScrolling) {
+        L.wheelAccum = Math.max(0, L.wheelAccum - (target - L.currentDeltaCss));
+      } else {
+        L.wheelAccum = 0;
+      }
+      const res = await _vizPhiReqBridgeIframe(L.iframe, {
+        op: 'scroll-to',
+        targetId: L.scrollTargetId || undefined,
+        point: { x: L.point.x, y: L.point.y },
+        y: L.startScrollY + target,
+      }, 15000);
+      if (!L || L.closed || L.finishing) break;
+      const sc = res && res.info && res.info.scroll;
+      if (sc) {
+        if (sc.targetId && !L.scrollTargetId) L.scrollTargetId = String(sc.targetId);
+        if (typeof sc.scrollY === 'number') {
+          const maxY = Math.max(L.maxScrollY, Number(sc.maxScrollY) || 0);
+          L.maxScrollY = maxY;
+          L.maxScrollDeltaCss = Math.max(0, maxY - L.startScrollY);
+        }
+      }
+      const actualScrollY = sc && typeof sc.scrollY === 'number'
+        ? Number(sc.scrollY) : (L.startScrollY + target);
+      const actualDelta = Math.max(0, actualScrollY - L.startScrollY);
+      if (actualDelta <= L.currentDeltaCss + 0.25) {
+        L.autoScrolling = false;
+        L.wheelAccum = 0;
+        if (actualScrollY >= L.maxScrollY - 0.5 || target >= L.maxScrollDeltaCss - 0.5) L.atBottom = true;
+        else L.capped = true;
+        break;
+      }
+      const reachedBottom = actualScrollY >= L.maxScrollY - 0.5;
+      await _vizPhiLongCaptureFrame(L, { deltaCss: actualDelta, extendBottom: reachedBottom });
+      if (!L || L.closed || L.finishing) break;
+      if (reachedBottom) {
+        L.atBottom = true;
+        L.autoScrolling = false;
+      }
+      if (L.outH >= L.maxOutH - 0.5) {
+        L.capped = true;
+        L.autoScrolling = false;
+      }
+      _vizPhiLongCaptureUpdateHud(L);
+      if (L.atBottom || L.capped) {
+        L.wheelAccum = 0;
+        break;
+      }
+      force = false;
+      if (!L.autoScrolling && L.wheelAccum < 12) break;
+    }
+  } catch (err) {
+    if (L === _vizPhiLongCapture && !L.closed) {
+      const st = L.st;
+      const msg = String((err && err.message) || err || '长截图失败');
+      _vizPhiLongCaptureClose(L, false);
+      _vizPhiAssistantNotice(st, '长截图失败：' + vizPhiClamp(msg, 120), 'error');
+      if (typeof showToast === 'function') showToast('长截图失败');
+    }
+  } finally {
+    L.pumping = false;
+    if (L === _vizPhiLongCapture && !L.closed) {
+      if (L.frameCount && !L.finishing) L.ready = true;
+      _vizPhiLongCaptureUpdateHud(L);
+      if (!L.finishing && !L.autoScrolling && L.wheelAccum > 0
+        && !L.atBottom && !L.capped && !L.wheelTimer) {
+        L.wheelTimer = window.setTimeout(() => {
+          if (!L || L.closed) return;
+          L.wheelTimer = 0;
+          if (L !== _vizPhiLongCapture || L.pumping || L.finishing) return;
+          if (L.wheelAccum > 0 && !L.atBottom && !L.capped) {
+            _vizPhiLongCapturePump(L, true).catch(() => {});
+          }
+        }, 180);
+      }
+    }
+  }
+}
+
+async function _vizPhiLongCaptureBoot(L) {
+  const ctx = _vizPhiResolveMount(L.mount);
+  const iframe = (ctx && ctx.iframe) || (L.mount && L.mount.iframe) || null;
+  if (!iframe) throw new Error('可视化还没加载好');
+  L.iframe = iframe;
+  let rect = null;
+  try { rect = iframe.getBoundingClientRect ? iframe.getBoundingClientRect() : null; } catch (e) { rect = null; }
+  const wPx = Math.max(1, (rect && rect.width) || iframe.clientWidth || 1);
+  const hPx = Math.max(1, (rect && rect.height) || iframe.clientHeight || 1);
+  const cx = L.cropNorm.x + L.cropNorm.w / 2;
+  const cy = L.cropNorm.y + L.cropNorm.h / 2;
+  const res = await _vizPhiReqBridgeIframe(iframe, {
+    op: 'scroll-info',
+    point: { x: cx * wPx, y: cy * hPx },
+  }, 15000);
+  if (!L || L.closed) return;
+  const info = res && res.info;
+  if (!info || !info.scroll) throw new Error('拿不到页面滚动信息');
+  const innerW = Math.max(1, Number(info.innerW) || 1);
+  const innerH = Math.max(1, Number(info.innerH) || 1);
+  const sc = info.scroll;
+  const docRect = { x: 0, y: 0, w: innerW, h: innerH };
+  let viewRect = docRect;
+  if (sc.kind !== 'document') {
+    const r = sc.rect || { x: 0, y: 0, w: innerW, h: innerH };
+    const vr = {
+      x: Number(r.x) || 0,
+      y: Number(r.y) || 0,
+      w: Math.max(1, Math.min(Number(r.w) || innerW, Number(sc.clientW) || innerW)),
+      h: Math.max(1, Math.min(Number(r.h) || innerH, Number(sc.clientH) || innerH)),
+    };
+    viewRect = vizPhiShotClampRect(vr, docRect) || docRect;
+  }
+  const rawCrop = {
+    x: L.cropNorm.x * innerW,
+    y: L.cropNorm.y * innerH,
+    w: L.cropNorm.w * innerW,
+    h: L.cropNorm.h * innerH,
+  };
+  const crop = vizPhiShotClampRect(rawCrop, viewRect);
+  if (!crop || crop.w < 8 || crop.h < 8) {
+    throw new Error('选区不在可滚动区域内，请重新框选');
+  }
+  L.innerW = innerW;
+  L.innerH = innerH;
+  L.dpr = Math.max(1, Number(info.dpr) || 1);
+  L.cropCss = crop;
+  L.viewRect = viewRect;
+  L.viewBottom = sc.kind === 'document' ? innerH : (viewRect.y + viewRect.h);
+  L.scroll = sc;
+  L.scrollTargetId = String(sc.targetId || '');
+  L.startScrollY = Number(sc.scrollY) || 0;
+  L.maxScrollY = Math.max(L.startScrollY, Number(sc.maxScrollY) || 0);
+  L.maxScrollDeltaCss = Math.max(0, L.maxScrollY - L.startScrollY);
+  L.currentDeltaCss = 0;
+  L.point = { x: crop.x + crop.w / 2, y: crop.y + crop.h / 2 };
+  L.scaleRequest = Math.min(2, Math.max(1, L.dpr));
+  L.stepLimitCss = Math.max(16, crop.h * 0.78);
+  L.overlapCss = Math.max(8, crop.h - L.stepLimitCss);
+  L.autoScrolling = false;
+  L.pumping = false;
+  L.finishing = false;
+  L.atBottom = false;
+  L.capped = false;
+  L.wheelAccum = 0;
+  L.frameCount = 0;
+  L.outH = 0;
+  L.ready = false;
+  _vizPhiLongCaptureSyncBox(L);
+  if (L.status) L.status.textContent = '正在截取第一屏…';
+  _vizPhiLongCaptureEnable(L, false);
+  await _vizPhiLongCaptureFrame(L, { deltaCss: 0 });
+  if (!L || L.closed) return;
+  if (L.maxScrollDeltaCss <= 0) L.atBottom = true;
+  _vizPhiLongCaptureEnable(L, true);
+  _vizPhiLongCaptureUpdateHud(L);
+}
+
+function _vizPhiLongStart(s) {
+  if (!s || !s.sel || s.kind === 'long') return;
+  const crop = vizPhiShotCropRect(s.imgRect, s.imgW, s.imgH, s.sel);
+  if (!crop || crop.w < 4 || crop.h < 4) {
+    _vizPhiShotToast(s, '选区太小，无法生成长截图');
+    return;
+  }
+  const norm = {
+    x: crop.x / Math.max(1, s.imgW),
+    y: crop.y / Math.max(1, s.imgH),
+    w: crop.w / Math.max(1, s.imgW),
+    h: crop.h / Math.max(1, s.imgH),
+  };
+  const mount = s.mount;
+  const st = s.st;
+  const source = s.source;
+  const replaceIdx = s.replaceIdx;
+  if (_vizPhiLongCapture) _vizPhiLongCaptureClose(_vizPhiLongCapture, false);
+  _vizPhiShotClose(false);
+  const L = {
+    kind: 'capture',
+    mount: mount,
+    st: st,
+    source: source,
+    replaceIdx: replaceIdx,
+    cropNorm: norm,
+    iframe: null,
+    root: null,
+    ready: false,
+    frameCount: 0,
+    outH: 0,
+    currentDeltaCss: 0,
+  };
+  _vizPhiLongCapture = L;
+  _vizPhiLongCaptureBuild(L);
+  _vizPhiLongCaptureBoot(L).catch((err) => {
+    if (_vizPhiLongCapture !== L) return;
+    const msg = String((err && err.message) || err || '长截图失败');
+    _vizPhiLongCaptureClose(L, false);
+    _vizPhiAssistantNotice(st, '长截图失败：' + vizPhiClamp(msg, 120), 'error');
+    if (typeof showToast === 'function') showToast('长截图失败');
+  });
+}
+
+function _vizPhiLongCaptureToggleAuto(L) {
+  if (!L || L.closed || L.finishing) return;
+  if (L.autoScrolling) {
+    L.autoScrolling = false;
+    L.wheelAccum = 0;
+    _vizPhiLongCaptureUpdateHud(L);
+    return;
+  }
+  if (L.maxScrollDeltaCss <= 0) {
+    _vizPhiLongCaptureToast(L, '当前页面没有更多可滚动内容');
+    return;
+  }
+  if (L.atBottom || L.capped) {
+    _vizPhiLongCaptureToast(L, L.atBottom ? '已滚到底，点「完成」生成长图' : '已达长图上限，点「完成」生成长图');
+    return;
+  }
+  L.autoScrolling = true;
+  L.wheelAccum = 0;
+  _vizPhiLongCaptureUpdateHud(L);
+  _vizPhiLongCapturePump(L).catch(() => {});
+}
+
+function _vizPhiLongCaptureFinish(L) {
+  if (!L || L.closed || L.finishing) return;
+  if (!L.frameCount || !L.outCanvas) {
+    _vizPhiLongCaptureToast(L, '还没有截到画面，请稍候');
+    return;
+  }
+  L.finishing = true;
+  L.autoScrolling = false;
+  L.wheelAccum = 0;
+  _vizPhiLongCaptureUpdateHud(L);
+  const wait = () => {
+    if (L !== _vizPhiLongCapture || L.closed) return;
+    if (L.pumping) { window.setTimeout(wait, 60); return; }
+    const canvas = document.createElement('canvas');
+    canvas.width = L.outW;
+    canvas.height = Math.max(1, L.outH);
+    const g = canvas.getContext('2d');
+    if (!g) {
+      const st = L.st;
+      _vizPhiLongCaptureClose(L, false);
+      _vizPhiAssistantNotice(st, '长截图失败：无法创建长图画布', 'error');
+      return;
+    }
+    g.fillStyle = '#ffffff';
+    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.drawImage(L.outCanvas, 0, 0, L.outW, L.outH, 0, 0, canvas.width, canvas.height);
+    const mount = L.mount;
+    const source = L.source;
+    const replaceIdx = L.replaceIdx;
+    _vizPhiLongCaptureClose(L, false);
+    _vizPhiShotOpenLong(mount, {
+      base: canvas,
+      width: canvas.width,
+      height: canvas.height,
+      source: source,
+      previewSrc: _vizPhiLongPreviewUrl(canvas),
+    }, replaceIdx);
+  };
+  wait();
+}
+
+function _vizPhiLongCaptureClose(L, cancelled) {
+  const s = L || _vizPhiLongCapture;
+  if (!s) return;
+  if (_vizPhiLongCapture === s) _vizPhiLongCapture = null;
+  if (s.closed) return;
+  s.closed = true;
+  s.autoScrolling = false;
+  if (s.wheelTimer) {
+    window.clearTimeout(s.wheelTimer);
+    s.wheelTimer = 0;
+  }
+  if (s.toastTimer) {
+    window.clearTimeout(s.toastTimer);
+    s.toastTimer = 0;
+  }
+  if (s.onWheel) {
+    try { window.removeEventListener('wheel', s.onWheel); } catch (e) { /* 已移除 */ }
+    s.onWheel = null;
+  }
+  if (s.onKey) {
+    try { document.removeEventListener('keydown', s.onKey, true); } catch (e) { /* 已移除 */ }
+    s.onKey = null;
+  }
+  if (s.onResize) {
+    try { window.removeEventListener('resize', s.onResize); } catch (e) { /* 已移除 */ }
+    s.onResize = null;
+  }
+  if (s.root && s.root.parentNode) {
+    try { s.root.parentNode.removeChild(s.root); } catch (e) { /* 已移除 */ }
+  }
+  s.root = null;
+  if (!s.restoredScroll && s.iframe && s.startScrollY != null && s.point) {
+    s.restoredScroll = true;
+    try {
+      _vizPhiReqBridgeIframe(s.iframe, {
+        op: 'scroll-to',
+        targetId: s.scrollTargetId || undefined,
+        point: s.point,
+        y: s.startScrollY,
+      }, 4000).catch(() => {});
+    } catch (e) { /* 忽略 */ }
+  }
+}
+
+
+// ===== 长截图编辑器（2026-12-16） =====
+// 独立可滚动长图编辑窗：滚轮/拖动浏览整张长图，支持框选裁剪、画框/箭头/文字标注，
+// 复制/保存高清 PNG，完成后拆成有序分段随消息发送。
+function _vizPhiShotLongFlatten(s) {
+  if (!s || !s.base) return null;
+  const W = Math.max(1, Math.round(s.imgW));
+  const H = Math.max(1, Math.round(s.imgH));
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, W, H);
+  try { ctx.drawImage(s.base, 0, 0, W, H); } catch (e) { return null; }
+  const map = (x, y) => ({ x: Number(x) || 0, y: Number(y) || 0 });
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, W, H);
+  ctx.clip();
+  s.strokes.forEach((cmd) => _vizPhiShotDrawCmd(ctx, cmd, map, 1, s.base));
+  ctx.restore();
+  return canvas;
+}
+
+function _vizPhiShotLongCopy(s) {
+  if (!s || !s.base) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotLongFlatten(s);
+  if (!canvas) { _vizPhiShotToast(s, '长截图生成失败，请重试'); return; }
+  _vizPhiShotCopyCanvas(canvas, 'phymathia-long-shot', (msg) => _vizPhiShotToast(s, msg));
+}
+
+function _vizPhiShotLongSave(s) {
+  if (!s || !s.base) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotLongFlatten(s);
+  if (!canvas) { _vizPhiShotToast(s, '长截图生成失败，请重试'); return; }
+  if (_vizPhiShotTriggerDownload(canvas, 'phymathia-long-shot-' + Date.now() + '.png')) {
+    _vizPhiShotToast(s, '已保存高清长图 PNG');
+  } else {
+    _vizPhiShotToast(s, '保存失败，请重试');
+  }
+}
+
+function _vizPhiShotLongDone(s) {
+  if (!s || !s.base) return;
+  if (s.text) _vizPhiShotTextCommit(s);
+  const canvas = _vizPhiShotLongFlatten(s);
+  if (!canvas) { _vizPhiShotToast(s, '长截图生成失败，请重试'); return; }
+  const edit = _vizPhiShotEncodeEdit(canvas);
+  if (!edit) { _vizPhiShotToast(s, '长截图编码失败，请裁剪小一点再试'); return; }
+  const segs = _vizPhiShotLongSegments(canvas);
+  if (!segs || !segs.length) { _vizPhiShotToast(s, '长截图分段失败，请裁剪小一点再试'); return; }
+  const st = s.st;
+  const replaceIdx = s.replaceIdx;
+  const source = s.source;
+  _vizPhiShotClose(false);
+  const added = _vizPhiAddShot(st, {
+    dataUrl: edit.dataUrl,
+    width: edit.width,
+    height: edit.height,
+    source,
+    long: true,
+    segmentCount: segs.length,
+    segments: segs,
+  }, replaceIdx);
+  if (!added) {
+    _vizPhiAssistantNotice(st, '长截图添加失败，请重试。', 'notice');
+    return;
+  }
+  const problem = vizPhiShotPayloadProblem(st.attachments);
+  if (problem) {
+    _vizPhiAssistantNotice(st, problem, 'error');
+    if (typeof showToast === 'function') {
+      showToast('长截图已添加（' + segs.length + ' 段），但超过单次 ' + VIZ_PHI_SHOT_MAX_IMAGES + ' 张上限');
+    }
+  } else if (typeof showToast === 'function') {
+    showToast('已添加长截图（' + segs.length + ' 段）');
+  }
+}
+
+function _vizPhiShotLongSyncRect(s) {
+  if (!s || !s.canvas) return s && s.imgRect ? s.imgRect : null;
+  let r = null;
+  try { r = s.canvas.getBoundingClientRect(); } catch (e) { r = null; }
+  if (!r || !r.width || !r.height) return s.imgRect;
+  s.imgRect = { x: r.left, y: r.top, w: r.width, h: r.height };
+  return s.imgRect;
+}
+
+function _vizPhiShotLongClientToImage(s, ev) {
+  if (!s) return null;
+  _vizPhiShotLongSyncRect(s);
+  const r = s.imgRect;
+  if (!r || r.w <= 0 || r.h <= 0) return null;
+  const pt = _vizPhiShotPoint(ev);
+  const x = (pt.x - r.x) / r.w * s.imgW;
+  const y = (pt.y - r.y) / r.h * s.imgH;
+  return {
+    x: Math.max(0, Math.min(s.imgW, x)),
+    y: Math.max(0, Math.min(s.imgH, y)),
+  };
+}
+
+function _vizPhiShotLongLayout(s, keepRatio) {
+  if (!s || _vizPhiShotSession !== s || !s.root || !s.scrollEl || !s.stage || !s.canvas) return;
+  const oldH = s.scrollEl.scrollHeight || 1;
+  const ratio = s.scrollEl.scrollTop / Math.max(1, oldH - (s.scrollEl.clientHeight || 0));
+  const vw = Math.max(1, (typeof window !== 'undefined' && window.innerWidth) || 1);
+  const availW = Math.max(160, vw - 40);
+  let dw = Math.min(s.imgW, availW);
+  dw = Math.max(1, Math.round(dw));
+  let dh = Math.max(1, Math.round(s.imgH * (dw / s.imgW)));
+  s.displayW = dw;
+  s.displayH = dh;
+  s.stage.style.width = dw + 'px';
+  s.stage.style.height = dh + 'px';
+  s.canvas.style.width = dw + 'px';
+  s.canvas.style.height = dh + 'px';
+  let k = Math.max(1, Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1));
+  const maxPix = 8000000;
+  if (dw * dh * k * k > maxPix) k = Math.sqrt(maxPix / (dw * dh));
+  if (dh * k > 16000) k = 16000 / dh;
+  if (dw * k > 16000) k = 16000 / dw;
+  k = Math.max(0.15, k);
+  const bw = Math.max(1, Math.round(dw * k));
+  const bh = Math.max(1, Math.round(dh * k));
+  if (s.canvas.width !== bw) s.canvas.width = bw;
+  if (s.canvas.height !== bh) s.canvas.height = bh;
+  s.renderScale = k;
+  s.imgRect = { x: 0, y: 0, w: dw, h: dh };
+  if (keepRatio) {
+    try {
+      const maxScroll = Math.max(0, s.scrollEl.scrollHeight - s.scrollEl.clientHeight);
+      s.scrollEl.scrollTop = Math.round(ratio * maxScroll);
+    } catch (e) { /* 忽略 */ }
+  }
+  _vizPhiShotLongRender(s);
+}
+
+function _vizPhiShotLongRender(s) {
+  if (!s || !s.canvas || !s.base) return;
+  const ctx = s.canvas.getContext('2d');
+  if (!ctx) return;
+  const k = s.renderScale || 1;
+  const dw = s.displayW;
+  const dh = s.displayH;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.clearRect(0, 0, dw, dh);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, dw, dh);
+  ctx.imageSmoothingEnabled = true;
+  try { ctx.drawImage(s.base, 0, 0, s.imgW, s.imgH, 0, 0, dw, dh); } catch (e) { /* 保持空白 */ }
+  const sx = s.imgW > 0 ? dw / s.imgW : 1;
+  const sy = s.imgH > 0 ? dh / s.imgH : 1;
+  const map = (x, y) => ({ x: (Number(x) || 0) * sx, y: (Number(y) || 0) * sy });
+  const scale = (sx + sy) / 2;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, dw, dh);
+  ctx.clip();
+  s.strokes.forEach((cmd) => _vizPhiShotDrawCmd(ctx, cmd, map, scale, s.base));
+  if (s.draft) _vizPhiShotDrawCmd(ctx, s.draft, map, scale, s.base);
+  ctx.restore();
+  if (s.cropDraft) {
+    const r = s.cropDraft;
+    const x = Math.max(0, r.x * sx);
+    const y = Math.max(0, r.y * sy);
+    const w = Math.max(0, Math.min(dw - x, r.w * sx));
+    const h = Math.max(0, Math.min(dh - y, r.h * sy));
+    ctx.save();
+    ctx.fillStyle = 'rgba(2, 6, 23, 0.5)';
+    ctx.fillRect(0, 0, dw, y);
+    ctx.fillRect(0, y + h, dw, Math.max(0, dh - y - h));
+    ctx.fillRect(0, y, x, h);
+    ctx.fillRect(x + w, y, Math.max(0, dw - x - w), h);
+    ctx.setLineDash([6, 4]);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = '#ffffff';
+    ctx.strokeRect(x + 0.75, y + 0.75, Math.max(0, w - 1.5), Math.max(0, h - 1.5));
+    ctx.restore();
+  }
+}
+
+function _vizPhiShotLongCropClear(s) {
+  if (!s) return;
+  if (s.drag && s.drag.kind === 'crop') {
+    _vizPhiShotUnbindDrag(s);
+    s.drag = null;
+  }
+  s.cropDraft = null;
+  if (s.canvas) s.canvas.style.cursor = '';
+  if (_vizPhiShotSession === s) _vizPhiShotLongRender(s);
+}
+
+function _vizPhiShotLongUndo(s) {
+  if (!s) return;
+  if (s.cropUndo) {
+    const u = s.cropUndo;
+    s.cropUndo = null;
+    s.base = u.base;
+    s.imgW = u.imgW;
+    s.imgH = u.imgH;
+    s.strokes = u.strokes;
+    s.cropDraft = null;
+    s.draft = null;
+    _vizPhiShotLongLayout(s, true);
+    _vizPhiShotSyncTools(s);
+    _vizPhiShotToast(s, '已撤销裁剪');
+    return;
+  }
+  if (!s.strokes.length) return;
+  s.strokes.pop();
+  _vizPhiShotLongRender(s);
+  _vizPhiShotSyncTools(s);
+}
+
+function _vizPhiShotLongApplyCrop(s, rect) {
+  if (!s || !s.base || !rect) return;
+  const x = Math.max(0, Math.min(s.imgW - 1, Math.round(rect.x)));
+  const y = Math.max(0, Math.min(s.imgH - 1, Math.round(rect.y)));
+  const w = Math.max(1, Math.min(s.imgW - x, Math.round(rect.w)));
+  const h = Math.max(1, Math.min(s.imgH - y, Math.round(rect.h)));
+  if (w < 8 || h < 8) {
+    s.cropDraft = null;
+    _vizPhiShotLongRender(s);
+    _vizPhiShotToast(s, '裁剪区域太小，请拖大一点');
+    return;
+  }
+  if (w >= s.imgW - 1 && h >= s.imgH - 1) {
+    s.cropDraft = null;
+    _vizPhiShotLongRender(s);
+    _vizPhiShotToast(s, '裁剪区域就是整张图，未改动');
+    return;
+  }
+  const oldBase = s.base;
+  const prev = {
+    base: oldBase,
+    imgW: s.imgW,
+    imgH: s.imgH,
+    strokes: s.strokes,
+    keep: s.imgW * s.imgH <= 6000000,
+  };
+  const next = document.createElement('canvas');
+  next.width = w;
+  next.height = h;
+  const g = next.getContext('2d');
+  if (!g) {
+    _vizPhiShotToast(s, '裁剪失败，请重试');
+    return;
+  }
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, w, h);
+  g.drawImage(oldBase, x, y, w, h, 0, 0, w, h);
+  const remap = (cmd) => {
+    const out = Object.assign({}, cmd);
+    delete out._mosaic;
+    if (typeof out.x1 === 'number') out.x1 -= x;
+    if (typeof out.y1 === 'number') out.y1 -= y;
+    if (typeof out.x2 === 'number') out.x2 -= x;
+    if (typeof out.y2 === 'number') out.y2 -= y;
+    if (typeof out.x === 'number') out.x -= x;
+    if (typeof out.y === 'number') out.y -= y;
+    if (Array.isArray(cmd.points)) {
+      out.points = cmd.points.map((p) => ({
+        x: (Number(p && p.x) || 0) - x,
+        y: (Number(p && p.y) || 0) - y,
+      }));
+    }
+    return out;
+  };
+  s.strokes = s.strokes.map(remap);
+  s.base = next;
+  s.imgW = w;
+  s.imgH = h;
+  s.cropUndo = prev.keep ? prev : null;
+  s.cropDraft = null;
+  s.draft = null;
+  s.tool = 'move';
+  _vizPhiShotLongLayout(s, true);
+  _vizPhiShotSyncTools(s);
+  _vizPhiShotToast(s, prev.keep ? '已裁剪 · 可点撤销或 Ctrl+Z 还原' : '已裁剪');
+}
+
+function _vizPhiShotLongBindDrag(s) {
+  if (!s || !s.drag) return;
+  _vizPhiShotUnbindDrag(s);
+  const move = (ev) => _vizPhiShotLongDragMove(s, ev);
+  const up = (ev) => {
+    _vizPhiShotLongDragMove(s, ev);
+    _vizPhiShotUnbindDrag(s);
+    _vizPhiShotLongDragUp(s);
+  };
+  const cancel = () => {
+    _vizPhiShotUnbindDrag(s);
+    s.drag = null;
+    s.draft = null;
+    s.cropDraft = null;
+    if (s.canvas) s.canvas.style.cursor = '';
+    _vizPhiShotLongRender(s);
+  };
+  s.drag.listeners = { move, up, cancel };
+  window.addEventListener('pointermove', move, { passive: false });
+  window.addEventListener('pointerup', up, { once: true });
+  window.addEventListener('pointercancel', cancel, { once: true });
+}
+
+function _vizPhiShotLongDragMove(s, ev) {
+  const d = s && s.drag;
+  if (!d || !ev) return;
+  if (d.kind === 'pan') {
+    if (!s.scrollEl) return;
+    s.scrollEl.scrollLeft = d.scrollLeft - (Number(ev.clientX) - d.startX);
+    s.scrollEl.scrollTop = d.scrollTop - (Number(ev.clientY) - d.startY);
+    return;
+  }
+  if (d.kind === 'crop') {
+    const pt = _vizPhiShotLongClientToImage(s, ev);
+    if (!pt) return;
+    d.x2 = pt.x;
+    d.y2 = pt.y;
+    const x = Math.max(0, Math.min(d.x1, d.x2));
+    const y = Math.max(0, Math.min(d.y1, d.y2));
+    s.cropDraft = {
+      x: x,
+      y: y,
+      w: Math.max(0, Math.min(s.imgW, Math.max(d.x1, d.x2)) - x),
+      h: Math.max(0, Math.min(s.imgH, Math.max(d.y1, d.y2)) - y),
+    };
+    _vizPhiShotLongRender(s);
+    return;
+  }
+  if (d.kind === 'draw') {
+    const pt = _vizPhiShotLongClientToImage(s, ev);
+    if (!pt) return;
+    const cmd = d.cmd;
+    cmd.x2 = pt.x;
+    cmd.y2 = pt.y;
+    if (cmd.tool === 'pen') {
+      const points = cmd.points;
+      const last = points[points.length - 1];
+      if (!last || Math.abs(last.x - pt.x) + Math.abs(last.y - pt.y) > 0.5) points.push(pt);
+    }
+    s.draft = cmd;
+    _vizPhiShotLongRender(s);
+  }
+}
+
+function _vizPhiShotLongDragUp(s) {
+  const d = s && s.drag;
+  if (!d) return;
+  s.drag = null;
+  if (d.kind === 'pan') {
+    if (s.canvas) s.canvas.style.cursor = '';
+    return;
+  }
+  if (d.kind === 'crop') {
+    const r = s.cropDraft;
+    s.cropDraft = null;
+    if (r && r.w >= 8 && r.h >= 8) _vizPhiShotLongApplyCrop(s, r);
+    else {
+      _vizPhiShotLongRender(s);
+      if (r) _vizPhiShotToast(s, '裁剪区域太小，请拖大一点');
+    }
+    return;
+  }
+  if (d.kind === 'draw') {
+    const cmd = d.cmd;
+    s.draft = null;
+    if (_vizPhiShotCmdValid(cmd)) {
+      s.strokes.push(cmd);
+      s.cropUndo = null;
+    }
+    _vizPhiShotLongRender(s);
+    _vizPhiShotSyncTools(s);
+  }
+}
+
+function _vizPhiShotLongOnDown(s, ev) {
+  if (!s || !s.root) return;
+  if (ev.button != null && ev.button !== 0) return;
+  if (_vizPhiShotClosest(ev.target, '.viz-shot-toolbar')
+    || _vizPhiShotClosest(ev.target, '.viz-shot-text-input')) return;
+  if (!_vizPhiShotClosest(ev.target, '.viz-shot-long-canvas')) return;
+  ev.preventDefault();
+  if (s.text) _vizPhiShotTextCommit(s);
+  const pt = _vizPhiShotLongClientToImage(s, ev);
+  if (!pt) return;
+  if (s.tool === 'move') {
+    s.drag = {
+      kind: 'pan',
+      startX: Number(ev.clientX) || 0,
+      startY: Number(ev.clientY) || 0,
+      scrollLeft: s.scrollEl ? s.scrollEl.scrollLeft : 0,
+      scrollTop: s.scrollEl ? s.scrollEl.scrollTop : 0,
+    };
+    if (s.canvas) s.canvas.style.cursor = 'grabbing';
+    _vizPhiShotLongBindDrag(s);
+    return;
+  }
+  if (s.tool === 'crop') {
+    s.drag = { kind: 'crop', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y };
+    s.cropDraft = { x: pt.x, y: pt.y, w: 0, h: 0 };
+    _vizPhiShotLongBindDrag(s);
+    _vizPhiShotLongRender(s);
+    return;
+  }
+  if (s.tool === 'text') {
+    _vizPhiShotLongSyncRect(s);
+    _vizPhiShotTextStart(s, { x: Number(ev.clientX) || 0, y: Number(ev.clientY) || 0 });
+    return;
+  }
+  _vizPhiShotLongSyncRect(s);
+  const perScreen = s.imgRect && s.imgRect.h > 0 ? s.imgH / s.imgRect.h : 1;
+  const cmd = {
+    tool: s.tool,
+    x1: pt.x,
+    y1: pt.y,
+    x2: pt.x,
+    y2: pt.y,
+    color: s.color,
+    width: Math.max(1, 3 * perScreen),
+  };
+  if (s.tool === 'pen') cmd.points = [{ x: pt.x, y: pt.y }];
+  s.drag = { kind: 'draw', cmd };
+  s.draft = cmd;
+  _vizPhiShotLongBindDrag(s);
+  _vizPhiShotLongRender(s);
+}
+
+function _vizPhiShotLongBind(s) {
+  const root = s.root;
+  root.addEventListener('pointerdown', (ev) => _vizPhiShotLongOnDown(s, ev));
+  root.addEventListener('contextmenu', (ev) => {
+    if (_vizPhiShotClosest(ev.target, '.viz-shot-toolbar')) return;
+    ev.preventDefault();
+    _vizPhiShotClose(true);
+  });
+  s.toolbar.addEventListener('click', (ev) => _vizPhiShotOnToolbar(s, ev));
+  s.onKey = (ev) => _vizPhiShotOnKey(s, ev);
+  document.addEventListener('keydown', s.onKey, true);
+  s.onResize = () => { if (_vizPhiShotSession === s) _vizPhiShotLongLayout(s, true); };
+  window.addEventListener('resize', s.onResize);
+  if (s.canvas) {
+    s.canvas.addEventListener('pointermove', (ev) => {
+      if (!s.drag && s.canvas) s.canvas.style.cursor = s.tool === 'move' ? 'grab' : (s.tool === 'text' ? 'text' : 'crosshair');
+    });
+  }
+}
+
+function _vizPhiShotLongBuild(s) {
+  const root = document.createElement('div');
+  root.className = 'viz-shot-overlay viz-shot-long-editor';
+  root.setAttribute('role', 'dialog');
+  root.setAttribute('aria-label', '长截图编辑');
+  root.innerHTML = ''
+    + '<div class="viz-shot-long-top">'
+    + '<div class="viz-shot-hint">滚轮浏览 · 框选裁剪 / 画框 / 箭头 / 文字标注</div>'
+    + '<div class="viz-shot-toolbar">' + _vizPhiShotToolbarHtml(true) + '</div>'
+    + '</div>'
+    + '<div class="viz-shot-long-scroll"><div class="viz-shot-long-stage"><canvas class="viz-shot-long-canvas"></canvas></div></div>'
+    + '<div class="viz-shot-toast" hidden></div>';
+  document.body.appendChild(root);
+  s.root = root;
+  s.topBar = root.querySelector('.viz-shot-long-top');
+  s.hint = root.querySelector('.viz-shot-hint');
+  s.toolbar = root.querySelector('.viz-shot-toolbar');
+  s.scrollEl = root.querySelector('.viz-shot-long-scroll');
+  s.stage = root.querySelector('.viz-shot-long-stage');
+  s.canvas = root.querySelector('.viz-shot-long-canvas');
+  s.toast = root.querySelector('.viz-shot-toast');
+  s.toastTimer = 0;
+  s.undoBtn = root.querySelector('[data-act="undo"]');
+  s.handles = [];
+  s.sel = null;
+  s.limit = null;
+  _vizPhiShotLongBind(s);
+  _vizPhiShotLongLayout(s, false);
+  _vizPhiShotSyncTools(s);
+  if (s.canvas) s.canvas.style.cursor = 'grab';
+}
+
+function _vizPhiShotLongLoadBase(shot) {
+  return new Promise((resolve) => {
+    if (!shot) { resolve(null); return; }
+    if (shot.base && shot.base.width > 0 && shot.base.height > 0 && typeof shot.base.getContext === 'function') {
+      resolve(shot.base);
+      return;
+    }
+    const loadUrl = (url) => new Promise((res) => {
+      const im = new Image();
+      im.onload = () => {
+        try {
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, im.naturalWidth || im.width || 1);
+          c.height = Math.max(1, im.naturalHeight || im.height || 1);
+          const g = c.getContext('2d');
+          if (!g) { res(null); return; }
+          g.fillStyle = '#ffffff';
+          g.fillRect(0, 0, c.width, c.height);
+          g.drawImage(im, 0, 0, c.width, c.height);
+          res(c);
+        } catch (e) { res(null); }
+      };
+      im.onerror = () => res(null);
+      im.src = url;
+    });
+    (async () => {
+      const dataUrl = String(shot.dataUrl || '');
+      if (_vizPhiShotDataOk(dataUrl, VIZ_PHI_SHOT_RAW_MAX)) {
+        const c = await loadUrl(dataUrl);
+        if (c) { resolve(c); return; }
+      }
+      const segs = Array.isArray(shot.segments) ? shot.segments.filter(Boolean) : [];
+      if (!segs.length) { resolve(null); return; }
+      const parts = [];
+      for (let i = 0; i < segs.length; i++) {
+        const url = String(segs[i].dataUrl || '');
+        if (!_vizPhiShotDataOk(url, VIZ_PHI_SHOT_DATAURL_MAX)) { resolve(null); return; }
+        const part = await loadUrl(url);
+        if (!part) { resolve(null); return; }
+        parts.push(part);
+      }
+      const w = Math.max.apply(null, parts.map((p) => p.width));
+      const h = parts.reduce((n, p) => n + p.height, 0);
+      if (!w || !h || w * h > VIZ_PHI_SHOT_LONG_MAX_PIXELS * 2) { resolve(null); return; }
+      const c = document.createElement('canvas');
+      c.width = w;
+      c.height = h;
+      const g = c.getContext('2d');
+      if (!g) { resolve(null); return; }
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, w, h);
+      let y = 0;
+      parts.forEach((p) => {
+        g.drawImage(p, 0, 0, p.width, p.height, Math.round((w - p.width) / 2), y, p.width, p.height);
+        y += p.height;
+      });
+      resolve(c);
+    })();
+  });
+}
+
+function _vizPhiShotOpenLong(mount, shot, replaceIdx) {
+  if (!mount || !shot) return;
+  const st = _vizPhiState(mount.vizId);
+  _vizPhiActiveMount = mount;
+  if (_vizPhiLongCapture) _vizPhiLongCaptureClose(_vizPhiLongCapture, false);
+  _vizPhiShotClose(false);
+  const s = {
+    kind: 'long',
+    mount,
+    st,
+    replaceIdx: Number.isInteger(Number(replaceIdx)) ? Number(replaceIdx) : -1,
+    source: shot.source === 'paste' ? 'paste' : 'auto',
+    imgW: Math.max(1, Math.round(Number(shot.width) || 1)),
+    imgH: Math.max(1, Math.round(Number(shot.height) || 1)),
+    base: null,
+    strokes: [],
+    draft: null,
+    drag: null,
+    text: null,
+    sel: null,
+    imgRect: null,
+    limit: null,
+    tool: 'move',
+    color: VIZ_PHI_SHOT_COLORS[0],
+    root: null,
+    topBar: null,
+    hint: null,
+    toolbar: null,
+    scrollEl: null,
+    stage: null,
+    canvas: null,
+    toast: null,
+    toastTimer: 0,
+    undoBtn: null,
+    handles: [],
+    displayW: 0,
+    displayH: 0,
+    renderScale: 1,
+    cropDraft: null,
+    cropUndo: null,
+    onKey: null,
+    onResize: null,
+  };
+  _vizPhiShotSession = s;
+  _vizPhiShotLongLoadBase(shot).then((base) => {
+    if (_vizPhiShotSession !== s) return;
+    if (!base) {
+      _vizPhiShotClose(false);
+      _vizPhiAssistantNotice(st, '长截图载入失败，请重新截取。', 'notice');
+      if (typeof showToast === 'function') showToast('长截图载入失败');
+      return;
+    }
+    s.base = base;
+    s.imgW = Math.max(1, Math.round(base.width || s.imgW || 1));
+    s.imgH = Math.max(1, Math.round(base.height || s.imgH || 1));
+    try {
+      _vizPhiShotLongBuild(s);
+    } catch (e) {
+      _vizPhiShotClose(false);
+      _vizPhiAssistantNotice(st, '长截图编辑器打开失败，请重试。', 'notice');
+    }
+  });
+}
+
 function _vizPhiShotOpen(mount, shot, replaceIdx, useAnchor) {
   if (!mount || !shot) return;
   const st = _vizPhiState(mount.vizId);
   _vizPhiActiveMount = mount;
+  if (_vizPhiLongCapture) _vizPhiLongCaptureClose(_vizPhiLongCapture, false);
   _vizPhiShotClose(false);
   const s = {
     mount,
@@ -4297,6 +6201,14 @@ function _vizPhiShotOpen(mount, shot, replaceIdx, useAnchor) {
     handles: [],
     onKey: null,
     onResize: null,
+    meta: (shot && shot.meta && typeof shot.meta === 'object') ? shot.meta : null,
+    kind: 'shot',
+    scrollTimer: 0,
+    scrollSeq: 0,
+    refreshToken: 0,
+    refreshing: false,
+    wheelToastAt: 0,
+    hintDefault: '拖拽选择区域 · Esc 取消',
   };
   if (useAnchor) {
     const ctx = _vizPhiResolveMount(mount);
@@ -4321,6 +6233,8 @@ function _vizPhiShotOpen(mount, shot, replaceIdx, useAnchor) {
       const bctx = s.base.getContext('2d');
       if (!bctx) throw new Error('canvas');
       bctx.drawImage(image, 0, 0, s.imgW, s.imgH);
+      image.onload = null;
+      image.onerror = null;
       _vizPhiShotBuild(s);
     } catch (e) {
       _vizPhiShotClose(false);
@@ -4371,6 +6285,27 @@ function _vizPhiOnMessage(ev) {
     mount.card = ctx.card || null;
     mount.rectEl = ctx.rectEl || null;
   }
+  if (d.reqId && _vizPhiReqWaiters.has(d.reqId)) {
+    const w = _vizPhiReqWaiters.get(d.reqId);
+    let same = false;
+    try { same = w.iframe === iframe || (w.iframe && w.iframe.contentWindow === ev.source); } catch (e) { same = false; }
+    if (same) {
+      if (d.op === 'shot-error') {
+        _vizPhiSettleWaiter(d.reqId, false, new Error(d.message || '截图失败'));
+        return;
+      }
+      if (d.op === 'shot') {
+        _vizPhiSettleWaiter(d.reqId, true, { shot: d.shot, op: d.op });
+        return;
+      }
+      if (d.op === 'scroll-result' || d.op === 'scroll-info') {
+        _vizPhiSettleWaiter(d.reqId, true, { info: d.info, op: d.op });
+        return;
+      }
+    }
+  }
+  if (d.reqId && (d.op === 'shot' || d.op === 'shot-error' || d.op === 'scroll-result' || d.op === 'scroll-info')) return;
+  if (d.op === 'scroll-result' || d.op === 'scroll-info') return;
   if (d.op === 'ready') {
     st.ready = true;
     if (mount) _vizPhiPostMount(mount, { op: 'get-errors' });
@@ -4500,6 +6435,43 @@ function _vizPhiOnStorage(ev) {
 window.addEventListener('storage', _vizPhiOnStorage);
 
 // ===== 答疑 / 意图 =====
+// 截图附件只留内存：编辑/重新生成时复用完整数据（含长截图分段与模型附件图），
+// 刷新后只剩 vizPhiShotMeta 的元信息。数据用浅拷贝保住大字符串不重复。
+function _vizPhiShotMemoryCopy(shot) {
+  if (!shot) return null;
+  const out = {
+    dataUrl: String(shot.dataUrl || ''),
+    width: Math.max(0, Math.round(Number(shot.width) || 0)),
+    height: Math.max(0, Math.round(Number(shot.height) || 0)),
+    source: shot.source === 'paste' ? 'paste' : 'auto',
+  };
+  if (shot.attachDataUrl) out.attachDataUrl = String(shot.attachDataUrl);
+  if (shot.long) {
+    out.long = true;
+    out.segmentCount = Math.max(1, Math.round(Number(shot.segmentCount) || 1));
+  }
+  if (Array.isArray(shot.segments)) {
+    out.segments = shot.segments.map((seg) => ({
+      dataUrl: String((seg && seg.dataUrl) || ''),
+      width: Math.max(0, Math.round(Number(seg && seg.width) || 0)),
+      height: Math.max(0, Math.round(Number(seg && seg.height) || 0)),
+    }));
+  }
+  if (shot.meta && typeof shot.meta === 'object') {
+    try { out.meta = JSON.parse(JSON.stringify(shot.meta)); } catch (e) { /* 略 */ }
+  }
+  return out;
+}
+
+// 发送前统一守卫：弹窗说明 + 返回 false；调用方保留附件与输入，别清空。
+function _vizPhiShotsGuard(st, shots, thread) {
+  const problem = vizPhiShotPayloadProblem(shots);
+  if (!problem) return true;
+  _vizPhiAssistantNotice(st, problem, 'error', thread);
+  if (typeof showToast === 'function') showToast('截图附件超限，请看提示');
+  return false;
+}
+
 function _vizPhiUserMessage(st, text, kind, shots) {
   const chips = (st.chips || []).map((c) => ({ tagName: c.tagName, text: c.text, selector: c.selector, alive: c.alive }));
   const list = Array.isArray(shots) ? shots : [];
@@ -4514,12 +6486,7 @@ function _vizPhiUserMessage(st, text, kind, shots) {
   // 截图 dataURL 只留内存：本次打开期间编辑/重新生成可复用；刷新落盘只留元信息，
   // 编辑时检测到缺失会提示重新截图（2026-12-16）。
   if (list.length) {
-    msg._shotsData = list.slice(0, VIZ_PHI_MAX_SHOTS).map((shot) => ({
-      dataUrl: String((shot && shot.dataUrl) || ''),
-      width: Math.max(0, Math.round(Number(shot && shot.width) || 0)),
-      height: Math.max(0, Math.round(Number(shot && shot.height) || 0)),
-      source: (shot && shot.source === 'paste') ? 'paste' : 'auto',
-    }));
+    msg._shotsData = list.slice(0, VIZ_PHI_MAX_SHOTS).map(_vizPhiShotMemoryCopy).filter(Boolean);
   }
   return msg;
 }
@@ -4647,11 +6614,12 @@ async function _vizPhiSubmit(mount) {
     await _vizPhiSubmitEdit(mount, st, thread, text);
     return;
   }
+  const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
+  if (!_vizPhiShotsGuard(st, shots, thread)) return;
   if (mount.input) {
     mount.input.value = '';
     _vizPhiGrowInput(mount.input);
   }
-  const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
   st.attachments = [];
   const msg = _vizPhiUserMessage(st, text, 'qa', shots);
   _vizPhiPushMessage(st, thread, msg);
@@ -4669,6 +6637,10 @@ async function _vizPhiRun(st, text, shots, opts) {
   if (!st) return;
   const thread = (opts && opts.thread) || _vizPhiActiveThread(st);
   if (!thread || thread.pending) return;
+  if (!_vizPhiShotsGuard(st, shots, thread)) {
+    _vizPhiRestoreShots(st, shots);
+    return;
+  }
   thread.pending = true;
   thread.abort = null;
   const triggerMsg = (opts && opts.triggerMsg) || null;
@@ -4752,6 +6724,7 @@ async function _vizPhiAskFix(mount) {
     return;
   }
   const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
+  if (!_vizPhiShotsGuard(st, shots, thread)) return;
   st.attachments = [];
   const msg = _vizPhiUserMessage(st, '帮我修一下这些报错', 'fix', shots);
   _vizPhiPushMessage(st, thread, msg);
@@ -4802,7 +6775,7 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots, opts) {
         ? '\n\n上一次返回的内容单没有通过校验：' + (lastErrors.length ? lastErrors.join('；') : '不是完整 JSON')
           + '。这次只返回一个 ```json 代码块，内容是完整 JSON 对象，不要输出解释。'
         : '';
-      const context = vizPhiBuildSpecFixContext(specMeta.spec, chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors);
+      const context = vizPhiBuildSpecFixContext(specMeta.spec, chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors, shots);
       const images = vizPhiShotDataUrls(shots);
       const payload = {
         messages: [

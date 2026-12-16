@@ -971,3 +971,195 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 html[data-theme="light"] .viz-phi-input {
   background: rgba(255, 255, 255, 0.72);
 }
+
+/* ===== 截图 / 长截图增强（2026-12-16） ===== */
+/* 滚轮浏览：未选区时露出真页面滚动，停手后再冻结新画面。 */
+.viz-shot-overlay.scrolling { cursor: ns-resize; }
+.viz-shot-overlay.scrolling .viz-shot-freeze,
+.viz-shot-overlay.scrolling .viz-shot-dim,
+.viz-shot-overlay.scrolling .viz-shot-selection,
+.viz-shot-overlay.scrolling .viz-shot-size,
+.viz-shot-overlay.scrolling .viz-shot-toolbar { display: none; }
+.viz-shot-overlay.scrolling .viz-shot-hint {
+  background: rgba(17, 24, 39, 0.78);
+  color: #f9fafb;
+}
+
+/* 长截图滚动作业：透明遮罩盖住可视化，选框外压暗，HUD 浮在底部。 */
+.viz-shot-overlay.viz-shot-long-capture {
+  background: transparent;
+  cursor: default;
+}
+.viz-shot-long-catcher {
+  position: fixed;
+  z-index: 1;
+  background: transparent;
+  cursor: default;
+  touch-action: none;
+}
+.viz-shot-long-frame {
+  position: fixed;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px solid #60a5fa;
+  border-radius: 2px;
+  box-shadow: 0 0 0 9999px rgba(2, 6, 23, 0.42);
+}
+.viz-shot-long-frame[hidden] { display: none; }
+.viz-shot-long-hud {
+  position: fixed;
+  z-index: 4;
+  left: 50%;
+  bottom: 22px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  padding: 10px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  background: rgba(17, 24, 39, 0.94);
+  box-shadow: 0 12px 32px rgba(2, 6, 23, 0.45);
+  color: #f3f4f6;
+  font-size: 13px;
+  cursor: default;
+}
+.viz-shot-long-status {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.viz-shot-long-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+.viz-shot-long-btn {
+  appearance: none;
+  padding: 5px 12px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #f9fafb;
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.viz-shot-long-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
+.viz-shot-long-btn.primary { background: #2563eb; border-color: #3b82f6; color: #ffffff; }
+.viz-shot-long-btn.primary:hover:not(:disabled) { background: #1d4ed8; }
+.viz-shot-long-btn.stopping { background: #b45309; border-color: #f59e0b; }
+.viz-shot-long-btn:disabled { opacity: 0.45; cursor: default; }
+.viz-shot-long-tip {
+  color: rgba(243, 244, 246, 0.78);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+
+/* 长图编辑窗：整窗滚动浏览 + 顶部工具条 + 就地标注/裁剪。 */
+.viz-shot-overlay.viz-shot-long-editor {
+  display: flex;
+  flex-direction: column;
+  background: rgba(8, 11, 18, 0.94);
+  cursor: default;
+  touch-action: auto;
+}
+.viz-shot-long-top {
+  flex: none;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 14px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(17, 24, 39, 0.96);
+}
+.viz-shot-long-editor .viz-shot-hint {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: rgba(243, 244, 246, 0.78);
+  font-size: 12px;
+  white-space: normal;
+  text-align: center;
+}
+.viz-shot-long-editor .viz-shot-toolbar {
+  position: static;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.viz-shot-long-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 18px 20px 48px;
+  background: #0b1220;
+  -webkit-overflow-scrolling: touch;
+}
+.viz-shot-long-stage {
+  position: relative;
+  margin: 0 auto;
+  background: #ffffff;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45);
+}
+.viz-shot-long-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.viz-shot-long-editor .viz-shot-toast { bottom: 26px; }
+
+/* 附件条：长图角标与超限警示。 */
+.viz-phi-shot-badge {
+  position: absolute;
+  left: 3px;
+  bottom: 3px;
+  max-width: 66px;
+  padding: 0 4px;
+  overflow: hidden;
+  border-radius: 4px;
+  background: rgba(17, 24, 39, 0.86);
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.viz-phi-shots-warn {
+  flex-basis: 100%;
+  padding: 4px 8px;
+  border: 1px solid var(--danger-border);
+  border-radius: 6px;
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+
+@media (max-width: 560px) {
+  .viz-shot-long-top { gap: 4px; padding: 6px 8px; }
+  .viz-shot-long-editor .viz-shot-hint { display: none; }
+  .viz-shot-long-hud { bottom: 12px; padding: 8px 10px; }
+  .viz-shot-long-scroll { padding: 12px 10px 32px; }
+}

@@ -238,7 +238,7 @@ var BASE=`+JSON.stringify(_VIZ_ASSET_BASE)+String.raw`;
 var TYPE="phymathia-viz-phi",CMD="phymathia-viz-phi-cmd";
 var selectOn=false,hoverEl=null,hoverBox=null,hoverLabel=null,pickStyle=null;
 var boxes={},boxTimer=0,selBound=false,errors=[],seenErr={},swallowClickUntil=0;
-var snapQueue=null,shotBusy=false,MAX_SHOT_EDGE=1600,SHOT_QUALITY=.82;
+var snapQueue=null,shotBusy=false,SHOT_MAX_EDGE=4096,SHOT_MAX_PIXELS=12000000,SHOT_MAX_SCALE=2;
 function post(p){try{p.type=TYPE;window["parent"].postMessage(p,"*");}catch(e){}}
 function clamp(s,n){s=String(s==null?"":s);return s.length>n?s.slice(0,n)+"…":s;}
 function cssEscape(v){
@@ -522,7 +522,7 @@ if(typeof origConsoleError==="function"){
     return origConsoleError.apply(console,arguments);
   };
 }
-// ===== 截图（第 4 期）：沙箱内动态加载 SnapDOM classic，栅格化后压到 ≤1600px JPEG q0.82 =====
+// ===== 截图（第 4 期；2026-12-16 高清化）：沙箱内动态加载 SnapDOM classic，按 DPR 栅格化 =====
 // 桥本身在 iframe 里跑，读自己的 DOM 不受 opaque origin 限制；截图仍全部在 iframe 内完成，
 // 只把 dataURL 回传父页面。exclude 是硬闸：密码框与桥自己的高亮框永远不进图。
 function ensureSnapdom(ok,fail){
@@ -537,30 +537,209 @@ function ensureSnapdom(ok,fail){
   }
   snapQueue.push(function(err){if(err)fail(err);else ok();});
 }
-function fitShot(w,h){
-  var s=Math.min(1,MAX_SHOT_EDGE/Math.max(Number(w)||1,Number(h)||1));
-  return {w:Math.max(1,Math.round((Number(w)||1)*s)),h:Math.max(1,Math.round((Number(h)||1)*s))};
+function docEl(){return document.scrollingElement||document.documentElement||document.body;}
+function isScrollable(el,horizontal){
+  if(!el||el.nodeType!==1)return false;
+  try{
+    var cs=window.getComputedStyle(el);
+    if(horizontal){
+      if(!/(auto|scroll|overlay)/.test(cs.overflowX))return false;
+      return el.scrollWidth>el.clientWidth+1;
+    }
+    if(!/(auto|scroll|overlay)/.test(cs.overflowY))return false;
+    return el.scrollHeight>el.clientHeight+1;
+  }catch(e){return false;}
 }
-function captureShot(){
+function scrollInfo(target){
+  var root=docEl();
+  if(!target||target===window||target===document||target===root||target===document.documentElement||target===document.body){
+    var vw=Math.max(1,window.innerWidth||(document.documentElement&&document.documentElement.clientWidth)||1);
+    var vh=Math.max(1,window.innerHeight||(document.documentElement&&document.documentElement.clientHeight)||1);
+    var sw=Math.max(vw,(root&&root.scrollWidth)||0,(document.body&&document.body.scrollWidth)||0);
+    var sh=Math.max(vh,(root&&root.scrollHeight)||0,(document.body&&document.body.scrollHeight)||0);
+    return {kind:"document",scrollX:Math.max(0,window.scrollX||0),scrollY:Math.max(0,window.scrollY||0),maxScrollX:Math.max(0,sw-vw),maxScrollY:Math.max(0,sh-vh),clientW:vw,clientH:vh,scrollW:sw,scrollH:sh,rect:{x:0,y:0,w:vw,h:vh}};
+  }
+  var r=null;
+  try{r=target.getBoundingClientRect();}catch(e){r=null;}
+  return {kind:"element",scrollX:Math.max(0,target.scrollLeft||0),scrollY:Math.max(0,target.scrollTop||0),maxScrollX:Math.max(0,target.scrollWidth-target.clientWidth),maxScrollY:Math.max(0,target.scrollHeight-target.clientHeight),clientW:target.clientWidth,clientH:target.clientHeight,scrollW:target.scrollWidth,scrollH:target.scrollHeight,rect:r?{x:r.left,y:r.top,w:r.width,h:r.height}:{x:0,y:0,w:Math.max(1,target.clientWidth||1),h:Math.max(1,target.clientHeight||1)}};
+}
+function pickScrollTarget(point,horizontal){
+  if(point&&typeof point.x==="number"&&typeof point.y==="number"){
+    var stack=[];
+    try{stack=document.elementsFromPoint(point.x,point.y)||[];}catch(e){stack=[];}
+    if(!stack.length){try{var one=document.elementFromPoint(point.x,point.y);if(one)stack=[one];}catch(e){}}
+    for(var i=0;i<stack.length;i++){
+      var start=stack[i];
+      if(!start)continue;
+      try{if(start.closest&&start.closest("[data-pm-phi-ignore]"))continue;}catch(e){}
+      for(var el=start;el&&el.nodeType===1;el=el.parentElement){
+        if(isScrollable(el,horizontal))return el;
+      }
+    }
+  }
+  return docEl();
+}
+var scrollTargetSeq=0,scrollTargetMap=(typeof WeakMap==="function")?new WeakMap():null,scrollTargetStore={};
+function scrollTargetIdFor(target,create){
+  var isDoc=!target||target===docEl();
+  if(isDoc)return "document";
+  if(!scrollTargetMap)return "";
+  var id=scrollTargetMap.get(target);
+  if(!id&&create){
+    id="st"+(++scrollTargetSeq);
+    scrollTargetMap.set(target,id);
+    scrollTargetStore[id]=target;
+  }
+  return id||"";
+}
+function scrollTargetById(id){
+  if(!id)return null;
+  if(id==="document")return docEl();
+  var el=scrollTargetStore[String(id)];
+  if(!el)return null;
+  try{if(!el.isConnected)return null;}catch(e){return null;}
+  return el;
+}
+function resolveScrollTarget(d,horizontal){
+  var byId=scrollTargetById(d&&d.targetId);
+  if(byId)return byId;
+  return pickScrollTarget(d&&d.point,horizontal);
+}
+function forceInstantScroll(target){
+  var saved=[];
+  var fix=function(el){try{if(!el||!el.style)return;saved.push([el,el.style.getPropertyValue("scroll-behavior"),el.style.getPropertyPriority("scroll-behavior")]);el.style.setProperty("scroll-behavior","auto","important");}catch(e){}};
+  if(target&&target.nodeType===1)fix(target);
+  fix(document.documentElement);fix(document.body);
+  return function(){for(var i=0;i<saved.length;i++){try{var rec=saved[i];if(rec[1])rec[0].style.setProperty("scroll-behavior",rec[1],rec[2]);else rec[0].style.removeProperty("scroll-behavior");}catch(e){}}};
+}
+function applyScroll(d){
+  var dx=Number(d&&d.dx)||0,dy=Number(d&&d.dy)||0;
+  var horizontal=Math.abs(dx)>Math.abs(dy);
+  var target=resolveScrollTarget(d,horizontal);
+  var restore=forceInstantScroll(target);
+  try{
+    if(target&&target.nodeType===1&&target!==docEl()){
+      target.scrollLeft=Math.max(0,target.scrollLeft+dx);
+      target.scrollTop=Math.max(0,target.scrollTop+dy);
+    }else{
+      window.scrollTo(Math.max(0,(window.scrollX||0)+dx),Math.max(0,(window.scrollY||0)+dy));
+    }
+  }catch(e){}
+  restore();
+  var info=scrollInfo(target);
+  try{info.targetId=scrollTargetIdFor(target,true);}catch(e){}
+  return info;
+}
+function applyScrollTo(d){
+  var x=Number(d&&d.x),y=Number(d&&d.y);
+  var horizontal=!!(d&&d.horizontal);
+  var target=resolveScrollTarget(d,horizontal);
+  var restore=forceInstantScroll(target);
+  try{
+    if(target&&target.nodeType===1&&target!==docEl()){
+      if(isFinite(x))target.scrollLeft=Math.max(0,x);
+      if(isFinite(y))target.scrollTop=Math.max(0,y);
+    }else{
+      window.scrollTo(isFinite(x)?Math.max(0,x):(window.scrollX||0),isFinite(y)?Math.max(0,y):(window.scrollY||0));
+    }
+  }catch(e){}
+  restore();
+  var info=scrollInfo(target);
+  try{info.targetId=scrollTargetIdFor(target,true);}catch(e){}
+  return info;
+}
+function waitPaint(){
+  return new Promise(function(res){
+    var done=false;
+    var fin=function(){if(done)return;done=true;res();};
+    try{
+      if(typeof window.requestAnimationFrame==="function"){
+        var t=setTimeout(fin,80);
+        window.requestAnimationFrame(function(){window.requestAnimationFrame(function(){clearTimeout(t);fin();});});
+        return;
+      }
+    }catch(e){}
+    fin();
+  });
+}
+function viewMeta(point){
+  var target=pickScrollTarget(point,false);
+  var info=scrollInfo(target);
+  try{info.targetId=scrollTargetIdFor(target,true);}catch(e){}
+  return {
+    innerW:Math.max(1,window.innerWidth||1),
+    innerH:Math.max(1,window.innerHeight||1),
+    dpr:Number(window.devicePixelRatio)||1,
+    scroll:info
+  };
+}
+function markLongSkip(on){
+  var marked=[];
+  if(!on)return marked;
+  try{
+    var nodes=document.body?document.body.querySelectorAll("*"):[];
+    for(var i=0;i<nodes.length;i++){
+      var el=nodes[i];
+      if(el===document.body||el===document.documentElement)continue;
+      var cs=window.getComputedStyle(el);
+      if(cs&&(cs.position==="fixed"||cs.position==="sticky")){
+        // 只隐藏可见性、不移出布局：固定/吸顶栏首帧已截过一次，后续帧别重复出现，
+        // 同时不改变文档流高度（否则下方内容会错位重行）。
+        marked.push({el:el,value:el.style.getPropertyValue("visibility"),priority:el.style.getPropertyPriority("visibility")});
+        try{el.setAttribute("data-pm-phi-long-skip","1");}catch(e){}
+        try{el.style.setProperty("visibility","hidden","important");}catch(e){}
+      }
+    }
+  }catch(e){}
+  return marked;
+}
+function clearLongSkip(marked){
+  for(var i=0;i<marked.length;i++){
+    var rec=marked[i];if(!rec||!rec.el)continue;
+    try{rec.el.removeAttribute("data-pm-phi-long-skip");}catch(e){}
+    try{
+      if(rec.value)rec.el.style.setProperty("visibility",rec.value,rec.priority||"");
+      else rec.el.style.removeProperty("visibility");
+    }catch(e){}
+  }
+}
+function shotScale(requested){
+  var vw=Math.max(1,window.innerWidth||1),vh=Math.max(1,window.innerHeight||1);
+  var dpr=Number(window.devicePixelRatio)||1;
+  var scale=Number(requested);
+  if(!(scale>0))scale=Math.min(SHOT_MAX_SCALE,Math.max(1,dpr));
+  scale=Math.max(0.15,Math.min(SHOT_MAX_SCALE,scale));
+  var cap=Math.min(1,SHOT_MAX_EDGE/Math.max(vw*scale,vh*scale),Math.sqrt(SHOT_MAX_PIXELS/(vw*vh*scale*scale)));
+  return Math.max(0.15,scale*cap);
+}
+function captureShot(opts){
+  opts=opts||{};
   if(shotBusy)return Promise.reject(new Error("正在截图，请稍候"));
   shotBusy=true;
   return new Promise(function(resolve,reject){
     ensureSnapdom(function(){
       (async function(){
+        var marked=[];
         try{
-          var cap=await window.snapdom(document.body,{scale:1,dpr:1,exclude:['input[type="password"]','[data-pm-phi-ignore]']});
+          if(opts.skipFixed)marked=markLongSkip(true);
+          var scale=shotScale(opts.scale);
+          var exclude=['input[type="password"]','[data-pm-phi-ignore]'];
+          await waitPaint();
+          var cap=await window.snapdom(document.body,{scale:scale,dpr:1,clip:"viewport",exclude:exclude});
           var src=await cap.toCanvas();
-          var box=fitShot(src.width,src.height);
           var out=document.createElement("canvas");
-          out.width=box.w;out.height=box.h;
+          out.width=Math.max(1,src.width||1);out.height=Math.max(1,src.height||1);
           var g=out.getContext("2d");
-          g.fillStyle="#ffffff";g.fillRect(0,0,box.w,box.h);
-          g.drawImage(src,0,0,box.w,box.h);
-          var data=out.toDataURL("image/jpeg",SHOT_QUALITY);
-          if(!/^data:image\/jpeg;base64,/.test(data))throw new Error("截图编码失败");
-          resolve({dataUrl:data,width:box.w,height:box.h,source:"auto"});
+          g.fillStyle="#ffffff";g.fillRect(0,0,out.width,out.height);
+          g.drawImage(src,0,0);
+          var mime="image/png";
+          var data=out.toDataURL(mime);
+          // 极端复杂的画布 PNG 会过大：改用高质量 JPEG，仍明显高于旧 q0.82。
+          if(!data||data.length>20000000){data=out.toDataURL("image/jpeg",0.95);mime="image/jpeg";}
+          if(!/^data:image\/(?:png|jpeg);base64,/.test(data))throw new Error("截图编码失败");
+          resolve({dataUrl:data,width:out.width,height:out.height,source:"auto",mime:mime,meta:viewMeta(opts.point)});
         }catch(e){reject(e);}
-        finally{shotBusy=false;}
+        finally{clearLongSkip(marked);shotBusy=false;}
       })();
     },function(err){shotBusy=false;reject(err);});
   });
@@ -591,9 +770,17 @@ window.addEventListener("message",function(ev){
     clearHighlights();
   }else if(op==="get-errors"){
     post({op:"errors",errors:errors.slice(-20)});
+  }else if(op==="scroll"){
+    var info=applyScroll(d);
+    post({op:"scroll-result",info:info,reqId:d.reqId||""});
+  }else if(op==="scroll-to"){
+    var infoTo=applyScrollTo(d);
+    post({op:"scroll-result",info:infoTo,reqId:d.reqId||""});
+  }else if(op==="scroll-info"){
+    post({op:"scroll-info",info:viewMeta(d.point),reqId:d.reqId||""});
   }else if(op==="shot"){
-    captureShot().then(function(shot){post({op:"shot",shot:shot});},function(err){
-      post({op:"shot-error",message:clamp((err&&(err.message||err))||"截图失败",300)});
+    captureShot(d).then(function(shot){post({op:"shot",shot:shot,reqId:d.reqId||""});},function(err){
+      post({op:"shot-error",message:clamp((err&&(err.message||err))||"截图失败",300),reqId:d.reqId||""});
     });
   }else if(op==="ping"){
     ready();

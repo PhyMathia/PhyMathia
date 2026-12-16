@@ -238,15 +238,19 @@ export function run() {
       return true;
     });
 
-    check('viz-phi：截图标注（1600 压图/附图白名单/上下文说明/桥与选区契约）', () => {
-      const a = sandbox.vizPhiFitShot(3200, 1600);
-      if (a.w !== 1600 || a.h !== 800) throw new Error('长边 1600 压图不符：' + JSON.stringify(a));
+    check('viz-phi：截图标注（高清编辑底图/附图白名单/上下文说明/桥与选区契约）', () => {
+      const a = sandbox.vizPhiFitShot(5200, 2600);
+      if (a.w !== 4096 || a.h !== 2048) throw new Error('默认长边 4096 压图不符：' + JSON.stringify(a));
       const b = sandbox.vizPhiFitShot(800, 600);
       if (b.w !== 800 || b.h !== 600) throw new Error('小图不该放大：' + JSON.stringify(b));
       const c = sandbox.vizPhiFitShot(0, 0);
       if (c.w < 1 || c.h < 1) throw new Error('空尺寸应兜底为 1px：' + JSON.stringify(c));
+      const e1 = sandbox.vizPhiShotEditFit(5000, 4000);
+      if (e1.w !== 4096 || e1.h !== 3277) throw new Error('编辑底图长边上限不符：' + JSON.stringify(e1));
+      const e2 = sandbox.vizPhiShotEditFit(5000, 5000);
+      if (e2.w !== 4000 || e2.h !== 4000) throw new Error('编辑底图像素上限不符：' + JSON.stringify(e2));
 
-      const shot = { dataUrl: 'data:image/jpeg;base64,AAAA', width: 1280, height: 720, source: 'auto' };
+      const shot = { dataUrl: 'data:image/png;base64,AAAA', width: 1280, height: 720, source: 'auto' };
       const urls = sandbox.vizPhiShotDataUrls([
         shot,
         { dataUrl: 'data:text/html;base64,AAAA' },
@@ -255,6 +259,9 @@ export function run() {
       ]);
       if (urls.length !== 2) throw new Error('附图白名单未过滤非法 data URL：' + urls.length);
       if (urls[0] !== shot.dataUrl) throw new Error('附图顺序不符');
+      if (!sandbox.vizPhiShotDataUrls([{ dataUrl: 'data:image/jpeg;base64,CCCC' }]).length) {
+        throw new Error('JPEG 附件应保留');
+      }
 
       const ctx = sandbox.vizPhiBuildContext('<html></html>', [], '这个按钮不对', [shot]);
       if (!ctx.includes('【用户附上的截图】')) throw new Error('答疑上下文缺截图节');
@@ -274,9 +281,16 @@ export function run() {
       for (const needle of [
         'op:"shot"', 'op:"shot-error"', '/vendor/snapdom/snapdom.js', 'window.snapdom',
         'exclude', 'input[type="password"]', '[data-pm-phi-ignore]', 'toCanvas',
-        'clip:"viewport"', 'image/jpeg', 'MAX_SHOT_EDGE=1600', 'SHOT_QUALITY=.82', 'captureShot',
+        'clip:"viewport"', 'image/png', 'image/jpeg', 'SHOT_MAX_EDGE=4096',
+        'SHOT_MAX_PIXELS=12000000', 'SHOT_MAX_SCALE=2', 'captureShot',
+        'op==="scroll"', 'op==="scroll-to"', 'op==="scroll-info"',
+        'scroll-result', 'scroll-info', 'reqId', 'skipFixed', 'markLongSkip',
+        'scrollTargetIdFor', 'targetId',
       ]) {
         if (!bridge.includes(needle)) throw new Error('桥缺截图契约：' + needle);
+      }
+      for (const gone of ['MAX_SHOT_EDGE=1600', 'SHOT_QUALITY=.82']) {
+        if (bridge.includes(gone)) throw new Error('桥还留着旧的 1600 压图契约：' + gone);
       }
 
       // 编辑器契约：QQ/微信式就地选区。Painterro 大窗已退役，出现即回退。
@@ -288,6 +302,16 @@ export function run() {
         '_vizPhiShotOpen(target, shot, -1, true)', '_vizPhiEditShot', '_vizPhiPasteShot',
         'ClipboardItem', "toDataURL('image/jpeg'", 'payload.images = images',
         'st.attachments = []', 'vizPhiShotsSection',
+        // 2026-12-16：滚轮浏览 + 长截图捕获/长图编辑器/长图分段附件
+        '_vizPhiShotOnWheel', '_vizPhiShotScrollRefresh', 'viz-phi-shot-badge',
+        'viz-phi-shots-warn', '_vizPhiLongStart', '_vizPhiLongCaptureFrame',
+        '_vizPhiLongCapturePump', '_vizPhiLongCaptureBoot', '_vizPhiShotOpenLong',
+        '_vizPhiShotLongSegments', '_vizPhiShotLongDone', '_vizPhiShotsGuard',
+        'vizPhiShotPayloadProblem', 'vizPhiShotPlannedCount', 'vizPhiShotSegmentPlan',
+        'vizPhiShotStitchStep', 'viz-shot-long-editor', 'viz-shot-long-scroll',
+        'viz-shot-long-canvas', 'viz-shot-long-hud', 'data-act="long"',
+        '_vizPhiReqBridgeIframe', '_vizPhiReqWaiters',
+        'extendBottom', 'viewBottom', 'scrollTargetId',
       ]) {
         if (!viz.includes(needle)) throw new Error('截图选区缺契约片段：' + needle);
       }
@@ -295,10 +319,126 @@ export function run() {
         if (viz.includes(gone)) throw new Error('Painterro 旧编辑器应在退役后清干净：' + gone);
       }
       const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
-      for (const needle of ['.viz-shot-overlay', '.viz-shot-toolbar', '.viz-shot-handle', 'z-index: 100060']) {
+      for (const needle of [
+        '.viz-shot-overlay', '.viz-shot-toolbar', '.viz-shot-handle', 'z-index: 100060',
+        '.viz-shot-overlay.scrolling', '.viz-shot-long-hud', '.viz-shot-long-frame',
+        '.viz-shot-long-editor', '.viz-shot-long-scroll', '.viz-shot-long-canvas',
+        '.viz-phi-shot-badge', '.viz-phi-shots-warn',
+      ]) {
         if (!css.includes(needle)) throw new Error('截图选区缺 CSS：' + needle);
       }
       if (css.includes('.viz-phi-annot-')) throw new Error('旧标注窗 CSS 未清干净');
+      return true;
+    });
+
+    check('viz-phi：长截图分段/拼接/发送守卫（不静默丢段/超 6 张明确报错/上下文顺序/内存元信息）', () => {
+      const p1 = sandbox.vizPhiShotSegmentPlan(1200, 6000);
+      if (p1.width !== 1200 || p1.height !== 6000 || p1.count !== 4 || p1.segmentHeight !== 1500) {
+        throw new Error('长图分段计划不符（1200×6000）：' + JSON.stringify(p1));
+      }
+      const p2 = sandbox.vizPhiShotSegmentPlan(2400, 4400);
+      if (p2.width !== 1800 || p2.height !== 3300 || p2.count !== 2 || p2.segmentHeight !== 1650) {
+        throw new Error('长图宽度上限缩放/均分不符：' + JSON.stringify(p2));
+      }
+      const p3 = sandbox.vizPhiShotSegmentPlan(400, 5000);
+      if (p3.width !== 400 || p3.count !== 8 || p3.segmentHeight !== 625) {
+        throw new Error('窄长图最小段高兜底不符：' + JSON.stringify(p3));
+      }
+      const s1 = sandbox.vizPhiShotStitchStep(1000, 600, 1000);
+      if (s1.gap || s1.rowStart !== 400 || s1.rows !== 600 || s1.newBottom !== 1600) {
+        throw new Error('重叠帧拼接步进不符：' + JSON.stringify(s1));
+      }
+      const s2 = sandbox.vizPhiShotStitchStep(1600, 2000, 1000);
+      if (!s2.gap) throw new Error('滚动位移超过上一帧底部应标 gap');
+      const s3 = sandbox.vizPhiShotStitchStep(1000, 0, 1000);
+      if (s3.rows !== 0) throw new Error('重复帧不该追加行：' + JSON.stringify(s3));
+
+      const seg = (n) => ({ dataUrl: 'data:image/jpeg;base64,S' + n, width: 1200, height: 1500 });
+      const longShot = {
+        dataUrl: 'data:image/png;base64,EDIT', width: 1200, height: 6000,
+        source: 'auto', long: true, segmentCount: 3,
+        segments: [seg(1), seg(2), seg(3)],
+      };
+      const normal = { dataUrl: 'data:image/png;base64,NORMAL', width: 800, height: 600, source: 'auto' };
+      const plan = sandbox.vizPhiShotPlan([longShot, normal]);
+      if (plan.length !== 4) throw new Error('长图展开张数不符：' + plan.length);
+      if (plan[0].label !== '长截图第 1/3 段' || plan[2].label !== '长截图第 3/3 段') {
+        throw new Error('长图段标签/顺序不符：' + plan.map((p) => p.label).join(','));
+      }
+      const ordered = sandbox.vizPhiShotDataUrls([longShot, normal]);
+      if (ordered.length !== 4 || ordered[0] !== seg(1).dataUrl || ordered[3] !== normal.dataUrl) {
+        throw new Error('附图顺序应长图各段在前、普通截图在后');
+      }
+      if (sandbox.vizPhiShotPayloadProblem([longShot, normal])) {
+        throw new Error('3 段长图 + 1 张普通截图 = 4 张，不该报错');
+      }
+      const hugeLong = {
+        dataUrl: 'data:image/png;base64,EDIT', width: 1000, height: 12000,
+        source: 'auto', long: true, segmentCount: 7,
+        segments: [1, 2, 3, 4, 5, 6, 7].map((n) => seg(n)),
+      };
+      if (sandbox.vizPhiShotPlannedCount([hugeLong, normal]) !== 8) {
+        throw new Error('计划张数应按段展开');
+      }
+      const over = sandbox.vizPhiShotPayloadProblem([hugeLong, normal]);
+      if (!over.includes('8') || !over.includes('6')) {
+        throw new Error('超 6 张未给出明确文案：' + over);
+      }
+      if (sandbox.vizPhiShotDataUrls([hugeLong, normal]).length !== 8) {
+        throw new Error('展开数据时不能在 6 张处静默截断');
+      }
+      const missingSeg = {
+        dataUrl: 'data:image/png;base64,EDIT', width: 1000, height: 3000, source: 'auto',
+        long: true, segmentCount: 2,
+        segments: [{ dataUrl: 'data:image/jpeg;base64,OK', width: 1000, height: 1500 }, { dataUrl: '', width: 0, height: 0 }],
+      };
+      const missingProblem = sandbox.vizPhiShotPayloadProblem([missingSeg]);
+      if (!missingProblem.includes('长截图第 2/2 段')) {
+        throw new Error('缺段未明确指明：' + missingProblem);
+      }
+      const longCtx = sandbox.vizPhiBuildContext('<html></html>', [], '看看整页', [longShot]);
+      if (!longCtx.includes('长截图 1200×6000') || !longCtx.includes('拆为 3 段')) {
+        throw new Error('长图上下文缺长图说明');
+      }
+      if (!longCtx.includes('长截图第 1/3 段') || !longCtx.includes('长截图第 3/3 段')) {
+        throw new Error('长图上下文缺分段清单');
+      }
+      const meta = sandbox.vizPhiShotMeta([longShot, normal]);
+      if (meta[0].long !== true || meta[0].segmentCount !== 3 || !meta[1] || meta[1].long !== false) {
+        throw new Error('落盘元信息未保留长图/段数：' + JSON.stringify(meta));
+      }
+      if ('dataUrl' in meta[0] || 'segments' in meta[0]) throw new Error('元信息不该包含图片数据');
+
+      const raw = sandbox._vizPhiShotFromRaw({
+        dataUrl: 'data:image/png;base64,EDIT', width: 1200, height: 6000, source: 'auto',
+        long: true, segmentCount: 7,
+        segments: [1, 2, 3, 4, 5, 6, 7].map((n) => seg(n)),
+      });
+      if (!raw || !raw.long || raw.segments.length !== 7) {
+        throw new Error('长图解析不应截断分段：' + (raw && raw.segments ? raw.segments.length : 0));
+      }
+      const rawEmpty = sandbox._vizPhiShotFromRaw({
+        dataUrl: 'data:image/png;base64,EDIT', width: 1200, height: 6000, source: 'auto',
+        long: true, segmentCount: 2,
+        segments: [{ dataUrl: 'data:image/jpeg;base64,OK', width: 1200, height: 1500 }, null],
+      });
+      if (!rawEmpty || rawEmpty.segments.length !== 2 || rawEmpty.segments[1].dataUrl !== '') {
+        throw new Error('解析阶段缺段要保留占位交给发送守卫');
+      }
+      const copy = sandbox._vizPhiShotMemoryCopy(raw);
+      if (!copy || copy.segments.length !== 7 || copy.long !== true || copy.segmentCount !== 7) {
+        throw new Error('内存副本丢失长图分段/元信息');
+      }
+      const viz = read('viz-phi.js');
+      const submitStart = viz.indexOf('async function _vizPhiSubmit(mount)');
+      const submitEnd = viz.indexOf('async function _vizPhiRun', submitStart);
+      const submit = viz.slice(submitStart, submitEnd);
+      if (submit.indexOf('_vizPhiShotsGuard') < 0 || submit.indexOf('_vizPhiShotsGuard') > submit.indexOf("mount.input.value = ''")) {
+        throw new Error('提交守卫必须在清空输入框/附件之前');
+      }
+      if (!viz.includes('const problem = vizPhiShotPayloadProblem(st.attachments)')) {
+        throw new Error('长图添加后应检查超限并提示');
+      }
       return true;
     });
 
