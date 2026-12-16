@@ -274,7 +274,7 @@ export function run() {
       for (const needle of [
         'op:"shot"', 'op:"shot-error"', '/vendor/snapdom/snapdom.js', 'window.snapdom',
         'exclude', 'input[type="password"]', '[data-pm-phi-ignore]', 'toCanvas',
-        'image/jpeg', 'MAX_SHOT_EDGE=1600', 'SHOT_QUALITY=.82', 'captureShot',
+        'clip:"viewport"', 'image/jpeg', 'MAX_SHOT_EDGE=1600', 'SHOT_QUALITY=.82', 'captureShot',
       ]) {
         if (!bridge.includes(needle)) throw new Error('桥缺截图契约：' + needle);
       }
@@ -318,6 +318,11 @@ export function run() {
       const anchored = sandbox.vizPhiShotImageRect({ x: 100, y: 80, w: 640, h: 480 }, 640, 480, 1280, 800);
       if (anchored.x !== 100 || anchored.y !== 80 || anchored.w !== 640 || anchored.h !== 480) {
         throw new Error('可见 iframe 应原位冻结：' + JSON.stringify(anchored));
+      }
+      // 截图比例与 iframe 不一致（边框/缩放）：居中留边，不许拉伸。
+      const fitted = sandbox.vizPhiShotImageRect({ x: 100, y: 80, w: 640, h: 480 }, 640, 320, 1280, 800);
+      if (fitted.x !== 100 || fitted.y !== 160 || fitted.w !== 640 || fitted.h !== 320) {
+        throw new Error('截图比例不符时应居中不拉伸：' + JSON.stringify(fitted));
       }
       // iframe 只剩一角在视口里：退回居中，别让用户对着半张图拖框。
       const fallback = sandbox.vizPhiShotImageRect({ x: 1200, y: 700, w: 640, h: 480 }, 640, 480, 1280, 800);

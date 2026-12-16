@@ -3391,7 +3391,17 @@ function vizPhiShotImageRect(anchor, iw, ih, vw, vh) {
   if (a) {
     const inter = vizPhiShotClampRect({ x: a.x, y: a.y, w: a.w, h: a.h }, { x: 0, y: 0, w: VW, h: VH });
     if (inter && inter.w >= Math.min(120, Number(a.w) * 0.4) && inter.h >= Math.min(90, Number(a.h) * 0.4)) {
-      return { x: Number(a.x) || 0, y: Number(a.y) || 0, w: Number(a.w), h: Number(a.h) };
+      // 以截图比例为准：可见区截图通常与 iframe 同尺寸；万一有边框/缩放差异，
+      // 居中留边而不是拉伸（变形比留 1px 边更糟）。
+      const scale = Math.min(Number(a.w) / W, Number(a.h) / H);
+      const w = Math.max(1, Math.round(W * scale));
+      const h = Math.max(1, Math.round(H * scale));
+      return {
+        x: Math.round((Number(a.x) || 0) + (Number(a.w) - w) / 2),
+        y: Math.round((Number(a.y) || 0) + (Number(a.h) - h) / 2),
+        w,
+        h,
+      };
     }
   }
   return vizPhiShotContainRect(W, H, VW, VH, 48);

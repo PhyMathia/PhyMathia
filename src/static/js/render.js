@@ -698,7 +698,7 @@ function captureShot(){
     ensureSnapdom(function(){
       (async function(){
         try{
-          var cap=await window.snapdom(document.body,{scale:1,dpr:1,exclude:['input[type="password"]','[data-pm-phi-ignore]']});
+          var cap=await window.snapdom(document.body,{scale:1,dpr:1,clip:"viewport",exclude:['input[type="password"]','[data-pm-phi-ignore]']});
           var src=await cap.toCanvas();
           var box=fitShot(src.width,src.height);
           var out=document.createElement("canvas");
