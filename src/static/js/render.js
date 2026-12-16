@@ -4,10 +4,13 @@ const _vizSlotKeys = {};     // 渲染上下文+代码块序号 -> vizId：流�
 const _vizContentIndex = {}; // 内容 hash -> vizId：跨渲染去重（切回会话重放历史时不重复占用内存）
 const _vizHashOfId = {};     // vizId -> 当前内容 hash：覆盖更新时同步修正 _vizContentIndex
 const _vizLastUsed = {};     // vizId -> 最近使用时间戳，LRU 清理依据
-// vizId -> { timestamp, moduleKey }：这张卡是哪条助手消息渲染出来的。
+// vizId -> { timestamp, moduleKey, convKey }：这张卡是哪条助手消息渲染出来的。
 // Φ 可视化助手要按 vizId 反查原文（答疑上下文 / 后续改图写回）；同一条消息在
-// 画布与节点全屏各渲染一次时这两项相同，覆盖写无害。
+// 画布与节点全屏各渲染一次时这三项相同，覆盖写无害。
+// _vizConvKey[vizId] 记「首个」convKey（= _vizCardForContent 的 slotKey，跨刷新
+// 稳定）：同内容去重共用同一 vizId 时沿用它，不让后来的槽位覆盖（2026-12-16）。
 const _vizOwner = {};
+const _vizConvKey = {};
 let _vizSeq = 0;
 const VIZ_STORE_MAX_ENTRIES = 60;    // 常驻上限（页面同时可见的卡片远少于此）
 const VIZ_PRUNE_MIN_AGE_MS = 60000;  // 保护期：刚生成、innerHTML 尚未挂到 DOM 的条目不会被误删
@@ -58,6 +61,7 @@ function pruneVizStore() {
     if (h && _vizContentIndex[h] === id) delete _vizContentIndex[h];
     delete _vizHashOfId[id];
     delete _vizOwner[id];
+    delete _vizConvKey[id];
     // 内容单登记与 _vizStore 同寿：不留一张已淘汰卡的旧 spec/meta。
     if (typeof _vizSpecCardMeta === 'object' && _vizSpecCardMeta) delete _vizSpecCardMeta[id];
   }
@@ -139,10 +143,14 @@ function buildVizCard(htmlContent, vizId, owner) {
   _vizStore[vizId] = finalHtml;  // 保存（含桥接脚本）供全屏/复制/新标签页使用
   _vizLastUsed[vizId] = Date.now();
   if (owner) {
+    const convKey = String(owner.convKey || '');
     _vizOwner[vizId] = {
       timestamp: String(owner.timestamp || ''),
       moduleKey: String(owner.moduleKey || ''),
+      convKey,
     };
+    // 同内容去重共用 vizId 时沿用首个归属的 convKey，别被后来的槽位覆盖。
+    if (convKey && !_vizConvKey[vizId]) _vizConvKey[vizId] = convKey;
   }
 
   const isTall = safe.length > 8000 || /canvas|svg|three|chart|d3/i.test(safe);
@@ -151,7 +159,8 @@ function buildVizCard(htmlContent, vizId, owner) {
   // 使用占位 iframe，通过 JS 动态设置 srcdoc 避免属性转义问题。
   // srcdoc 的写入时机由 _initVizIframes 的视口观察器门控（T375）——这里不能写
   // loading="lazy" 自欺：该属性只约束 src 导航，对 JS 写入的 srcdoc 无效。
-  return '<div class="viz-card" id="' + vizId + '">'
+  const convKeyAttr = (owner && owner.convKey) ? ' data-viz-conv-key="' + _escapeAttr(String(owner.convKey)) + '"' : '';
+  return '<div class="viz-card" id="' + vizId + '"' + convKeyAttr + '>'
     + '<div class="viz-toolbar">'
     + '<span class="viz-label"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 3v18"/></svg> 交互式可视化</span>'
     + '<div class="viz-actions">'
@@ -195,6 +204,7 @@ function _vizCardForContent(decodedHtml, renderCtx, slotKey, specMeta) {
   return buildVizCard(decodedHtml, vizId, {
     timestamp: renderCtx.parentId || '',
     moduleKey: renderCtx.sourceModule || '',
+    convKey: slotKey || '',
   });
 }
 
@@ -1149,6 +1159,7 @@ function toggleVizFullscreen(vizId) {
   }
   iframe.srcdoc = html;
   overlay.dataset.vizId = vizId;
+  overlay.dataset.convKey = (_vizConvKey[vizId] || (_vizOwner[vizId] && _vizOwner[vizId].convKey) || '');
   overlay.classList.add('active');
   if (typeof window.vizPhiFullscreenOpened === 'function') window.vizPhiFullscreenOpened();
 }
@@ -1288,6 +1299,7 @@ function openVizNewTab(vizId) {
     vizId: String(vizId || ''),
     timestamp: String((owner && owner.timestamp) || ''),
     moduleKey: String((owner && owner.moduleKey) || ''),
+    convKey: String(_vizConvKey[vizId] || (owner && owner.convKey) || ''),
   };
   const selCfg = (typeof _vizSelectionPreviewConfig === 'function') ? _vizSelectionPreviewConfig() : null;
   let url = '/viz-preview.html?theme=' + encodeURIComponent(t);

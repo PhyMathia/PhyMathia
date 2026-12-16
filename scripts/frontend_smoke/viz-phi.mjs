@@ -1,7 +1,7 @@
 // Φ 可视化助手（2026-12-12 第 1–2 期；2026-12-13 第 2.5–2.6 期＋第 3 期）：
 // 意图规则、上下文拼装、元素标签、改图写回与静态契约。
 // 纯函数＋少量内存态用例，全程同步、不碰共享会话键；元素缓存用独立 vizId，跑完清理。
-import { check, sandbox, fs } from './_runner.mjs';
+import { check, sandbox, fs, restoreWindowStub } from './_runner.mjs';
 
 const read = (p) => fs.readFileSync('src/static/js/' + p, 'utf8');
 
@@ -29,7 +29,7 @@ export function run() {
     });
 
     check('viz-phi：上下文拼装（源码/截断提示/元素选择器/摘要/文本/位置/不猜位置/已消失标记）', () => {
-      const huge = '<html><body>' + 'x'.repeat(20050) + '</body></html>';
+      const huge = '<html><body>' + 'x'.repeat(48050) + '</body></html>';
       const ctx = sandbox.vizPhiBuildContext(huge, [
         {
           selector: '#speed',
@@ -47,8 +47,9 @@ export function run() {
           alive: false,
         },
       ], '为什么滑块不动？');
-      if (!ctx.includes('【当前交互可视化源码】')) throw new Error('缺源码节');
-      if (!ctx.includes('源码过长，已截断')) throw new Error('超长源码未提示截断');
+      if (!ctx.includes('【当前交互可视化源码（已按重点省略部分，见文末说明）】')) throw new Error('缺源码节/截断节标题');
+      if (!ctx.includes('源码过长，已按重点保留')) throw new Error('超长源码未提示保重点截断');
+      if (!ctx.includes('（已省略：')) throw new Error('缺末尾省略清单');
       if (!ctx.includes('【用户在图上选中的元素】')) throw new Error('缺元素节');
       if (!ctx.includes('选择器: #speed')) throw new Error('缺选择器');
       if (!ctx.includes('HTML 摘要: <input id="speed" type="range">')) throw new Error('缺 HTML 摘要');
@@ -798,6 +799,359 @@ export function run() {
         sandbox.window.vizPhiAskSelection = prevPhi;
         sandbox.phyIsReadonly = prevRo;
         for (const k of K) { if (prev[k] == null) L.removeItem(k); else L.setItem(k, prev[k]); }
+      }
+      return true;
+    });
+
+    // ===== 2026-12-16：会话化 / 编辑 / 多轮历史 / 上下文装配 =====
+    check('viz-phi：会话存储 v2（旧格式迁移/标题截 16/上限 12 保护当前/落盘回读）', () => {
+      const id = 'viz-smoke-v2';
+      const key = sandbox.vizPhiStorageKey(id);
+      cleanupKeys.push(key);
+      const oldText = '请解释\n  一下  简谐运动的第一问和相位关系';
+      sandbox.localStorage.setItem(key, JSON.stringify({
+        messages: [
+          { role: 'user', text: oldText, at: 100 },
+          { role: 'assistant', text: '回答内容', kind: 'qa', at: 101, streaming: false },
+        ],
+        chips: [{ selector: '#a', text: 'a', tagName: 'DIV', alive: true }],
+        errors: [],
+        ui: { card: { x: 12, y: 34, collapsed: false } },
+      }));
+      const st = sandbox._vizPhiState(id);
+      if (!Array.isArray(st.threads) || st.threads.length !== 1) throw new Error('旧格式未迁移成单会话');
+      const t = st.threads[0];
+      if (t.id !== 't_default' || st.activeThreadId !== 't_default') throw new Error('迁移会话 id/active 不符');
+      const wantTitle = oldText.replace(/\s+/g, ' ').trim().slice(0, 16) + '…';
+      if (t.title !== wantTitle) throw new Error('标题截断不符：' + t.title);
+      if (!t.messages[0].id || !t.messages[1].id) throw new Error('迁移消息未补 id');
+      if (st.chips.length !== 1 || st.ui.card.x !== 12) throw new Error('迁移丢 chips/ui');
+      // 标题纯函数：空 → 新会话；短 → 原样；多空白压单空格
+      if (sandbox.vizPhiThreadTitle('   ') !== '新会话') throw new Error('空标题口径不符');
+      if (sandbox.vizPhiThreadTitle('  a   b\n c ') !== 'a b c') throw new Error('标题空白压缩不符');
+      // 落盘 schema v2；内存字段 _before/_shotsData 不落盘
+      st.threads[0].messages[0]._before = { kind: 'html', html: 'x' };
+      st.threads[0].messages[0]._shotsData = [{ dataUrl: 'data:image/jpeg;base64,AAAA', width: 1, height: 1, source: 'auto' }];
+      sandbox._vizPhiSaveState(st);
+      const raw = JSON.parse(sandbox.localStorage.getItem(key) || '{}');
+      if (raw.v !== 2 || raw.active !== 't_default' || !Array.isArray(raw.threads) || raw.threads.length !== 1) {
+        throw new Error('v2 落盘 schema 不符：' + JSON.stringify(Object.keys(raw)));
+      }
+      const savedMsg = raw.threads[0].messages[0];
+      if ('_before' in savedMsg || '_shotsData' in savedMsg) throw new Error('内存快照不应落盘');
+      if (savedMsg.text !== oldText || savedMsg.id !== t.messages[0].id) throw new Error('消息落盘 round-trip 不符');
+      // 回读：另一 vizId 用 provider 指向同一 convKey 读回
+      const id2 = 'viz-smoke-v2-read';
+      const prevProvider = sandbox.window.vizPhiConvKeyProvider;
+      try {
+        sandbox.window.vizPhiConvKeyProvider = () => id;
+        const again = sandbox._vizPhiState(id2);
+        if (again.convKey !== id) throw new Error('convKey 未走 provider：' + again.convKey);
+        if (again.threads.length !== 1 || again.threads[0].title !== wantTitle) throw new Error('回读会话标题不符');
+        if (again.threads[0].messages[0].text !== oldText) throw new Error('回读消息内容不符');
+      } finally {
+        restoreWindowStub('vizPhiConvKeyProvider', prevProvider);
+      }
+      // 线程上限 12：自动清最旧非当前会话，当前会话即使最旧也受保护
+      const st2 = sandbox._vizPhiState('viz-smoke-v2-trim');
+      cleanupKeys.push(sandbox.vizPhiStorageKey('viz-smoke-v2-trim'));
+      st2.threads = [];
+      for (let i = 0; i < 13; i++) {
+        st2.threads.push({ id: 't' + i, title: 'T' + i, at: i, updatedAt: i, messages: [], pending: false, abort: null });
+      }
+      st2.activeThreadId = 't0';
+      sandbox._vizPhiTrimThreads(st2);
+      if (st2.threads.length !== 12) throw new Error('线程上限未生效：' + st2.threads.length);
+      if (!st2.threads.some((x) => x.id === 't0')) throw new Error('trim 误删当前会话');
+      if (st2.threads.some((x) => x.id === 't1')) throw new Error('trim 未删最旧非当前会话 t1');
+      return true;
+    });
+
+    check('viz-phi：convKey 解析（provider → override/_vizConvKey→_vizOwner→vizId）与存储键编码', () => {
+      const vizId = 'viz-smoke-conv';
+      const html = '<html><body><div>conv test</div></body></html>';
+      const card = sandbox.buildVizCard(html, vizId, { timestamp: 'ts-smoke', moduleKey: 'viz', convKey: 'slot-a' });
+      if (!card.includes('data-viz-conv-key="slot-a"')) throw new Error('卡片 DOM 缺 data-viz-conv-key');
+      if (sandbox._vizPhiConvKeyFor(vizId) !== 'slot-a') {
+        throw new Error('owner.convKey 未解析：' + sandbox._vizPhiConvKeyFor(vizId));
+      }
+      // 同内容去重共用 vizId：_vizConvKey 保留首个归属，不被后来的槽位覆盖
+      const card2 = sandbox.buildVizCard(html, vizId, { timestamp: 'ts-smoke', moduleKey: 'viz', convKey: 'slot-b' });
+      if (!card2.includes('data-viz-conv-key="slot-b"')) throw new Error('卡片当前归属 convKey 属性不符');
+      if (sandbox._vizPhiConvKeyFor(vizId) !== 'slot-a') {
+        throw new Error('去重后 convKey 被后归属覆盖：' + sandbox._vizPhiConvKeyFor(vizId));
+      }
+      // 换图 override + storage key 编码
+      const id2 = 'viz-smoke-conv-switch';
+      sandbox.window.vizPhiSwitchViz(id2, { convKey: 'ck/with space' });
+      if (sandbox._vizPhiConvKeyFor(id2) !== 'ck/with space') throw new Error('override 未生效');
+      const encoded = 'phymathia_viz_phi_' + encodeURIComponent('ck/with space');
+      if (sandbox.vizPhiStorageKey('ck/with space') !== encoded) throw new Error('storage key 编码不符');
+      const prevProvider = sandbox.window.vizPhiConvKeyProvider;
+      try {
+        sandbox.window.vizPhiConvKeyProvider = () => 'provider-key';
+        if (sandbox._vizPhiConvKeyFor(id2) !== 'provider-key') throw new Error('provider 优先级未压过 override');
+        if (sandbox._vizPhiConvKeyFor(vizId) !== 'provider-key') throw new Error('provider 优先级未压过首个归属');
+        sandbox.window.vizPhiConvKeyProvider = () => '';
+        if (sandbox._vizPhiConvKeyFor(id2) !== 'ck/with space') throw new Error('provider 空串不应覆盖 override');
+        if (sandbox._vizPhiConvKeyFor(vizId) !== 'slot-a') throw new Error('provider 丢失后 owner 链路失效');
+      } finally {
+        restoreWindowStub('vizPhiConvKeyProvider', prevProvider);
+      }
+      // 清 override → 无归属兜底 vizId
+      sandbox.window.vizPhiSwitchViz(id2, { convKey: '' });
+      if (sandbox._vizPhiConvKeyFor(id2) !== id2) throw new Error('无归属兜底应为 vizId');
+      return true;
+    });
+
+    check('viz-phi：编辑计划（纯提问截断/改图回退/快照缺失拦截/error 不算成功改图）', () => {
+      const mkThread = () => ({
+        id: 't', messages: [
+          { role: 'user', id: 'u1', text: '第一问', kind: 'qa' },
+          { role: 'assistant', id: 'a1', text: '答一', kind: 'qa' },
+          { role: 'user', id: 'u2', text: '第二问', kind: 'qa' },
+          { role: 'assistant', id: 'a2', text: '答二', kind: 'qa' },
+        ],
+      });
+      let p = sandbox.vizPhiEditPlan(mkThread(), 'u2');
+      if (!p.ok || p.removeFrom !== 2 || p.rollbackFixMsgIds.length !== 0) {
+        throw new Error('纯提问编辑计划不符：' + JSON.stringify(p));
+      }
+      if (sandbox.vizPhiEditPlan(mkThread(), 'a2').reason !== 'not-user') throw new Error('非用户消息应 not-user');
+      if (sandbox.vizPhiEditPlan(mkThread(), 'nope').reason !== 'not-found') throw new Error('缺 id 应 not-found');
+      // 被截断区间含成功改图但触发消息缺快照 → blocked
+      const th = mkThread();
+      th.messages.push({ role: 'user', id: 'u3', text: '把颜色改成蓝色', kind: 'qa' });
+      th.messages.push({ role: 'assistant', id: 'a3', text: '已改好', kind: 'fix' });
+      p = sandbox.vizPhiEditPlan(th, 'u3');
+      if (p.ok || p.reason !== 'no-snapshot') throw new Error('快照缺失应拦截：' + JSON.stringify(p));
+      // 快照补齐 → 回退触发消息 u3
+      th.messages[4]._before = { kind: 'html', html: 'old' };
+      p = sandbox.vizPhiEditPlan(th, 'u3');
+      if (!p.ok || p.removeFrom !== 4 || p.rollbackFixMsgIds.join(',') !== 'u3') {
+        throw new Error('改图编辑计划不符：' + JSON.stringify(p));
+      }
+      // 编辑更早的 u2：区间含 u3 改图，回退 u3（u2 自己不是改图）
+      p = sandbox.vizPhiEditPlan(th, 'u2');
+      if (!p.ok || p.removeFrom !== 2 || p.rollbackFixMsgIds.join(',') !== 'u3') {
+        throw new Error('编辑更早消息应回退区间内改图：' + JSON.stringify(p));
+      }
+      // notice / error 不算成功改图
+      const th2 = mkThread();
+      th2.messages.push({ role: 'assistant', id: 'a3', text: '出错了', kind: 'error' });
+      th2.messages.push({ role: 'assistant', id: 'a4', text: '提示', kind: 'notice' });
+      p = sandbox.vizPhiEditPlan(th2, 'u2');
+      if (!p.ok || p.rollbackFixMsgIds.length) throw new Error('error/notice 被当成改图：' + JSON.stringify(p));
+      // 本条是改图指令（帮我修 kind:'fix'）缺快照 → 拦截
+      const th3 = mkThread();
+      th3.messages.push({ role: 'user', id: 'u3', text: '帮我修一下这些报错', kind: 'fix' });
+      th3.messages.push({ role: 'assistant', id: 'a3', text: '提示', kind: 'notice' });
+      p = sandbox.vizPhiEditPlan(th3, 'u3');
+      if (p.ok || p.reason !== 'no-snapshot') throw new Error('改图用户消息缺快照未拦截');
+      // 多次改图按时间顺序返回全部触发消息
+      const th4 = {
+        messages: [
+          { role: 'user', id: 'u1', text: '改一', kind: 'qa', _before: { kind: 'html', html: 'h0' } },
+          { role: 'assistant', id: 'a1', text: '已改好', kind: 'fix' },
+          { role: 'user', id: 'u2', text: '改二', kind: 'qa', _before: { kind: 'html', html: 'h1' } },
+          { role: 'assistant', id: 'a2', text: '已改好', kind: 'fix' },
+        ],
+      };
+      p = sandbox.vizPhiEditPlan(th4, 'u1');
+      if (!p.ok || p.rollbackFixMsgIds.join(',') !== 'u1,u2') {
+        throw new Error('多次改图回退顺序不符：' + JSON.stringify(p));
+      }
+      return true;
+    });
+
+    check('viz-phi：同会话历史拼装（10 对 20k 预算/单条 4k/跳过提示错误/无孤立助手/当前提问排除/隔离）', () => {
+      const th = {
+        messages: [
+          { role: 'user', id: 'u1', text: '问题一', at: 1 },
+          { role: 'assistant', id: 'a1', text: 'a'.repeat(4100), kind: 'qa', at: 2 },
+          { role: 'assistant', id: 'n1', text: '提示消息', kind: 'notice', at: 3 },
+          { role: 'assistant', id: 'e1', text: '错误消息', kind: 'error', at: 4 },
+          { role: 'assistant', id: 's1', text: '流式半截', kind: 'qa', streaming: true, at: 5 },
+          { role: 'user', id: 'u2', text: '当前问题', at: 6 },
+        ],
+      };
+      const hist = sandbox.vizPhiHistoryMessages(th);
+      if (hist.length !== 2 || hist[0].role !== 'user' || hist[0].content !== '问题一') {
+        throw new Error('历史节选不符：' + JSON.stringify(hist.map((m) => m.role + ':' + m.content.length)));
+      }
+      if (hist[1].role !== 'assistant' || hist[1].content.length !== 4001 || !hist[1].content.endsWith('…')) {
+        throw new Error('助手单条未截 4000 字：' + hist[1].content.length);
+      }
+      const blob = JSON.stringify(hist);
+      if (blob.includes('当前问题') || blob.includes('提示消息') || blob.includes('错误消息') || blob.includes('流式半截')) {
+        throw new Error('历史混入了不该带的条目');
+      }
+      // 总预算 20k：11 对 ×2000 超限，从新到旧保留最近 10 对，最旧整轮丢弃且保持顺序
+      const th2 = { messages: [] };
+      for (let i = 0; i < 11; i++) {
+        th2.messages.push({ role: 'user', id: 'q' + i, text: ('U' + i).padEnd(1000, 'x') });
+        th2.messages.push({ role: 'assistant', id: 'r' + i, text: ('A' + i).padEnd(1000, 'y'), kind: 'qa' });
+      }
+      th2.messages.push({ role: 'user', id: 'cur', text: '当前提问' });
+      const h2 = sandbox.vizPhiHistoryMessages(th2);
+      if (h2.length !== 20) throw new Error('20k 预算保留条数不符：' + h2.length);
+      if (h2[0].role !== 'user' || !h2[0].content.startsWith('U1')) throw new Error('最旧整轮未丢弃/顺序不符：' + h2[0].content.slice(0, 4));
+      if (h2[19].role !== 'assistant' || !h2[19].content.startsWith('A10')) throw new Error('最新助手顺序不符');
+      if (JSON.stringify(h2).includes('当前提问')) throw new Error('当前提问混入历史');
+      // 截断点落在 assistant 上时丢掉孤立 assistant 开头
+      const th3 = {
+        messages: [
+          { role: 'user', id: 'q0', text: 'q'.repeat(17001) },
+          { role: 'assistant', id: 'a0', text: 'r'.repeat(5000), kind: 'qa' },
+        ],
+      };
+      if (sandbox.vizPhiHistoryMessages(th3).length !== 0) {
+        throw new Error('孤立 assistant 开头未丢弃');
+      }
+      // fix 标记 + beforeMessageId 排除当前提问 + 线程隔离
+      const thFix = {
+        messages: [
+          { role: 'user', id: 'f1', text: '改图' },
+          { role: 'assistant', id: 'fa1', text: '已改好', kind: 'fix' },
+          { role: 'user', id: 'f2', text: '继续问' },
+        ],
+      };
+      if (!sandbox._vizPhiHistoryHasFix(thFix)) throw new Error('含 fix 未识别');
+      const hm = sandbox.vizPhiHistoryMessages(thFix, { beforeMessageId: 'f2' });
+      if (hm.length !== 2 || hm[1].role !== 'assistant' || hm[1].content !== '已改好') {
+        throw new Error('beforeMessageId 历史不符：' + JSON.stringify(hm));
+      }
+      if (sandbox.vizPhiHistoryMessages(thFix, { beforeMessageId: 'f1' }).length !== 0) {
+        throw new Error('首条提问之前不应有历史');
+      }
+      const other = {
+        messages: [
+          { role: 'user', id: 'o1', text: '别的会话提问' },
+          { role: 'assistant', id: 'oa1', text: '别的会话回答', kind: 'qa' },
+        ],
+      };
+      const otherHist = JSON.stringify(sandbox.vizPhiHistoryMessages(other));
+      if (otherHist.includes('改图') || otherHist.includes('已改好')) throw new Error('线程历史串了');
+      return true;
+    });
+
+    check('viz-phi：模板卡答疑上下文（只发内容单与字段映射，不含模板样式/脚本）', () => {
+      const spec = {
+        schema_version: '1.0', template: 'oscillator-damped', title: '阻尼振动',
+        parameters: [{ key: 'm', value: 1, min: 0.1, max: 10, unit: 'kg' }],
+      };
+      const fieldMap = [{ selector: '#speed', field: 'parameters[0].value', label: '速度' }];
+      for (let i = 0; i < 20; i++) fieldMap.push({ selector: '#f' + i, field: 'parameters[' + i + ']', label: '参数' + i });
+      const ctx = sandbox.vizPhiBuildSpecQaContext(spec, fieldMap, [
+        { selector: '#speed', htmlSummary: '<input id="speed" data-vz-field="parameters[0].value">', text: '速度', tagName: 'INPUT' },
+      ], '为什么滑块不动？', [{ width: 800, height: 600, source: 'auto' }]);
+      for (const want of [
+        '【当前可视化内容单（由内置模板渲染，不是整页 HTML）】',
+        '"template": "oscillator-damped"',
+        '【内容单字段映射（点选元素 → 字段）】',
+        '#speed → parameters[0].value',
+        '选择器: #speed',
+        '【用户附上的截图】',
+        '自动截图 800×600',
+        '【用户问题】\n为什么滑块不动？',
+      ]) {
+        if (!ctx.includes(want)) throw new Error('模板上下文缺：' + want);
+      }
+      for (const bad of ['<style', '<script', 'vzFieldMap', '<!DOCTYPE', '<html']) {
+        if (ctx.includes(bad)) throw new Error('模板上下文混入模板信息：' + bad);
+      }
+      // 无点选时字段映射最多前 16 条
+      const ctx2 = sandbox.vizPhiBuildSpecQaContext({ title: 'x' }, fieldMap, [], '问题', []);
+      const mapLines = ctx2.split('\n').filter((l) => l.startsWith('- '));
+      if (mapLines.length !== 16) throw new Error('无点选字段映射条数不符：' + mapLines.length);
+      return true;
+    });
+
+    check('viz-phi：普通卡答疑上下文（压缩/4.8 万上限/保重点截断/极端兜底）', () => {
+      const compact = sandbox.vizPhiCompactHtml('<!-- hi --><div   id="a">\n\n  text  here </div>'
+        + '<img src="data:image/png;base64,' + 'QUFB'.repeat(40) + '">');
+      if (compact.includes('hi')) throw new Error('注释未删');
+      if (compact.includes('\n\n') || compact.includes('  ') || !compact.includes('<div id="a">') || !compact.includes('text here </div>')) throw new Error('空白未压缩：' + compact);
+      if (compact.includes('data:image/png;base64')) throw new Error('data URI 未占位');
+      if (!/\[内联图片已省略 \d+ 字符\]/.test(compact)) throw new Error('缺内联图片占位说明');
+      const small = '<html><body><p>hello</p></body></html>';
+      const sres = sandbox.vizPhiQaSourceForModel(small, 48000);
+      if (sres.truncated || sres.text !== small || sres.omitted) throw new Error('小页应原样返回');
+      const style = '<style>:root{--accent:#123456;}' + '.x{color:red}'.repeat(2500) + '</style>';
+      const script = '<script>var SCRIPT_KEEP = "ok"; /* ' + 's'.repeat(9000) + ' */</script>';
+      const body = '<body>' + '<div>body filler</div>'.repeat(500) + script + '</body>';
+      const big = '<html><head><title>测试页</title>' + style + '</head>' + body + '</html>';
+      if (big.length <= 48000) throw new Error('测试夹具不够长：' + big.length);
+      const res = sandbox.vizPhiQaSourceForModel(big, 48000);
+      if (!res.truncated) throw new Error('大页应 truncated=true');
+      if (res.text.length > 48000) throw new Error('大页输出超 48000：' + res.text.length);
+      if (!res.text.includes('SCRIPT_KEEP') || !res.text.includes('</script>')) throw new Error('大页未完整保留 script');
+      if (!res.text.includes('<title>测试页</title>') || !res.text.includes('源码过长，已按重点保留')) throw new Error('缺标题/保重点说明');
+      if (!res.text.includes('--accent')) throw new Error('CSS 摘要未保留 :root 变量');
+      if (!res.text.includes('样式表') || !res.text.includes('已省略')) throw new Error('缺样式表省略注明');
+      if (!res.omitted.includes('样式表')) throw new Error('omitted 未列样式表：' + res.omitted);
+      const tiny = sandbox.vizPhiQaSourceForModel(big, 200);
+      if (!tiny.truncated) throw new Error('极端小上限应 truncated=true');
+      if (tiny.text.length > 200) throw new Error('极端小上限输出超长：' + tiny.text.length);
+      if (!tiny.text.includes('已省略')) throw new Error('极端小上限丢了末尾省略清单：' + JSON.stringify(tiny.text.slice(-60)));
+      const ctx = sandbox.vizPhiBuildContext(big, [], '这是什么');
+      if (!ctx.includes('【当前交互可视化源码（已按重点省略部分，见文末说明）】')) throw new Error('buildContext 截断节标题不符');
+      return true;
+    });
+
+    check('viz-phi：会话化/编辑/换图/上下文契约（按钮/操作/导出/preview/convKey 传链/CSS）', () => {
+      const viz = read('viz-phi.js');
+      for (const needle of [
+        'viz-phi-head-btns', 'viz-phi-sessions', 'title="会话"', 'title="新会话"',
+        'viz-phi-thread-list', 'viz-phi-edit-bar', 'viz-phi-edit-cancel', 'viz-phi-source-hint',
+        'viz-phi-msg-acts', "'编辑'", "'复制'", "'重新生成'", "del.title = '删除会话'",
+        'window.vizPhiSwitchViz', 'window.vizPhiResetViz',
+        'vizPhiEditPlan', 'vizPhiRollbackToBefore', 'vizPhiHistoryMessages',
+        'vizPhiBuildSpecQaContext', 'vizPhiBuildContext', 'vizPhiQaSourceForModel',
+        '历史问答可能针对改图前的页面；如有不一致，以当前页面源码/内容单为准',
+        '源码过长已省略部分，建议点选元素或截图',
+        '原截图已失效，请重新截图',
+        '正在编辑', '丢弃后续 ',
+      ]) {
+        if (!viz.includes(needle)) throw new Error('viz-phi.js 缺契约片段：' + needle);
+      }
+      if (!/const VIZ_PHI_MAX_HTML\s*=\s*48000/.test(viz)) throw new Error('答疑源码上限未改 48000');
+      const resetAt = viz.indexOf('window.vizPhiResetViz = function');
+      const switchAt = viz.indexOf('window.vizPhiSwitchViz = function');
+      if (resetAt < 0 || switchAt < 0) throw new Error('缺换图导出');
+      const resetSrc = viz.slice(resetAt, switchAt);
+      if (!resetSrc.includes('removeItem')) throw new Error('vizPhiResetViz 旧语义丢了清存储');
+      const switchSrc = viz.slice(switchAt, switchAt + 900);
+      if (switchSrc.includes('removeItem')) throw new Error('vizPhiSwitchViz 不该删存储');
+      if (!switchSrc.includes('_vizPhiConvOverrides')) throw new Error('vizPhiSwitchViz 未切 convKey');
+      const preview = read('viz-preview-phi.js');
+      if (!preview.includes('vizPhiSwitchViz') || !preview.includes("vizPhiResetViz('viz_preview')")) {
+        throw new Error('预览换图缺 switch/fallback reset');
+      }
+      if (!preview.includes('window.vizPhiConvKeyProvider') || !preview.includes('previewOwner.convKey')) {
+        throw new Error('预览页缺 convKey provider/owner');
+      }
+      const render = read('render.js');
+      for (const needle of [
+        '_vizConvKey', 'data-viz-conv-key', "convKey: slotKey || ''",
+        'overlay.dataset.convKey', 'convKey: String(_vizConvKey[vizId]',
+      ]) {
+        if (!render.includes(needle)) throw new Error('render.js 缺 convKey 传链：' + needle);
+      }
+      const openAt = render.indexOf('function openVizNewTab');
+      const openEnd = render.indexOf('function _decodeMathEntities', openAt);
+      const openSrc = render.slice(openAt, openEnd);
+      if (!openSrc.includes('convKey: String')) throw new Error('openVizNewTab ownerInfo 缺 convKey');
+      if (!openSrc.includes('owner: ownerInfo')) throw new Error('openVizNewTab 推送未带 ownerInfo');
+      const build = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
+      if (!build.includes("'viz-phi.js'") || !build.includes('previewEntries')) throw new Error('构建未登记 viz-phi/预览包');
+      const css = fs.readFileSync('src/static/css/viz-phi.css', 'utf8');
+      for (const sel of [
+        '.viz-phi-head-btns', '.viz-phi-thread-list', '.viz-phi-edit-bar',
+        '.viz-phi-source-hint', '.viz-phi-msg-acts', '.viz-phi-msg:hover .viz-phi-msg-acts',
+        '.viz-phi-edit-bar[hidden]', '.viz-phi-source-hint[hidden]',
+      ]) {
+        if (!css.includes(sel)) throw new Error('viz-phi.css 缺样式：' + sel);
       }
       return true;
     });

@@ -425,6 +425,11 @@
       previewOwner = rawOwner ? JSON.parse(rawOwner) : null;
     }
   } catch (e) { previewOwner = null; }
+  // 2026-12-16：会话按跨刷新稳定的 convKey（主应用槽位键）存，预览页由归属带过来；
+  // viz-phi.js 的 _vizPhiConvKeyFor 优先读这里，换图后新 convKey 对应各自的旧会话。
+  window.vizPhiConvKeyProvider = function () {
+    return (previewOwner && previewOwner.convKey) ? String(previewOwner.convKey) : '';
+  };
 
   // ===== 第 4 期（2026-12-16）：划词助手（预览窗内桥 → 预览页应答 / 本页 Φ / 转发查找） =====
   // 预览窗读不到按账号隔离的 localStorage：初始配置由主应用随令牌/交接消息带过来；
@@ -594,9 +599,14 @@
     if (!html) return;
     // 同一张图重复点「新窗口」：不重渲染（主应用负责把窗口带到前面）
     if (html === String(window.__VIZ_PREVIEW_HTML || '')) return;
-    // 归属跟着换：Φ 改图要写回新卡片那条回答
+    // 归属跟着换：Φ 改图要写回新卡片那条回答；convKey 决定会话存哪一条
     previewOwner = (d.owner && typeof d.owner === 'object')
-      ? { vizId: String(d.owner.vizId || ''), timestamp: String(d.owner.timestamp || ''), moduleKey: String(d.owner.moduleKey || '') }
+      ? {
+        vizId: String(d.owner.vizId || ''),
+        timestamp: String(d.owner.timestamp || ''),
+        moduleKey: String(d.owner.moduleKey || ''),
+        convKey: String(d.owner.convKey || ''),
+      }
       : null;
     if (d.selection && typeof d.selection === 'object') {
       previewSelection = previewNormalizeSelection(d.selection);
@@ -609,8 +619,16 @@
       window.__VIZ_PREVIEW_ENTRY_SKIN = String(d.skin);
     }
     window.__VIZ_PREVIEW_ENTRY_THEME = theme;
-    // 旧 Φ 会话/标签不属于新页面：清状态、停掉在途请求，让常驻形象重新挂
-    try { if (typeof window.vizPhiResetViz === 'function') window.vizPhiResetViz('viz_preview'); } catch (err) {}
+    // 换图不清旧会话存储（2026-12-16）：只换内存挂载与 convKey；旧图会话留在
+    // phymathia_viz_phi_<旧 convKey>，切回原图自动读回。停掉在途请求、重建挂载。
+    try {
+      const nextConvKey = String((d.owner && d.owner.convKey) || '');
+      if (typeof window.vizPhiSwitchViz === 'function') {
+        window.vizPhiSwitchViz('viz_preview', { convKey: nextConvKey });
+      } else if (typeof window.vizPhiResetViz === 'function') {
+        window.vizPhiResetViz('viz_preview');
+      }
+    } catch (err) {}
     try {
       window.__VIZ_PREVIEW_BRIDGES = (typeof vizPhiBridgeScriptsFrom === 'function')
         ? vizPhiBridgeScriptsFrom(html) : '';

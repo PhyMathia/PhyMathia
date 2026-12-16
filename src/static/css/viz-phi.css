@@ -139,8 +139,18 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 头部按钮组（2026-12-16 会话化）：折叠钮前加「会话」「新会话」两个纯图标钮，
+   与折叠钮同尺寸同 hover 口径；事件走根节点 click 委托，拖拽已跳过 button。 */
+.viz-phi-head-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
 .viz-phi-close,
-.viz-phi-fold {
+.viz-phi-fold,
+.viz-phi-sessions,
+.viz-phi-new {
   width: 26px;
   height: 26px;
   display: inline-flex;
@@ -154,12 +164,21 @@ body:has(.settings-overlay.show) .viz-phi-assist {
   line-height: 1;
   cursor: pointer;
   flex: none;
+  padding: 0;
   transition: background var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out);
 }
 .viz-phi-close:hover,
-.viz-phi-fold:hover {
+.viz-phi-fold:hover,
+.viz-phi-sessions:hover,
+.viz-phi-new:hover {
   background: var(--viz-btn-bg);
   color: var(--text-primary);
+}
+.viz-phi-sessions svg,
+.viz-phi-new svg {
+  width: 15px;
+  height: 15px;
+  display: block;
 }
 
 /* 运行错误：一条窄横幅 + 可展开原文。默认不占空间（hidden）。 */
@@ -248,11 +267,163 @@ body:has(.settings-overlay.show) .viz-phi-assist {
 }
 .viz-phi-msgs[hidden] { display: none; }
 .viz-phi-msg {
+  position: relative;
   border-radius: var(--r-md);
   padding: 7px 9px;
   font-size: var(--fs-md);
   line-height: 1.6;
   word-break: break-word;
+}
+/* 消息悬停操作（2026-12-16 编辑/复制/重新生成）：桌面悬停才露出，触屏
+   （@media (hover: none)）常驻低对比显示（见下方媒体查询）。动作区纯图标，
+   文字走 title/aria-label，口径同输入区动作钮。 */
+.viz-phi-msg-acts {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur-base) var(--ease-out);
+  z-index: 1;
+}
+.viz-phi-msg:hover .viz-phi-msg-acts,
+.viz-phi-msg:focus-within .viz-phi-msg-acts {
+  opacity: 1;
+  pointer-events: auto;
+}
+.viz-phi-msg-act {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.viz-phi-msg-act:hover {
+  background: var(--viz-btn-bg);
+  color: var(--text-primary);
+}
+.viz-phi-msg-act svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+@media (hover: none) {
+  .viz-phi-msg-acts {
+    opacity: 0.55;
+    pointer-events: auto;
+  }
+}
+/* 会话列表视图（2026-12-16）：点头部「会话」后原位替换消息区，不弹层、
+   不改面板尺寸；compose 区保留，仍可对当前会话输入。行内标题 12px 主色 +
+   次行相对时间/条数 + 右侧删除；当前会话高亮沿用主题 token。 */
+.viz-phi-thread-list {
+  flex: 1 1 auto;
+  min-height: 96px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.viz-phi-thread-list[hidden] { display: none; }
+.viz-phi-thread-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: var(--r-md);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+.viz-phi-thread-row:hover { background: var(--viz-btn-bg); }
+.viz-phi-thread-row.active {
+  background: var(--viz-btn-bg);
+  border-color: var(--accent);
+}
+.viz-phi-thread-main { flex: 1; min-width: 0; }
+.viz-phi-thread-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viz-phi-thread-meta {
+  margin-top: 2px;
+  font-size: var(--fs-2xs);
+  color: var(--text-secondary);
+}
+.viz-phi-thread-del {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  flex: none;
+}
+.viz-phi-thread-del:hover {
+  background: var(--danger-bg);
+  color: var(--danger-fg);
+}
+/* 编辑态细条与源码提示行（2026-12-16）：都在输入区上方，一两行内不抢空间；
+   提示条不落盘、空态不显示（由 viz-phi.js 控制 hidden）。 */
+.viz-phi-edit-bar,
+.viz-phi-source-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px 0;
+  font-size: var(--fs-xs);
+  color: var(--text-secondary);
+  flex: none;
+}
+.viz-phi-edit-bar[hidden],
+.viz-phi-source-hint[hidden] { display: none; }
+.viz-phi-edit-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.viz-phi-edit-cancel {
+  border: 1px solid var(--viz-btn-border);
+  background: transparent;
+  color: var(--text-secondary);
+  border-radius: var(--r-pill);
+  padding: 1px 8px;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  flex: none;
+}
+.viz-phi-edit-cancel:hover {
+  background: var(--viz-btn-bg);
+  color: var(--text-primary);
 }
 .viz-phi-msg.user {
   background: var(--viz-btn-bg);
@@ -609,6 +780,7 @@ body:has(.settings-overlay.show) .viz-phi-assist {
     bottom: 12px;
   }
   .viz-phi-msgs { max-height: none; }
+  .viz-phi-thread-list { max-height: none; }
   .viz-phi-chip-text { max-width: 120px; }
 }
 

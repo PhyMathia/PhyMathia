@@ -25,9 +25,14 @@
 
 const VIZ_PHI_MSG_TYPE = 'phymathia-viz-phi';
 const VIZ_PHI_CMD_TYPE = 'phymathia-viz-phi-cmd';
-const VIZ_PHI_MAX_HTML = 20000;     // 送进模型的源码上限（超出截断并明说）
+// 2026-12-16：答疑源码上限改为压缩/过滤后的 4.8 万字符（原 2 万连 69% 普通卡都
+// 装不下；模板卡另走内容单路径，不吃这个上限）。
+const VIZ_PHI_MAX_HTML = 48000;
 const VIZ_PHI_MAX_CHIPS = 5;        // 一张卡同时挂的元素标签上限
-const VIZ_PHI_MAX_MESSAGES = 40;    // 面板消息上限（只留最近）
+const VIZ_PHI_MAX_MESSAGES = 40;    // 每个会话的消息上限（只留最近）
+const VIZ_PHI_MAX_THREADS = 12;     // 每张图最多保留的会话数（超出删最旧的非当前）
+const VIZ_PHI_MAX_HISTORY_MSG = 4000;   // 同会话历史里单条助手消息字符上限
+const VIZ_PHI_MAX_HISTORY_CHARS = 20000; // 同会话历史总预算（从新到旧累加）
 const VIZ_PHI_MAX_ERRORS = 20;      // 运行错误去重后上限
 const VIZ_PHI_STREAM_PAINT_MS = 90; // 流式文字刷新节流
 const VIZ_PHI_PET_SIZE = 86;        // 常驻 Φ 形象边长（px）＝主页面桌宠 108 的 80%，折叠/展开共用
@@ -56,14 +61,48 @@ let _vizPhiPlaceTimer = 0;
 let _vizPhiObserver = null;
 let _vizPhiInitDone = false;
 
-function vizPhiStorageKey(vizId) {
+// 2026-12-16：缓存键按跨刷新稳定的 convKey（= render.js 的 slotKey）编码，
+// 旧 phymathia_viz_phi_<vizId> 键不迁移（本来随刷新作废）。
+function vizPhiStorageKey(convKey) {
   const prefix = (typeof STORAGE_KEY_VIZ_PHI === 'string') ? STORAGE_KEY_VIZ_PHI : 'phymathia_viz_phi_';
-  return prefix + String(vizId || '');
+  return prefix + encodeURIComponent(String(convKey || ''));
+}
+
+// convKey 解析优先级（2026-12-16）：预览页 provider → 换图显式指定 →
+// render.js 的 _vizConvKey（首个归属）→ _vizOwner.convKey → 兜底 vizId
+// （无归属场景仍可用，只是不跨刷新）。smoke 与真机都按这条链核对。
+const _vizPhiConvOverrides = new Map();
+function _vizPhiConvKeyFor(vizId) {
+  const id = String(vizId || '');
+  try {
+    if (typeof window !== 'undefined' && typeof window.vizPhiConvKeyProvider === 'function') {
+      const provided = window.vizPhiConvKeyProvider(id);
+      if (typeof provided === 'string' && provided) return provided;
+    }
+  } catch (e) { /* provider 失败继续走主应用链路 */ }
+  if (_vizPhiConvOverrides.has(id)) return _vizPhiConvOverrides.get(id);
+  try {
+    if (typeof _vizConvKey !== 'undefined' && _vizConvKey && _vizConvKey[id]) return String(_vizConvKey[id]);
+  } catch (e) { /* 预览包没有 render.js 常量 */ }
+  try {
+    if (typeof _vizOwner !== 'undefined' && _vizOwner && _vizOwner[id] && _vizOwner[id].convKey) {
+      return String(_vizOwner[id].convKey);
+    }
+  } catch (e) { /* 同上 */ }
+  return id;
 }
 
 function vizPhiClamp(s, n) {
   const text = String(s == null ? '' : s);
   return text.length > n ? text.slice(0, n) + '…' : text;
+}
+
+// 会话标题（纯函数，冒烟直测）：取首条用户消息文本，换行/多空白压单空格，
+// 去首尾，截 16 字符，超出加 …；无用户消息显示「新会话」。
+function vizPhiThreadTitle(text) {
+  const clean = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+  if (!clean) return '新会话';
+  return clean.length > 16 ? clean.slice(0, 16) + '…' : clean;
 }
 
 function _vizPhiScopeKey(vizId, scope) {
@@ -482,6 +521,26 @@ function vizPhiBuildSpecFixContext(spec, chips, instruction, fieldMap, errors) {
   return parts.join('\n\n');
 }
 
+// 模板卡答疑上下文（2026-12-16，纯函数，冒烟直测）：只发内容单 JSON + 字段映射 +
+// 点选元素 + 截图 + 问题；不发模板 <style>、运行脚本、页面标记与重复 JSON。
+// 实测模板整页 8.8–10 万字符（前 2 万全是 CSS），内容单 + 映射仅 3–4 千。
+function vizPhiBuildSpecQaContext(spec, fieldMap, chips, question, shots) {
+  const parts = [];
+  const json = JSON.stringify(spec || {}, null, 2);
+  const clipped = json.length > VIZ_PHI_MAX_SPEC ? json.slice(0, VIZ_PHI_MAX_SPEC) : json;
+  parts.push('【当前可视化内容单（由内置模板渲染，不是整页 HTML）】');
+  parts.push('```json\n' + clipped + '\n```');
+  if (json.length > VIZ_PHI_MAX_SPEC) parts.push('（内容单过长，已截断；请基于可见字段作答。）');
+  const mapSection = _vizPhiFieldMapSection(fieldMap, chips);
+  if (mapSection) parts.push(mapSection);
+  const chipsSection = _vizPhiSpecChipsSection(chips);
+  if (chipsSection) parts.push(chipsSection);
+  const shotsSection = vizPhiShotsSection(shots);
+  if (shotsSection) parts.push(shotsSection);
+  parts.push('【用户问题】\n' + String(question || '').trim());
+  return parts.join('\n\n');
+}
+
 function _vizPhiSpecSystem() {
   return '你是 PhyMathia 的交互可视化内容单编辑助手。用户看着一张由本地模板渲染的图，要求你修改内容。'
     + '你会收到当前内容单 JSON、用户在图上点选的元素标签与「元素 → 字段」映射。'
@@ -492,18 +551,174 @@ function _vizPhiSpecSystem() {
     + '⑥ 不要输出解释、diff、省略号或占位符。';
 }
 
-// 拼给模型的上下文（纯函数，冒烟直测）：源码 + 元素标签（选择器/摘要/文本/位置）+ 截图 + 问题。
-function vizPhiBuildContext(html, chips, question, shots) {
-  const parts = [];
-  let source = vizPhiStripBridges(html);
-  let truncated = false;
-  if (source.length > VIZ_PHI_MAX_HTML) {
-    source = source.slice(0, VIZ_PHI_MAX_HTML);
-    truncated = true;
+// 普通卡源码压缩（2026-12-16，纯函数，冒烟直测）：去 HTML 注释、行内多空白压
+// 单空格、去空行、内联 base64 图片占位；不改变标签结构。
+function vizPhiCompactHtml(html) {
+  let out = String(html || '');
+  out = out.replace(/<!--[\s\S]*?-->/g, '');
+  out = out.replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, function (m) {
+    return '[内联图片已省略 ' + m.length + ' 字符]';
+  });
+  const lines = out.split(/\r?\n/);
+  const kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/[ \t\f\v]+/g, ' ').trim();
+    if (line) kept.push(line);
   }
-  parts.push('【当前交互可视化源码】');
-  parts.push('```html\n' + source + '\n```');
-  if (truncated) parts.push('（源码过长，已截断；请基于可见部分与元素标签作答。）');
+  return kept.join('\n');
+}
+
+// 答疑源码装配（2026-12-16，纯函数，冒烟直测）→ { text, truncated, omitted }：
+// 1) 先压缩；未超 maxChars 原样返回，truncated:false；
+// 2) 超限 → 组装「重点版」：标题/说明行 → body 结构（去 script）→ 所有内联
+//    <script> 完整块（按原顺序；放不下整块省略并注明）→ CSS 摘要（自定义属性 +
+//    :root/[data-theme 块，其余省略并注明字符数）→ 末尾省略清单；
+//    body+script 优先，CSS 用剩余预算；任何一块被截都写进 omitted。
+function vizPhiQaSourceForModel(html, maxChars) {
+  const cap = Number.isFinite(Number(maxChars)) && Number(maxChars) > 0 ? Number(maxChars) : VIZ_PHI_MAX_HTML;
+  const compact = vizPhiCompactHtml(html);
+  if (compact.length <= cap) return { text: compact, truncated: false, omitted: '' };
+  const omitted = [];
+  const titleMatch = compact.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  const titleText = titleMatch
+    ? vizPhiClamp(titleMatch[1].replace(/\s+/g, ' ').trim(), 80) : '';
+  const headerLines = [];
+  if (titleText) headerLines.push('<title>' + titleText + '</title>');
+  headerLines.push('源码过长，已按重点保留：页面结构、脚本、样式变量');
+  const header = headerLines.join('\n');
+
+  // c. 所有内联 script 块（按原顺序）
+  const scripts = [];
+  const scriptRe = /<script\b[^>]*>[\s\S]*?<\/script>/gi;
+  let sm;
+  while ((sm = scriptRe.exec(compact)) !== null) scripts.push(sm[0]);
+
+  // b. body 结构：<body> 起，去掉 script 块（无 body 时整页去 script/style 兜底）
+  let body = '';
+  const bodyAt = compact.search(/<body\b[^>]*>/i);
+  if (bodyAt >= 0) body = compact.slice(bodyAt);
+  else body = compact;
+  body = body.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+  if (bodyAt < 0) body = body.replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+  // d. CSS 摘要：自定义属性 + :root / [data-theme 块
+  const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
+  const styleChunks = [];
+  let styleTotal = 0;
+  let stm;
+  while ((stm = styleRe.exec(compact)) !== null) {
+    const inner = String(stm[1] || '');
+    styleTotal += inner.length;
+    styleChunks.push(inner);
+  }
+  const css = styleChunks.join('\n');
+  const themeBlocks = [];
+  const themeRe = /((?::root|html\[data-theme[^\]]*\]|\[data-theme[^\]]*\])\s*\{[^{}]*\})/g;
+  let tm;
+  while ((tm = themeRe.exec(css)) !== null) {
+    const block = tm[1].trim();
+    if (themeBlocks.indexOf(block) < 0) themeBlocks.push(block);
+  }
+  const themeBlob = themeBlocks.join('\n');
+  const vars = [];
+  const varRe = /(--[A-Za-z0-9_-]+\s*:\s*[^;{}]+;?)/g;
+  let vm;
+  while ((vm = varRe.exec(css)) !== null) {
+    const decl = vm[1].trim();
+    if (vars.indexOf(decl) < 0 && themeBlob.indexOf(decl) < 0) vars.push(decl);
+  }
+  const cssLines = [];
+  if (themeBlocks.length) cssLines.push(themeBlocks.join('\n'));
+  if (vars.length) cssLines.push(vars.join('\n'));
+  if (styleTotal) {
+    cssLines.push('样式表 ' + styleTotal + ' 字符已省略');
+    omitted.push('样式表 ' + styleTotal + ' 字符');
+  }
+
+  const footerReserve = 220;
+  const avail = Math.max(120, cap - header.length - footerReserve - 8);
+  let bodyOut = body;
+  if (bodyOut.length > Math.ceil(avail * 0.5)) {
+    const keep = Math.ceil(avail * 0.5);
+    const dropped = bodyOut.length - keep;
+    bodyOut = bodyOut.slice(0, keep) + '…（body 截尾，已省略 ' + dropped + ' 字符）';
+    omitted.push('body 截尾 ' + dropped + ' 字符');
+  }
+  const scriptBlocks = [];
+  for (let i = 0; i < scripts.length; i++) {
+    scriptBlocks.push(scripts[i]);
+  }
+  const scriptOut = [];
+  let usedScripts = 0;
+  let scriptRemaining = scripts.length;
+  for (let i = 0; i < scriptBlocks.length; i++) {
+    const block = scriptBlocks[i];
+    const sep = scriptOut.length ? 1 : 0;
+    if (usedScripts + sep + block.length <= avail - bodyOut.length) {
+      scriptOut.push(block);
+      usedScripts += sep + block.length;
+      scriptRemaining--;
+    } else {
+      break;
+    }
+  }
+  if (scriptRemaining > 0) {
+    let omittedChars = 0;
+    for (let i = scripts.length - scriptRemaining; i < scripts.length; i++) omittedChars += scripts[i].length;
+    omitted.push('脚本 ' + scriptRemaining + ' 块共 ' + omittedChars + ' 字符');
+  }
+  let scriptsText = scriptOut.join('\n');
+
+  const cssTextFull = cssLines.join('\n');
+  let cssOut = '';
+  if (cssTextFull) {
+    const remain = cap - header.length - bodyOut.length - (scriptsText ? 1 + scriptsText.length : 0) - 120;
+    if (remain > 40) {
+      if (cssTextFull.length <= remain) cssOut = cssTextFull;
+      else {
+        cssOut = cssTextFull.slice(0, Math.max(0, remain - 1)) + '…';
+        omitted.push('CSS 摘要截断 ' + (cssTextFull.length - cssOut.length) + ' 字符');
+      }
+    } else {
+      omitted.push('CSS 摘要 ' + cssTextFull.length + ' 字符');
+    }
+  }
+
+  const parts = [header];
+  if (bodyOut) parts.push(bodyOut);
+  if (scriptsText) parts.push(scriptsText);
+  if (cssOut) parts.push(cssOut);
+  const omitLine = omitted.length ? '（已省略：' + omitted.join('；') + '）' : '';
+  let text = parts.concat(omitLine ? [omitLine] : []).join('\n');
+  if (text.length > cap) {
+    // 极端小上限兜底：优先保住开头说明与末尾省略清单，压缩/截断中间正文。
+    if (omitLine) {
+      let footer = omitLine;
+      if (footer.length > cap) footer = cap > 1 ? footer.slice(0, cap - 1) + '…' : footer.slice(0, cap);
+      const headRoom = Math.max(0, cap - footer.length - 1);
+      let head = parts.join('\n');
+      if (head.length > headRoom) {
+        head = headRoom > 1 ? head.slice(0, headRoom - 1) + '…' : head.slice(0, headRoom);
+      }
+      text = head ? (head + '\n' + footer) : footer;
+    } else {
+      text = text.slice(0, Math.max(0, cap - 1)) + '…';
+    }
+    if (text.length > cap) text = text.slice(0, cap);
+  }
+  return { text, truncated: true, omitted: omitted.join('；') };
+}
+
+// 普通卡答疑上下文内部结果（纯函数派发）：返回 { context, truncated }，供
+// _vizPhiAnswer 更新面板提示行；vizPhiBuildContext 只返回 context 字符串（旧口径）。
+function _vizPhiBuildQaContext(html, chips, question, shots) {
+  const parts = [];
+  const source = vizPhiStripBridges(html);
+  const packaged = vizPhiQaSourceForModel(source, VIZ_PHI_MAX_HTML);
+  parts.push(packaged.truncated
+    ? '【当前交互可视化源码（已按重点省略部分，见文末说明）】'
+    : '【当前交互可视化源码】');
+  parts.push('```html\n' + packaged.text + '\n```');
   const list = Array.isArray(chips) ? chips : [];
   if (list.length) {
     const lines = ['【用户在图上选中的元素】'];
@@ -525,14 +740,20 @@ function vizPhiBuildContext(html, chips, question, shots) {
   const shotsSection = vizPhiShotsSection(shots);
   if (shotsSection) parts.push(shotsSection);
   parts.push('【用户问题】\n' + String(question || '').trim());
-  return parts.join('\n\n');
+  return { context: parts.join('\n\n'), truncated: !!packaged.truncated };
+}
+
+// 拼给模型的上下文（纯函数，冒烟直测）：源码 + 元素标签（选择器/摘要/文本/位置）+ 截图 + 问题。
+function vizPhiBuildContext(html, chips, question, shots) {
+  return _vizPhiBuildQaContext(html, chips, question, shots).context;
 }
 
 // 改图上下文（纯函数，冒烟直测）：完整源码 + 元素标签 + 运行错误 + 截图 + 修改要求。
-// 与答疑上下文分开：改图要求模型整体返回页面，所以源码不截断（超限在调用前就拒）。
+// 与答疑上下文分开：改图要求模型整体返回页面，所以源码不截断（超限在调用前就拒）；
+// 2026-12-16 起顺带压缩空白/注释/内联图（上限 120000 不变，压缩后仍超才拒）。
 function vizPhiBuildFixContext(html, chips, instruction, errors, shots) {
   const parts = [];
-  let source = vizPhiStripBridges(html);
+  let source = vizPhiCompactHtml(vizPhiStripBridges(html));
   let truncated = false;
   if (source.length > VIZ_PHI_MAX_FIX_HTML) {
     source = source.slice(0, VIZ_PHI_MAX_FIX_HTML);
@@ -760,6 +981,173 @@ function _vizPhiChipFromRaw(raw, vizId) {
   };
 }
 
+// ===== 会话编辑计划 / 历史拼装 / 回退（2026-12-16，纯函数与状态辅助） =====
+// 编辑计划（纯函数，冒烟直测）：给定会话与要编辑的用户消息 id，算出截断点与
+// 需回退的改图指令消息 id 列表。改图快照挂在触发它的用户消息 `_before` 上；
+// 被截断区间（含本条）只要存在成功改图（助手 kind:'fix' 且非 error）或本条
+// 本身是改图指令，就必须有快照；任一所需快照缺失 → ok:false no-snapshot。
+function vizPhiEditPlan(thread, msgId) {
+  const messages = Array.isArray(thread) ? thread
+    : (thread && Array.isArray(thread.messages) ? thread.messages : []);
+  const id = String(msgId || '');
+  let idx = -1;
+  for (let i = 0; i < messages.length; i++) {
+    if (messages[i] && messages[i].id === id) { idx = i; break; }
+  }
+  if (idx < 0) return { ok: false, removeFrom: -1, rollbackFixMsgIds: [], reason: 'not-found' };
+  const target = messages[idx];
+  if (!target || target.role !== 'user') {
+    return { ok: false, removeFrom: -1, rollbackFixMsgIds: [], reason: 'not-user' };
+  }
+  if (target.streaming) return { ok: false, removeFrom: -1, rollbackFixMsgIds: [], reason: 'busy' };
+  const rollbackFixMsgIds = [];
+  const seen = {};
+  for (let i = idx; i < messages.length; i++) {
+    const m = messages[i];
+    if (!m || m.role !== 'assistant' || m.kind !== 'fix' || m.streaming) continue;
+    let trigger = null;
+    for (let j = i - 1; j >= idx; j--) {
+      if (messages[j] && messages[j].role === 'user') { trigger = messages[j]; break; }
+    }
+    if (!trigger || !trigger._before) {
+      return { ok: false, removeFrom: idx, rollbackFixMsgIds: [], reason: 'no-snapshot' };
+    }
+    if (!seen[trigger.id]) {
+      seen[trigger.id] = true;
+      rollbackFixMsgIds.push(trigger.id);
+    }
+  }
+  // 本条是改图指令（如错误卡「帮我修」直接生成 kind:'fix' 的用户消息）也需快照
+  if (target.kind === 'fix' && !seen[target.id]) {
+    if (!target._before) return { ok: false, removeFrom: idx, rollbackFixMsgIds: [], reason: 'no-snapshot' };
+    seen[target.id] = true;
+    rollbackFixMsgIds.push(target.id);
+  }
+  return { ok: true, removeFrom: idx, rollbackFixMsgIds, reason: '' };
+}
+
+function _vizPhiFindMsgById(st, msgId) {
+  const id = String(msgId || '');
+  if (!st || !id) return null;
+  const threads = Array.isArray(st.threads) ? st.threads : [];
+  for (let t = 0; t < threads.length; t++) {
+    const msgs = threads[t] && Array.isArray(threads[t].messages) ? threads[t].messages : [];
+    for (let i = 0; i < msgs.length; i++) {
+      if (msgs[i] && msgs[i].id === id) return msgs[i];
+    }
+  }
+  return null;
+}
+
+function _vizPhiClearBeforeById(st, msgId) {
+  const msg = _vizPhiFindMsgById(st, msgId);
+  if (msg) delete msg._before;
+}
+
+// 改图快照与 undoStack 同生命周期：超过上限被挤出的旧条目也清掉对应 _before，
+// 避免编辑旧消息时误以为还能回退。
+function _vizPhiPushUndo(st, entry) {
+  if (!st || !entry) return;
+  if (!Array.isArray(st.undoStack)) st.undoStack = [];
+  while (st.undoStack.length >= VIZ_PHI_MAX_UNDO) {
+    const old = st.undoStack.shift();
+    if (old && old.msgId) _vizPhiClearBeforeById(st, old.msgId);
+  }
+  st.undoStack.push(entry);
+}
+
+// 编辑含改图消息时的自动回退（从最晚的改图往前逐个写回改前快照）：
+// 快照挂在触发改图的用户消息 `_before` 上（{kind:'html', html} 或 {kind:'spec', spec, raw}）。
+async function vizPhiRollbackToBefore(st, fixMsgIds) {
+  if (!st) return { ok: false, reason: 'writeback-failed' };
+  const ids = Array.isArray(fixMsgIds) ? fixMsgIds : [];
+  const entries = [];
+  for (let i = 0; i < ids.length; i++) {
+    const msg = _vizPhiFindMsgById(st, ids[i]);
+    if (!msg || !msg._before) return { ok: false, reason: 'no-snapshot' };
+    entries.push({ msg, snap: msg._before });
+  }
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const msg = entries[i].msg;
+    const snap = entries[i].snap;
+    let result = null;
+    if (snap.kind === 'spec') {
+      const current = vizPhiSpecForViz(st.vizId);
+      if (!current) return { ok: false, reason: 'no-spec' };
+      result = await vizPhiApplySpec(st, current, snap.spec);
+    } else {
+      result = await vizPhiApplyHtml(st, snap.html);
+    }
+    if (!result || !result.ok) {
+      return { ok: false, reason: (result && result.reason) || 'writeback-failed' };
+    }
+    delete msg._before;
+    st.undoStack = (Array.isArray(st.undoStack) ? st.undoStack : []).filter((e) => !(e && e.msgId === msg.id));
+  }
+  return { ok: true };
+}
+
+// 同会话多轮历史（2026-12-16，宽松版，纯函数，冒烟直测）：
+// - 只取 role:user 与助手 kind:'qa'|'fix'（跳过 notice/error 与未完成 streaming）；
+// - 助手单条截 4000 字（加 …），用户不截；总预算 20000 从新到旧累加，装不下停；
+// - 当前提问（末尾 user 或 opts.beforeMessageId 指定）不混入历史；
+// - 保持原顺序；开头若是孤立 assistant 丢弃。
+function _vizPhiHistorySource(thread, opts) {
+  const all = Array.isArray(thread) ? thread
+    : (thread && Array.isArray(thread.messages) ? thread.messages : []);
+  if (!all.length) return [];
+  let list = all.slice();
+  if (opts && opts.beforeMessageId) {
+    const at = list.findIndex((m) => m && m.id === opts.beforeMessageId);
+    if (at >= 0) list = list.slice(0, at);
+  } else if (list.length && list[list.length - 1] && list[list.length - 1].role === 'user') {
+    list.pop();
+  }
+  return list;
+}
+
+function _vizPhiHistoryBuild(thread, opts) {
+  const list = _vizPhiHistorySource(thread, opts);
+  const budget = (opts && Number.isFinite(Number(opts.maxChars)))
+    ? Number(opts.maxChars) : VIZ_PHI_MAX_HISTORY_CHARS;
+  const perMsg = (opts && Number.isFinite(Number(opts.maxMsgChars)))
+    ? Number(opts.maxMsgChars) : VIZ_PHI_MAX_HISTORY_MSG;
+  const entries = [];
+  list.forEach((msg) => {
+    if (!msg) return;
+    if (msg.role === 'user') {
+      entries.push({ role: 'user', content: String(msg.text || '') });
+      return;
+    }
+    if (msg.role !== 'assistant' || (msg.kind !== 'qa' && msg.kind !== 'fix')) return;
+    if (msg.streaming) return;
+    let text = String(msg.text || '');
+    if (text.length > perMsg) text = text.slice(0, perMsg) + '…';
+    entries.push({ role: 'assistant', content: text, _fix: msg.kind === 'fix' });
+  });
+  let used = 0;
+  let start = entries.length;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const len = entries[i].content.length;
+    if (used + len > budget) break;
+    used += len;
+    start = i;
+  }
+  const picked = entries.slice(start);
+  while (picked.length && picked[0].role === 'assistant') picked.shift();
+  const hasFix = picked.some((e) => !!e._fix);
+  const messages = picked.map((e) => ({ role: e.role, content: e.content }));
+  return { messages, hasFix };
+}
+
+function vizPhiHistoryMessages(thread, opts) {
+  return _vizPhiHistoryBuild(thread, opts).messages;
+}
+
+function _vizPhiHistoryHasFix(thread, opts) {
+  return _vizPhiHistoryBuild(thread, opts).hasFix;
+}
+
 // ===== 状态（按 vizId 的内存态 + localStorage 会话） =====
 function _vizPhiDefaultUi() {
   const ui = {};
@@ -790,13 +1178,215 @@ function _vizPhiUiSlot(st, scope) {
   return st.ui[key];
 }
 
+// ===== 会话线程（state v2，2026-12-16）=====
+// 每张可视化可有多条会话（threads），各自 messages/pending/abort；cross-session
+// 绝对隔离。新建超出上限自动删最旧的非当前会话（按 updatedAt）。
+function _vizPhiNewThreadId() {
+  return 't_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+function _vizPhiNewMsgId(st) {
+  if (!st) return 'm_' + Date.now().toString(36);
+  st._msgSeq = (Number(st._msgSeq) || 0) + 1;
+  return 'm_' + st._msgSeq;
+}
+
+function _vizPhiTitleFromMessages(messages) {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = 0; i < list.length; i++) {
+    if (list[i] && list[i].role === 'user') return vizPhiThreadTitle(list[i].text);
+  }
+  return '新会话';
+}
+
+function _vizPhiCreateThread(title) {
+  const now = Date.now();
+  return {
+    id: _vizPhiNewThreadId(),
+    title: title || '新会话',
+    at: now,
+    updatedAt: now,
+    messages: [],
+    pending: false,
+    abort: null,
+  };
+}
+
+function _vizPhiActiveThread(st) {
+  if (!st) return null;
+  if (!Array.isArray(st.threads)) st.threads = [];
+  let thread = st.threads.find((t) => t && t.id === st.activeThreadId);
+  if (!thread) {
+    thread = st.threads.length ? st.threads[0] : null;
+    if (!thread) {
+      thread = _vizPhiCreateThread('新会话');
+      st.threads.push(thread);
+    }
+    st.activeThreadId = thread.id;
+  }
+  return thread;
+}
+
+function _vizPhiThreadPending(st) {
+  const thread = _vizPhiActiveThread(st);
+  return !!(thread && thread.pending);
+}
+
+function _vizPhiTrimThreads(st) {
+  if (!st || !Array.isArray(st.threads)) return;
+  while (st.threads.length > VIZ_PHI_MAX_THREADS) {
+    let victim = null;
+    st.threads.forEach((t) => {
+      if (!t || t.id === st.activeThreadId) return;
+      const older = !victim || (Number(t.updatedAt) || Number(t.at) || 0) < (Number(victim.updatedAt) || Number(victim.at) || 0);
+      if (older) victim = t;
+    });
+    if (!victim) break;
+    st.threads = st.threads.filter((t) => t !== victim);
+  }
+}
+
+function _vizPhiLastUserMessage(thread) {
+  const list = thread && Array.isArray(thread.messages) ? thread.messages : [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] && list[i].role === 'user') return list[i];
+  }
+  return null;
+}
+
+function _vizPhiPushMessage(st, thread, msg) {
+  if (!st || !msg) return msg;
+  if (!thread) thread = _vizPhiActiveThread(st);
+  if (!thread) return msg;
+  if (!msg.id) msg.id = _vizPhiNewMsgId(st);
+  if (!Array.isArray(thread.messages)) thread.messages = [];
+  thread.messages.push(msg);
+  while (thread.messages.length > VIZ_PHI_MAX_MESSAGES) thread.messages.shift();
+  thread.updatedAt = Date.now();
+  if (!thread.at) thread.at = thread.updatedAt;
+  if (msg.role === 'user' && (!thread.title || thread.title === '新会话')) {
+    thread.title = vizPhiThreadTitle(msg.text);
+  }
+  return msg;
+}
+
+function _vizPhiNormalizeMessageList(list) {
+  const arr = Array.isArray(list) ? list : [];
+  const out = [];
+  arr.slice(-VIZ_PHI_MAX_MESSAGES).forEach((raw) => {
+    if (!raw || typeof raw !== 'object') return;
+    const role = raw.role === 'user' ? 'user' : 'assistant';
+    const msg = {
+      role,
+      id: (typeof raw.id === 'string' && raw.id) ? raw.id : '',
+      text: String(raw.text == null ? '' : raw.text),
+      at: Number(raw.at) || 0,
+    };
+    if (role === 'user') {
+      msg.kind = raw.kind === 'fix' ? 'fix' : 'qa';
+      msg.chips = Array.isArray(raw.chips) ? raw.chips.filter(Boolean).map((c) => ({
+        tagName: String((c && c.tagName) || ''),
+        text: String((c && c.text) || ''),
+        selector: String((c && c.selector) || ''),
+        alive: !(c && c.alive === false),
+      })) : [];
+      msg.shots = vizPhiShotMeta(raw.shots || []);
+    } else {
+      msg.kind = (raw.kind === 'fix' || raw.kind === 'notice' || raw.kind === 'error') ? raw.kind : 'qa';
+    }
+    out.push(msg);
+  });
+  return out;
+}
+
+function _vizPhiNormalizeStored(data) {
+  const out = { threads: [], active: '', chips: [], errors: [], ui: _vizPhiDefaultUi() };
+  if (!data || typeof data !== 'object') return out;
+  if (Array.isArray(data.threads)) {
+    data.threads.forEach((raw) => {
+      if (!raw || typeof raw !== 'object') return;
+      const messages = _vizPhiNormalizeMessageList(raw.messages);
+      out.threads.push({
+        id: String(raw.id || '') || _vizPhiNewThreadId(),
+        title: String(raw.title || '').trim() || _vizPhiTitleFromMessages(messages),
+        at: Number(raw.at) || 0,
+        updatedAt: Number(raw.updatedAt) || Number(raw.at) || 0,
+        messages,
+        pending: false,
+        abort: null,
+      });
+    });
+    out.active = String(data.active || '');
+  } else if (Array.isArray(data.messages)) {
+    // 旧格式 {messages, chips, errors, ui} → 包成一条 t_default 会话
+    const messages = _vizPhiNormalizeMessageList(data.messages);
+    out.threads.push({
+      id: 't_default',
+      title: _vizPhiTitleFromMessages(messages),
+      at: 0,
+      updatedAt: 0,
+      messages,
+      pending: false,
+      abort: null,
+    });
+    out.active = 't_default';
+  }
+  if (Array.isArray(data.chips)) out.chips = data.chips.slice(-VIZ_PHI_MAX_CHIPS);
+  if (Array.isArray(data.errors)) out.errors = data.errors.slice(-VIZ_PHI_MAX_ERRORS);
+  out.ui = _vizPhiNormalizeUi(data.ui);
+  return out;
+}
+
+function _vizPhiAssignIds(st) {
+  if (!st) return;
+  let seq = 0;
+  (st.threads || []).forEach((t) => {
+    (t.messages || []).forEach((m) => {
+      const match = /^m_(\d+)$/.exec(String((m && m.id) || ''));
+      if (match) seq = Math.max(seq, Number(match[1]));
+    });
+  });
+  st._msgSeq = seq;
+  (st.threads || []).forEach((t) => {
+    (t.messages || []).forEach((m) => {
+      if (m && !m.id) m.id = _vizPhiNewMsgId(st);
+    });
+  });
+}
+
+function _vizPhiAdoptParsed(st, parsed) {
+  if (!st || !parsed) return;
+  st.threads = Array.isArray(parsed.threads) ? parsed.threads : [];
+  if (!st.threads.length) {
+    const thread = _vizPhiCreateThread('新会话');
+    st.threads.push(thread);
+    st.activeThreadId = thread.id;
+  } else if (parsed.active && st.threads.some((t) => t && t.id === parsed.active)) {
+    st.activeThreadId = parsed.active;
+  } else {
+    let best = st.threads[0];
+    st.threads.forEach((t) => {
+      if ((Number(t && t.updatedAt) || 0) > (Number(best && best.updatedAt) || 0)) best = t;
+    });
+    st.activeThreadId = best ? best.id : '';
+  }
+  st.chips = Array.isArray(parsed.chips) ? parsed.chips : [];
+  st.errors = Array.isArray(parsed.errors) ? parsed.errors : [];
+  st.errorKeys = new Set();
+  st.errors.forEach((e) => st.errorKeys.add(_vizPhiErrorKey(e)));
+  st.ui = parsed.ui || _vizPhiDefaultUi();
+}
+
 function _vizPhiState(vizId) {
   const id = String(vizId || '');
   let st = _vizPhiStates.get(id);
   if (st) return st;
+  const convKey = _vizPhiConvKeyFor(id);
   st = {
     vizId: id,
-    messages: [],
+    convKey,
+    threads: [],
+    activeThreadId: '',
     chips: [],
     undoStack: [],
     errors: [],
@@ -809,22 +1399,21 @@ function _vizPhiState(vizId) {
     ui: _vizPhiDefaultUi(),
     ready: false,
     selectOn: false,
-    pending: false,
-    abort: null,
     petMode: 'idle',
     celebrateTimer: 0,
+    editing: null,        // 仅内存：{ threadId, msgId }
+    sourceHint: '',       // 仅内存：上次答疑源码被省略时的提示文案
+    _msgSeq: 0,
   };
+  let data = null;
   try {
-    const raw = localStorage.getItem(vizPhiStorageKey(id));
-    if (raw) {
-      const data = JSON.parse(raw);
-      if (Array.isArray(data.messages)) st.messages = data.messages.slice(-VIZ_PHI_MAX_MESSAGES);
-      if (Array.isArray(data.chips)) st.chips = data.chips.slice(-VIZ_PHI_MAX_CHIPS);
-      if (Array.isArray(data.errors)) st.errors = data.errors.slice(-VIZ_PHI_MAX_ERRORS);
-      st.ui = _vizPhiNormalizeUi(data.ui);
-      st.errors.forEach((e) => st.errorKeys.add(_vizPhiErrorKey(e)));
-    }
-  } catch (e) { /* 坏缓存不阻塞面板 */ }
+    const raw = localStorage.getItem(vizPhiStorageKey(convKey));
+    if (raw) data = JSON.parse(raw);
+  } catch (e) { data = null; }
+  const parsed = _vizPhiNormalizeStored(data);
+  _vizPhiAdoptParsed(st, parsed);
+  _vizPhiAssignIds(st);
+  _vizPhiTrimThreads(st);
   _vizPhiStates.set(id, st);
   return st;
 }
@@ -833,13 +1422,47 @@ function _vizPhiErrorKey(e) {
   return String((e && e.message) || '') + '|' + String((e && e.stack) || '').slice(0, 200);
 }
 
+function _vizPhiMessageForStorage(msg) {
+  const role = (msg && msg.role === 'user') ? 'user' : 'assistant';
+  const out = {
+    role,
+    id: String((msg && msg.id) || ''),
+    text: String((msg && msg.text == null) ? '' : msg.text),
+    at: Number(msg && msg.at) || 0,
+  };
+  if (role === 'user') {
+    out.kind = (msg && msg.kind === 'fix') ? 'fix' : 'qa';
+    out.chips = Array.isArray(msg.chips) ? msg.chips.map((c) => ({
+      tagName: String((c && c.tagName) || ''),
+      text: String((c && c.text) || ''),
+      selector: String((c && c.selector) || ''),
+      alive: !(c && c.alive === false),
+    })) : [];
+    out.shots = vizPhiShotMeta(msg.shots || []);
+  } else {
+    out.kind = (msg && msg.kind) || 'qa';
+  }
+  return out;
+}
+
 function _vizPhiSaveState(st) {
   if (!st) return;
   try {
-    localStorage.setItem(vizPhiStorageKey(st.vizId), JSON.stringify({
-      messages: st.messages.slice(-VIZ_PHI_MAX_MESSAGES),
-      chips: st.chips.slice(-VIZ_PHI_MAX_CHIPS),
-      errors: st.errors.slice(-VIZ_PHI_MAX_ERRORS),
+    const key = vizPhiStorageKey(st.convKey || st.vizId);
+    const threads = (Array.isArray(st.threads) ? st.threads : []).slice(0, VIZ_PHI_MAX_THREADS).map((t) => ({
+      id: String((t && t.id) || ''),
+      title: String((t && t.title) || '').trim() || _vizPhiTitleFromMessages(t && t.messages),
+      at: Number(t && t.at) || 0,
+      updatedAt: Number(t && t.updatedAt) || Number(t && t.at) || 0,
+      messages: (Array.isArray(t && t.messages) ? t.messages : [])
+        .slice(-VIZ_PHI_MAX_MESSAGES).map(_vizPhiMessageForStorage),
+    }));
+    localStorage.setItem(key, JSON.stringify({
+      v: 2,
+      active: String(st.activeThreadId || ''),
+      threads,
+      chips: (st.chips || []).slice(-VIZ_PHI_MAX_CHIPS),
+      errors: (st.errors || []).slice(-VIZ_PHI_MAX_ERRORS),
       ui: st.ui,
     }));
   } catch (e) { /* 配额满/只读：面板照常工作，不落盘 */ }
@@ -879,7 +1502,7 @@ function _vizPhiCelebrate(st) {
   _vizPhiSetPetMode(st, 'celebrate');
   st.celebrateTimer = window.setTimeout(() => {
     st.celebrateTimer = 0;
-    if (!st.pending) _vizPhiSetPetMode(st, 'idle');
+    if (!_vizPhiThreadPending(st)) _vizPhiSetPetMode(st, 'idle');
   }, 1500);
 }
 
@@ -1012,7 +1635,11 @@ function _vizPhiCreateMount(st, anchor) {
     + '<div class="viz-phi-panel aurora-glass aurora-glass--dialog" role="dialog" aria-label="Φ 可视化助手">'
     + '<div class="viz-phi-head" data-viz-phi-drag>'
     + '<div class="viz-phi-head-main"><span class="viz-phi-mark" aria-hidden="true">Φ</span><span class="viz-phi-title">可视化助手</span></div>'
+    + '<div class="viz-phi-head-btns">'
+    + '<button type="button" class="viz-phi-sessions" title="会话" aria-label="会话">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.history) || '☰') + '</button>'
+    + '<button type="button" class="viz-phi-new" title="新会话" aria-label="新会话">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.plus) || '+') + '</button>'
     + '<button type="button" class="viz-phi-fold" title="折叠" aria-label="折叠">–</button>'
+    + '</div>'
     + '</div>'
     + '<div class="viz-phi-error" hidden>'
     + '<span class="viz-phi-error-text"></span>'
@@ -1021,8 +1648,11 @@ function _vizPhiCreateMount(st, anchor) {
     + '</div>'
     + '<div class="viz-phi-error-list" hidden></div>'
     + '<div class="viz-phi-msgs" aria-live="polite"></div>'
+    + '<div class="viz-phi-thread-list" hidden></div>'
     + '<div class="viz-phi-chips" hidden></div>'
     + '<div class="viz-phi-shots" hidden></div>'
+    + '<div class="viz-phi-edit-bar" hidden><span class="viz-phi-edit-text"></span><button type="button" class="viz-phi-edit-cancel">取消</button></div>'
+    + '<div class="viz-phi-source-hint" hidden></div>'
     + '<div class="viz-phi-compose">'
     + '<textarea class="viz-phi-input" rows="1" placeholder="提问或修改"></textarea>'
     + '<div class="viz-phi-actions">'
@@ -1048,6 +1678,12 @@ function _vizPhiCreateMount(st, anchor) {
     petEl: root.querySelector('[data-phi-pet]'),
     window: root.querySelector('.viz-phi-panel'),
     msgs: root.querySelector('.viz-phi-msgs'),
+    threadList: root.querySelector('.viz-phi-thread-list'),
+    editBar: root.querySelector('.viz-phi-edit-bar'),
+    editText: root.querySelector('.viz-phi-edit-text'),
+    editCancel: root.querySelector('.viz-phi-edit-cancel'),
+    sourceHint: root.querySelector('.viz-phi-source-hint'),
+    view: 'chat',
     chips: root.querySelector('.viz-phi-chips'),
     shots: root.querySelector('.viz-phi-shots'),
     errorBanner: root.querySelector('.viz-phi-error'),
@@ -1139,6 +1775,9 @@ function _vizPhiBindMount(mount) {
     const target = ev.target;
     if (!target || !target.closest) return;
     if (target.closest('.viz-phi-fold')) { _vizPhiToggleCollapse(mount); return; }
+    if (target.closest('.viz-phi-sessions')) { _vizPhiToggleThreadList(mount); return; }
+    if (target.closest('.viz-phi-new')) { _vizPhiNewThread(mount); return; }
+    if (target.closest('.viz-phi-edit-cancel')) { _vizPhiCancelEdit(mount); return; }
     if (target.closest('.viz-phi-send')) { _vizPhiSubmit(mount); return; }
     if (target.closest('.viz-phi-stop')) { _vizPhiStop(); return; }
     if (target.closest('.viz-phi-pick')) { _vizPhiTogglePick(mount); return; }
@@ -1146,6 +1785,26 @@ function _vizPhiBindMount(mount) {
     if (target.closest('.viz-phi-undo')) { _vizPhiUndo(mount); return; }
     if (target.closest('.viz-phi-error-fix')) { _vizPhiAskFix(mount); return; }
     if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(mount); return; }
+    const threadDel = target.closest('.viz-phi-thread-del');
+    if (threadDel) {
+      const tid = threadDel.dataset ? String(threadDel.dataset.threadId || '') : '';
+      const row = threadDel.closest('.viz-phi-thread-row');
+      _vizPhiDeleteThread(mount, tid || (row && row.dataset ? String(row.dataset.threadId || '') : ''));
+      return;
+    }
+    const threadRow = target.closest('.viz-phi-thread-row');
+    if (threadRow) {
+      _vizPhiSwitchThread(mount, threadRow.dataset ? String(threadRow.dataset.threadId || '') : '');
+      return;
+    }
+    const msgAct = target.closest('.viz-phi-msg-act');
+    if (msgAct) {
+      const act = msgAct.dataset ? String(msgAct.dataset.act || '') : '';
+      const row = msgAct.closest('.viz-phi-msg');
+      const msgId = row && row.dataset ? String(row.dataset.msgId || '') : '';
+      _vizPhiHandleMsgAct(mount, act, msgId);
+      return;
+    }
     const chipMain = target.closest('.viz-phi-chip-main');
     if (chipMain) { _vizPhiHighlightChip(mount, Number(chipMain.dataset.idx)); return; }
     const chipX = target.closest('.viz-phi-chip-x');
@@ -1157,6 +1816,14 @@ function _vizPhiBindMount(mount) {
   });
   if (mount.input) {
     mount.input.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        const st = _vizPhiState(mount.vizId);
+        if (st && st.editing) {
+          ev.preventDefault();
+          _vizPhiCancelEdit(mount);
+        }
+        return;
+      }
       if (ev.key !== 'Enter' || ev.shiftKey) return;
       if (ev.isComposing || ev.keyCode === 229) return;
       ev.preventDefault();
@@ -1284,8 +1951,10 @@ function _vizPhiToggleCollapse(mount) {
   const st = _vizPhiState(mount.vizId);
   const ui = _vizPhiUiSlot(st, mount.scope);
   ui.collapsed = !ui.collapsed;
+  if (ui.collapsed) _vizPhiClearEditing(st);
   _vizPhiSaveState(st);
   _vizPhiApplyCollapse(mount, ui);
+  _vizPhiRenderAll(st);
   _vizPhiPlaceMount(mount);
 }
 
@@ -1700,6 +2369,295 @@ function _vizPhiObserve() {
   } catch (e) { _vizPhiObserver = null; }
 }
 
+// ===== 会话管理 / 消息操作（2026-12-16）=====
+function _vizPhiRelTime(ts) {
+  const t = Number(ts) || 0;
+  if (!t) return '刚刚';
+  const diff = Math.max(0, Date.now() - t);
+  if (diff < 60000) return '刚刚';
+  const mins = Math.floor(diff / 60000);
+  if (mins < 60) return mins + ' 分钟前';
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return hours + ' 小时前';
+  const days = Math.floor(hours / 24);
+  if (days < 30) return days + ' 天前';
+  try {
+    const d = new Date(t);
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return d.getFullYear() + '-' + mm + '-' + dd;
+  } catch (e) { return '较早'; }
+}
+
+function _vizPhiClearEditing(st) {
+  if (st) st.editing = null;
+  if (!st) return;
+  _vizPhiMountsOf(st.vizId).forEach((m) => {
+    if (!m || !m.input) return;
+    m.input.value = '';
+    m.input.placeholder = '提问或修改';
+    _vizPhiGrowInput(m.input);
+  });
+}
+
+function _vizPhiToggleThreadList(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  mount.view = (mount.view === 'list') ? 'chat' : 'list';
+  _vizPhiClearEditing(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiNewThread(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const active = _vizPhiActiveThread(st);
+  if (active && Array.isArray(active.messages) && active.messages.length) {
+    const thread = _vizPhiCreateThread('新会话');
+    st.threads.push(thread);
+    st.activeThreadId = thread.id;
+    _vizPhiTrimThreads(st);
+  } else {
+    return; // 当前会话无消息：什么都不做
+  }
+  st.sourceHint = '';
+  _vizPhiClearEditing(st);
+  _vizPhiMountsOf(st.vizId).forEach((m) => { if (m) m.view = 'chat'; });
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiSwitchThread(mount, threadId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const id = String(threadId || '');
+  if (!id || !st.threads.some((t) => t && t.id === id)) return;
+  st.activeThreadId = id;
+  st.sourceHint = '';
+  _vizPhiClearEditing(st);
+  _vizPhiMountsOf(st.vizId).forEach((m) => { if (m) m.view = 'chat'; });
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiDeleteThread(mount, threadId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const id = String(threadId || '');
+  const target = st.threads.find((t) => t && t.id === id);
+  if (!target) return;
+  try { if (target.abort) target.abort.abort(); } catch (e) { /* 已结束 */ }
+  target.pending = false;
+  const wasActive = st.activeThreadId === id;
+  st.threads = st.threads.filter((t) => t !== target);
+  if (!st.threads.length) {
+    const thread = _vizPhiCreateThread('新会话');
+    st.threads.push(thread);
+    st.activeThreadId = thread.id;
+  } else if (wasActive || !st.threads.some((t) => t && t.id === st.activeThreadId)) {
+    let best = st.threads[0];
+    st.threads.forEach((t) => {
+      if ((Number(t.updatedAt) || Number(t.at) || 0) > (Number(best.updatedAt) || Number(best.at) || 0)) best = t;
+    });
+    st.activeThreadId = best.id;
+  }
+  if (wasActive || (st.editing && st.editing.threadId === id)) {
+    _vizPhiClearEditing(st);
+    st.sourceHint = '';
+  }
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiCopyFallback(text, done) {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', 'readonly');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    if (typeof ta.select === 'function') ta.select();
+    let ok = false;
+    try { ok = document.execCommand && document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    if (ok !== false) done();
+  } catch (e) { /* 复制失败静默 */ }
+}
+
+function _vizPhiCopyText(text) {
+  const s = String(text || '');
+  if (!s) return;
+  const done = () => { if (typeof showToast === 'function') showToast('已复制'); };
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(s).then(done, () => _vizPhiCopyFallback(s, done));
+      return;
+    }
+  } catch (e) { /* 继续兜底 */ }
+  _vizPhiCopyFallback(s, done);
+}
+
+function _vizPhiStartEdit(mount, msgId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
+  const id = String(msgId || '');
+  const msg = (thread.messages || []).find((m) => m && m.id === id);
+  if (!msg || msg.role !== 'user') return;
+  st.editing = { threadId: thread.id, msgId: msg.id };
+  _vizPhiActiveMount = mount;
+  _vizPhiMountsOf(st.vizId).forEach((m) => {
+    if (!m) return;
+    if (m.view === 'list') m.view = 'chat';
+    if (m.input) {
+      m.input.value = String(msg.text || '');
+      _vizPhiGrowInput(m.input);
+    }
+  });
+  _vizPhiRenderAll(st);
+  if (mount.input && typeof mount.input.focus === 'function') {
+    try { mount.input.focus(); } catch (e) { /* 合成环境 */ }
+  }
+}
+
+function _vizPhiCancelEdit(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  _vizPhiClearEditing(st);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiHandleMsgAct(mount, act, msgId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const thread = _vizPhiActiveThread(st);
+  if (!thread) return;
+  const id = String(msgId || '');
+  if (act === 'edit') {
+    _vizPhiStartEdit(mount, id);
+    return;
+  }
+  const msg = (thread.messages || []).find((m) => m && m.id === id) || _vizPhiFindMsgById(st, id);
+  if (!msg) return;
+  if (act === 'copy') {
+    _vizPhiCopyText(msg.text || '');
+    return;
+  }
+  if (act === 'repeat') {
+    _vizPhiRegenerate(mount, id);
+  }
+}
+
+function _vizPhiRegenerate(mount, msgId) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
+  const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+  if (!msgs.length) return;
+  const last = msgs[msgs.length - 1];
+  if (!last || last.id !== String(msgId || '') || last.role !== 'assistant'
+    || last.kind !== 'qa' || last.streaming) return;
+  let userIdx = -1;
+  for (let i = msgs.length - 2; i >= 0; i--) {
+    if (msgs[i] && msgs[i].role === 'user') { userIdx = i; break; }
+  }
+  if (userIdx < 0) return;
+  const userMsg = msgs[userIdx];
+  let shots = [];
+  if (Array.isArray(userMsg.shots) && userMsg.shots.length) {
+    if (!Array.isArray(userMsg._shotsData) || !userMsg._shotsData.length) {
+      if (typeof showToast === 'function') showToast('原截图已失效，请重新截图');
+      return;
+    }
+    shots = userMsg._shotsData.slice(0, VIZ_PHI_MAX_SHOTS);
+  }
+  msgs.pop();
+  st.sourceHint = '';
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+  _vizPhiRun(st, userMsg.text, shots, {
+    thread: thread,
+    triggerMsg: userMsg,
+    chips: userMsg.chips || [],
+  }).catch(() => {});
+}
+
+// 编辑态提交：先算编辑计划（是否需回退改图），快照/截图校验通过才回退并截断，
+// 然后把编辑后的文本按原意图规则重跑（2026-12-16）。
+async function _vizPhiSubmitEdit(mount, st, thread, text) {
+  const editing = st.editing;
+  if (!editing || editing.threadId !== thread.id) {
+    _vizPhiClearEditing(st);
+    _vizPhiRenderAll(st);
+    return;
+  }
+  if (thread.pending) return;
+  const plan = vizPhiEditPlan(thread, editing.msgId);
+  if (!plan.ok) {
+    if (plan.reason === 'no-snapshot') {
+      if (typeof showToast === 'function') showToast('之后改过图且已无法回退，请新开会话或直接说新的改法');
+    } else if (plan.reason === 'busy') {
+      // 当前线程仍在回答，忽略
+    } else {
+      _vizPhiClearEditing(st);
+      _vizPhiRenderAll(st);
+    }
+    return;
+  }
+  const target = thread.messages[plan.removeFrom];
+  if (!target) {
+    _vizPhiClearEditing(st);
+    _vizPhiRenderAll(st);
+    return;
+  }
+  let shots = [];
+  if (Array.isArray(target.shots) && target.shots.length) {
+    if (!Array.isArray(target._shotsData) || !target._shotsData.length) {
+      if (typeof showToast === 'function') showToast('原截图已失效，请重新截图');
+      return;
+    }
+    shots = target._shotsData.slice(0, VIZ_PHI_MAX_SHOTS);
+  }
+  if (plan.rollbackFixMsgIds.length) {
+    const rb = await vizPhiRollbackToBefore(st, plan.rollbackFixMsgIds);
+    if (!rb || !rb.ok) {
+      _vizPhiAssistantNotice(st, '回退没写回去：' + vizPhiWriteBackErrorText(rb && rb.reason), 'error', thread);
+      return;
+    }
+  }
+  const wasFirstUser = (function () {
+    for (let i = 0; i < plan.removeFrom; i++) {
+      if (thread.messages[i] && thread.messages[i].role === 'user') return false;
+    }
+    return true;
+  })();
+  target.text = String(text || '');
+  target.at = Date.now();
+  target.kind = 'qa';
+  target.id = target.id || _vizPhiNewMsgId(st);
+  delete target._before;
+  thread.messages = thread.messages.slice(0, plan.removeFrom).concat(target);
+  if (wasFirstUser) thread.title = vizPhiThreadTitle(target.text);
+  thread.updatedAt = Date.now();
+  st.editing = null;
+  _vizPhiMountsOf(st.vizId).forEach((m) => {
+    if (m && m.input) {
+      m.input.value = '';
+      _vizPhiGrowInput(m.input);
+    }
+  });
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+  await _vizPhiRun(st, target.text, shots, {
+    thread: thread,
+    triggerMsg: target,
+    chips: target.chips || [],
+  });
+}
+
 // ===== 面板渲染（同一 state 的每个场景各渲染一份；消息/标签/错误共用） =====
 function _vizPhiRenderAll(st) {
   if (!st) return;
@@ -1708,7 +2666,10 @@ function _vizPhiRenderAll(st) {
 
 function _vizPhiRenderMount(mount, st) {
   if (!mount || !st) return;
+  _vizPhiRenderThreadList(mount, st);
   _vizPhiRenderMessages(mount, st);
+  _vizPhiRenderEditBar(mount, st);
+  _vizPhiRenderSourceHint(mount, st);
   _vizPhiRenderChips(mount, st);
   _vizPhiRenderShots(mount, st);
   _vizPhiRenderErrors(mount, st);
@@ -1718,20 +2679,108 @@ function _vizPhiRenderMount(mount, st) {
   _vizPhiSchedulePlace();
 }
 
+function _vizPhiIconSvg(name, fallback) {
+  try {
+    if (typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG[name]) return UI_ICON_SVG[name];
+  } catch (e) { /* 图标降级 */ }
+  return fallback || '';
+}
+
+function _vizPhiSetBtnIcon(btn, name, fallback) {
+  const svg = _vizPhiIconSvg(name, '');
+  if (typeof svg === 'string' && svg.indexOf('<') === 0) btn.innerHTML = svg;
+  else btn.textContent = String(fallback || '');
+}
+
+function _vizPhiRenderThreadList(mount, st) {
+  const wrap = mount && mount.threadList;
+  if (!wrap) return;
+  const isList = mount.view === 'list';
+  wrap.hidden = !isList;
+  wrap.innerHTML = '';
+  if (!isList) return;
+  const threads = (Array.isArray(st.threads) ? st.threads : []).slice().sort((a, b) => {
+    const ta = Number(a && a.updatedAt) || Number(a && a.at) || 0;
+    const tb = Number(b && b.updatedAt) || Number(b && b.at) || 0;
+    return tb - ta;
+  });
+  threads.forEach((t) => {
+    if (!t) return;
+    const row = document.createElement('div');
+    row.className = 'viz-phi-thread-row' + (t.id === st.activeThreadId ? ' active' : '');
+    row.dataset.threadId = String(t.id || '');
+    const main = document.createElement('div');
+    main.className = 'viz-phi-thread-main';
+    const title = document.createElement('div');
+    title.className = 'viz-phi-thread-title';
+    title.textContent = String(t.title || '').trim() || _vizPhiTitleFromMessages(t.messages);
+    const meta = document.createElement('div');
+    meta.className = 'viz-phi-thread-meta';
+    const count = Array.isArray(t.messages) ? t.messages.length : 0;
+    meta.textContent = _vizPhiRelTime(Number(t.updatedAt) || Number(t.at) || Date.now()) + ' · ' + count + ' 条';
+    main.appendChild(title);
+    main.appendChild(meta);
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'viz-phi-thread-del';
+    del.dataset.threadId = String(t.id || '');
+    del.title = '删除会话';
+    del.setAttribute('aria-label', '删除会话');
+    del.textContent = '×';
+    row.appendChild(main);
+    row.appendChild(del);
+    wrap.appendChild(row);
+  });
+}
+
+function _vizPhiRenderEditBar(mount, st) {
+  const bar = mount && mount.editBar;
+  if (!bar) return;
+  const thread = _vizPhiActiveThread(st);
+  const editing = (st.editing && thread && st.editing.threadId === thread.id
+    && mount.view !== 'list') ? st.editing : null;
+  bar.hidden = !editing;
+  if (!editing || !mount.editText) return;
+  const msgs = Array.isArray(thread.messages) ? thread.messages : [];
+  const idx = msgs.findIndex((m) => m && m.id === editing.msgId);
+  const after = idx >= 0 ? msgs.length - idx - 1 : 0;
+  mount.editText.textContent = '正在编辑' + (after > 0 ? ' · 丢弃后续 ' + after + ' 条' : '');
+}
+
+function _vizPhiRenderSourceHint(mount, st) {
+  const el = mount && mount.sourceHint;
+  if (!el) return;
+  const thread = _vizPhiActiveThread(st);
+  const hasMsgs = !!(thread && Array.isArray(thread.messages) && thread.messages.length);
+  const show = mount.view !== 'list' && hasMsgs && !!st.sourceHint;
+  el.hidden = !show;
+  el.textContent = show ? String(st.sourceHint) : '';
+}
+
 function _vizPhiRenderMessages(mount, st) {
   const list = mount.msgs;
   if (!list) return;
-  list.hidden = false;
+  const thread = _vizPhiActiveThread(st);
+  const messages = (thread && Array.isArray(thread.messages)) ? thread.messages : [];
   list.innerHTML = '';
-  if (!st.messages.length) {
+  if (mount.view === 'list') {
+    list.hidden = true;
+    return;
+  }
+  list.hidden = false;
+  if (!messages.length) {
     // 空态不写说明段（AGENTS.md UI 文案口径）：没消息就把消息区收起来，
     // 只靠 placeholder 承担引导，窗口保持紧凑。
     list.hidden = true;
     return;
   }
-  st.messages.forEach((msg) => {
+  const pending = _vizPhiThreadPending(st);
+  const lastIdx = messages.length - 1;
+  messages.forEach((msg, idx) => {
+    if (!msg) return;
     const row = document.createElement('div');
     row.className = 'viz-phi-msg ' + (msg.role === 'user' ? 'user' : 'assistant') + (msg.kind === 'error' ? ' error' : '') + (msg.kind === 'notice' ? ' notice' : '');
+    if (msg.id) row.dataset.msgId = String(msg.id);
     const text = document.createElement('div');
     text.className = 'viz-phi-msg-text';
     if (msg.role === 'assistant' && msg.kind !== 'notice' && msg.kind !== 'error' && !msg.streaming) {
@@ -1765,16 +2814,52 @@ function _vizPhiRenderMessages(mount, st) {
       tags.appendChild(tag);
       row.appendChild(tags);
     }
+    const acts = document.createElement('div');
+    acts.className = 'viz-phi-msg-acts';
+    let actCount = 0;
+    const addAct = (act, iconName, fallback, title) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'viz-phi-msg-act';
+      btn.dataset.act = act;
+      btn.title = title;
+      btn.setAttribute('aria-label', title);
+      _vizPhiSetBtnIcon(btn, iconName, fallback);
+      acts.appendChild(btn);
+      actCount++;
+    };
+    if (msg.role === 'user') {
+      if (!pending) addAct('edit', 'pencil', '✎', '编辑');
+    } else {
+      addAct('copy', 'copy', '⧉', '复制');
+      if (msg.kind === 'qa' && idx === lastIdx && !msg.streaming && !pending) {
+        addAct('repeat', 'repeat', '↻', '重新生成');
+      }
+    }
+    if (actCount) row.appendChild(acts);
     list.appendChild(row);
   });
   list.scrollTop = list.scrollHeight;
 }
 
-function _vizPhiUpdateStreaming(st, msg) {
+function _vizPhiUpdateStreaming(st, msg, threadId) {
+  const active = _vizPhiActiveThread(st);
+  const activeId = active ? active.id : '';
+  const tid = threadId || activeId;
+  if (tid !== activeId) return;
+  const msgId = msg && msg.id ? String(msg.id) : '';
   _vizPhiMountsOf(st.vizId).forEach((mount) => {
-    if (!mount.msgs) return;
+    if (!mount.msgs || mount.view === 'list') return;
+    let row = null;
     const rows = mount.msgs.querySelectorAll('.viz-phi-msg.assistant');
-    const row = rows.length ? rows[rows.length - 1] : null;
+    if (msgId) {
+      for (let i = 0; i < rows.length; i++) {
+        const rid = rows[i].dataset ? String(rows[i].dataset.msgId || '') : '';
+        if (rid === msgId) { row = rows[i]; break; }
+      }
+    } else if (rows.length) {
+      row = rows[rows.length - 1];
+    }
     if (!row) { _vizPhiRenderMessages(mount, st); return; }
     const text = row.querySelector('.viz-phi-msg-text');
     if (text) text.textContent = String(msg.text || '');
@@ -1889,13 +2974,14 @@ function _vizPhiGrowInput(input) {
 
 function _vizPhiRenderComposer(mount, st) {
   if (!mount) return;
-  if (mount.send) mount.send.disabled = st.pending;
-  if (mount.stop) mount.stop.hidden = !st.pending;
-  if (mount.undo) mount.undo.hidden = st.pending || !st.undoStack.length;
-  if (mount.input) mount.input.disabled = st.pending;
+  const pending = _vizPhiThreadPending(st);
+  if (mount.send) mount.send.disabled = pending;
+  if (mount.stop) mount.stop.hidden = !pending;
+  if (mount.undo) mount.undo.hidden = pending || !st.undoStack.length;
+  if (mount.input) mount.input.disabled = pending;
   if (mount.pick) mount.pick.classList.toggle('active', !!st.selectOn);
   if (mount.shotBtn) {
-    mount.shotBtn.disabled = st.pending || st.shotPending;
+    mount.shotBtn.disabled = pending || st.shotPending;
     mount.shotBtn.classList.toggle('busy', !!st.shotPending);
     mount.shotBtn.title = st.shotPending ? '正在截图…' : '截图';
     mount.shotBtn.setAttribute('aria-label', mount.shotBtn.title);
@@ -2028,7 +3114,7 @@ function _vizPhiRestoreShots(st, shots) {
 function _vizPhiRequestShot(mount) {
   if (!mount) return;
   const st = _vizPhiState(mount.vizId);
-  if (st.pending) return;
+  if (_vizPhiThreadPending(st)) return;
   const ctx = _vizPhiResolveMount(mount);
   if (!ctx || !ctx.iframe) {
     if (typeof showToast === 'function') showToast('可视化还没加载好，稍后再试');
@@ -2245,7 +3331,7 @@ function _vizPhiAddError(st, raw) {
   while (st.errors.length > VIZ_PHI_MAX_ERRORS) st.errors.shift();
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  if (!st.pending) _vizPhiSetPetMode(st, 'error');
+  if (!_vizPhiThreadPending(st)) _vizPhiSetPetMode(st, 'error');
 }
 
 // ===== 收桥回传 =====
@@ -2315,7 +3401,7 @@ function _vizPhiOnMessage(ev) {
       return;
     }
     // 截图回来时正在答疑/改图：不再弹标注窗打断流式输出，先列为附件（点缩略图可再标注）。
-    if (st.pending) {
+    if (_vizPhiThreadPending(st)) {
       _vizPhiAddShot(st, shot, -1);
       _vizPhiAssistantNotice(st, '截图已附加，可点缩略图再标注。', 'notice');
       return;
@@ -2346,23 +3432,86 @@ function _vizPhiOnMessage(ev) {
 window.addEventListener('message', _vizPhiOnMessage);
 // 新标签页改图写回（第 3 期）：预览页 postMessage 过来，主页面写回归属消息。
 window.addEventListener('message', _vizPhiOnExternalWriteBack);
+// 跨窗口同步（2026-12-16）：预览窗 ↔ 主页面同源共享 localStorage；本页当前线程
+// 无 pending 时重读 threads/active 并重渲染；有 pending 则跳过（本页保存覆盖，最后
+// 写入者胜）。
+function _vizPhiOnStorage(ev) {
+  if (!ev || !ev.key) return;
+  const prefix = (typeof STORAGE_KEY_VIZ_PHI === 'string') ? STORAGE_KEY_VIZ_PHI : 'phymathia_viz_phi_';
+  // 事件 key 是物理键：非 default 账号带 u<id8>_ 前缀，比较前剥掉。
+  let key = String(ev.key);
+  const acct = (typeof ACCOUNT_LS_PREFIX === 'string') ? ACCOUNT_LS_PREFIX : '';
+  if (acct && key.indexOf(acct) === 0) key = key.slice(acct.length);
+  if (key.indexOf(prefix) !== 0) return;
+  _vizPhiStates.forEach((st) => {
+    if (!st) return;
+    const expected = vizPhiStorageKey(st.convKey || st.vizId);
+    if (key !== expected) return;
+    if (_vizPhiThreadPending(st)) return;
+    let parsed = null;
+    try { parsed = _vizPhiNormalizeStored(ev.newValue ? JSON.parse(ev.newValue) : null); } catch (e) { return; }
+    // 只同步会话线程与当前会话；本页的 chips/errors/ui/undoStack/attachments 保持内存口径。
+    st.threads = parsed.threads;
+    if (parsed.active && st.threads.some((t) => t && t.id === parsed.active)) {
+      st.activeThreadId = parsed.active;
+    } else if (!st.threads.some((t) => t && t.id === st.activeThreadId)) {
+      let best = st.threads[0] || null;
+      st.threads.forEach((t) => {
+        if ((Number(t && t.updatedAt) || Number(t && t.at) || 0)
+          > (Number(best && best.updatedAt) || Number(best && best.at) || 0)) best = t;
+      });
+      st.activeThreadId = best ? best.id : '';
+    }
+    _vizPhiAssignIds(st);
+    _vizPhiTrimThreads(st);
+    if (st.editing) {
+      const thread = _vizPhiActiveThread(st);
+      if (!thread || st.editing.threadId !== thread.id
+        || !thread.messages.some((m) => m && m.id === st.editing.msgId)) {
+        st.editing = null;
+      }
+    }
+    st.sourceHint = '';
+    _vizPhiRenderAll(st);
+  });
+}
+window.addEventListener('storage', _vizPhiOnStorage);
 
 // ===== 答疑 / 意图 =====
 function _vizPhiUserMessage(st, text, kind, shots) {
-  const chips = st.chips.map((c) => ({ tagName: c.tagName, text: c.text, selector: c.selector, alive: c.alive }));
-  return {
+  const chips = (st.chips || []).map((c) => ({ tagName: c.tagName, text: c.text, selector: c.selector, alive: c.alive }));
+  const list = Array.isArray(shots) ? shots : [];
+  const msg = {
     role: 'user',
     text: String(text || ''),
     chips,
-    shots: vizPhiShotMeta(shots),
+    shots: vizPhiShotMeta(list),
     kind: kind || 'qa',
     at: Date.now(),
   };
+  // 截图 dataURL 只留内存：本次打开期间编辑/重新生成可复用；刷新落盘只留元信息，
+  // 编辑时检测到缺失会提示重新截图（2026-12-16）。
+  if (list.length) {
+    msg._shotsData = list.slice(0, VIZ_PHI_MAX_SHOTS).map((shot) => ({
+      dataUrl: String((shot && shot.dataUrl) || ''),
+      width: Math.max(0, Math.round(Number(shot && shot.width) || 0)),
+      height: Math.max(0, Math.round(Number(shot && shot.height) || 0)),
+      source: (shot && shot.source === 'paste') ? 'paste' : 'auto',
+    }));
+  }
+  return msg;
 }
 
-function _vizPhiAssistantNotice(st, text, kind) {
-  st.messages.push({ role: 'assistant', text: String(text || ''), kind: kind || 'notice', at: Date.now() });
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+function _vizPhiAssistantNotice(st, text, kind, thread) {
+  if (!st) return;
+  const target = thread || _vizPhiActiveThread(st);
+  if (!target) return;
+  _vizPhiPushMessage(st, target, {
+    role: 'assistant',
+    text: String(text || ''),
+    kind: kind || 'notice',
+    at: Date.now(),
+  });
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
 }
@@ -2445,6 +3594,7 @@ async function _vizPhiCollectStream(resp, onText, signal) {
 function _vizPhiQaSystem() {
   return '你是 PhyMathia 的交互式可视化答疑助手。用户正看着一张 AI 生成的 HTML 交互页面向你提问。'
     + '你会收到页面源码、用户在图上点选的元素标签（选择器 / HTML 摘要 / 可见文本 / 位置）和问题。'
+    + '若收到的是模板内容单 JSON 与字段映射，按内容单理解页面结构与公式（其余要求不变）。'
     + '回答要求：结合这张图与公式解释，简洁准确；数学公式用 $...$ 或 $$...$$；'
     + '不要输出完整 HTML，不要假装修改页面（改图由另一个链路负责）；'
     + '如果源码被截断，明确说明你只看到了可见部分。';
@@ -2463,53 +3613,68 @@ function _vizPhiFixSystem() {
 async function _vizPhiSubmit(mount) {
   if (!mount) return;
   const st = _vizPhiState(mount.vizId);
-  if (st.pending) return;
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
   if (typeof phyIsReadonly === 'function' && phyIsReadonly()) {
     if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('在可视化助手里提问');
     return;
   }
   const text = mount.input ? String(mount.input.value || '').trim() : '';
   if (!text) return;
+  if (st.editing && st.editing.threadId === thread.id) {
+    await _vizPhiSubmitEdit(mount, st, thread, text);
+    return;
+  }
   if (mount.input) {
     mount.input.value = '';
     _vizPhiGrowInput(mount.input);
   }
   const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
   st.attachments = [];
-  st.messages.push(_vizPhiUserMessage(st, text, 'qa', shots));
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  const msg = _vizPhiUserMessage(st, text, 'qa', shots);
+  _vizPhiPushMessage(st, thread, msg);
+  st.sourceHint = '';
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  await _vizPhiRun(st, text, shots);
+  await _vizPhiRun(st, text, shots, { thread: thread, triggerMsg: msg, chips: msg.chips });
 }
 
 // 意图分发：fix → 严格 html 槽改图；qa → agent 槽答疑。截图附件由 run 下传给两条链。
 // opts.forceQa（划词追问）：跳过意图规则与分类调用，固定走答疑链——引文里出现
 // 「颜色/位置/调整」等词不该把一次提问变成改图指令。
+// opts.thread / triggerMsg / chips 固定本次请求所属会话与触发用户消息（后台线程安全）。
 async function _vizPhiRun(st, text, shots, opts) {
-  if (!st || st.pending) return;
-  st.pending = true;
+  if (!st) return;
+  const thread = (opts && opts.thread) || _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
+  thread.pending = true;
+  thread.abort = null;
+  const triggerMsg = (opts && opts.triggerMsg) || null;
+  const chips = (opts && opts.chips) || (triggerMsg && triggerMsg.chips) || st.chips || [];
+  st.sourceHint = '';
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
     let intent = (opts && opts.forceQa) ? 'qa' : vizPhiIntent(text);
     if (!intent) intent = await _vizPhiClassifyIntent(text);
     if (intent === 'fix') {
-      await _vizPhiFix(st, text, shots);
+      await _vizPhiFix(st, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips });
       return;
     }
     let model = null;
     try { model = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('agent') : null; } catch (e) { model = null; }
     if (!model) {
       _vizPhiRestoreShots(st, shots);
-      _vizPhiAssistantNotice(st, '未配置主模型，请先在模型设置中配置后再问。', 'notice');
+      _vizPhiAssistantNotice(st, '未配置主模型，请先在模型设置中配置后再问。', 'notice', thread);
       return;
     }
-    await _vizPhiAnswer(st, model, text, shots);
+    await _vizPhiAnswer(st, model, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips });
   } finally {
-    st.pending = false;
-    st.abort = null;
+    thread.pending = false;
+    thread.abort = null;
+    thread.updatedAt = Date.now();
     if (st.petMode === 'working') _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    _vizPhiSaveState(st);
     _vizPhiRenderAll(st);
   }
 }
@@ -2532,7 +3697,8 @@ function _vizPhiAskSelection(iframe, text) {
   if (!ctx || !ctx.vizId) return 'unavailable';
   if (ctx.scope === 'card' && !_vizPhiCardScopeAllowed()) return 'unavailable';
   const st = _vizPhiState(ctx.vizId);
-  if (st.pending) return 'busy';
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return 'busy';
   const mount = _vizPhiEnsureMount(ctx);
   if (!mount) return 'unavailable';
   mount.iframe = iframe;
@@ -2544,11 +3710,12 @@ function _vizPhiAskSelection(iframe, text) {
     _vizPhiPlaceMount(mount);
   }
   _vizPhiActiveMount = mount;
-  st.messages.push(_vizPhiUserMessage(st, q, 'qa', []));
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  if (st.editing) _vizPhiClearEditing(st);
+  const msg = _vizPhiUserMessage(st, q, 'qa', []);
+  _vizPhiPushMessage(st, thread, msg);
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  _vizPhiRun(st, q, [], { forceQa: true });
+  _vizPhiRun(st, q, [], { forceQa: true, thread: thread, triggerMsg: msg, chips: msg.chips }).catch(() => {});
   return 'ok';
 }
 
@@ -2556,28 +3723,38 @@ function _vizPhiAskSelection(iframe, text) {
 async function _vizPhiAskFix(mount) {
   if (!mount) return;
   const st = _vizPhiState(mount.vizId);
-  if (st.pending || !st.errors.length) return;
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending || !st.errors.length) return;
   if (typeof phyIsReadonly === 'function' && phyIsReadonly()) {
     if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('让 Φ 修可视化报错');
     return;
   }
-  st.messages.push(_vizPhiUserMessage(st, '帮我修一下这些报错', 'fix', st.attachments));
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
   const shots = st.attachments.slice(0, VIZ_PHI_MAX_SHOTS);
   st.attachments = [];
+  const msg = _vizPhiUserMessage(st, '帮我修一下这些报错', 'fix', shots);
+  _vizPhiPushMessage(st, thread, msg);
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
-  await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。', shots);
+  await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。', shots, {
+    thread: thread,
+    triggerMsg: msg,
+    chips: msg.chips,
+  });
 }
 
 // 内容单级改图：只让模型返回一张新的 <viz-spec> JSON，不重写整页 HTML。
 // 严格仍用 html 槽（用户 2026-12-12 拍板，不回落 agent/主模型）。
-async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
+async function _vizPhiFixSpec(st, specMeta, instruction, shots, opts) {
+  const thread = (opts && opts.thread) || _vizPhiActiveThread(st);
+  const trigger = (opts && opts.triggerMsg) || _vizPhiLastUserMessage(thread);
+  const chips = (opts && opts.chips) || (trigger && trigger.chips) || st.chips || [];
+  const beforeSpec = JSON.parse(JSON.stringify(specMeta.spec || {}));
+  const beforeRaw = String(specMeta.raw || '');
   let htmlModel = null;
   try { htmlModel = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('html') : null; } catch (e) { htmlModel = null; }
   if (!htmlModel) {
     _vizPhiRestoreShots(st, shots);
-    _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice');
+    _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
@@ -2585,16 +3762,15 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
   if (specJson.length > VIZ_PHI_MAX_SPEC) {
     _vizPhiRestoreShots(st, shots);
     _vizPhiAssistantNotice(st, '这张图的内容单太长（' + specJson.length + ' 字符，上限 ' + VIZ_PHI_MAX_SPEC
-      + '），没法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice');
+      + '），没法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   const msg = { role: 'assistant', text: '正在改内容单…', kind: 'fix', at: Date.now(), streaming: true };
-  st.messages.push(msg);
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);
-  st.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = st.abort ? st.abort.signal : undefined;
+  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+  const signal = thread.abort ? thread.abort.signal : undefined;
   let lastPaint = 0;
   try {
     let parsed = null;
@@ -2604,7 +3780,7 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
         ? '\n\n上一次返回的内容单没有通过校验：' + (lastErrors.length ? lastErrors.join('；') : '不是完整 JSON')
           + '。这次只返回一个 ```json 代码块，内容是完整 JSON 对象，不要输出解释。'
         : '';
-      const context = vizPhiBuildSpecFixContext(specMeta.spec, st.chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors);
+      const context = vizPhiBuildSpecFixContext(specMeta.spec, chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors);
       const images = vizPhiShotDataUrls(shots);
       const payload = {
         messages: [
@@ -2622,7 +3798,7 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
         const now = Date.now();
         if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
           lastPaint = now;
-          _vizPhiUpdateStreaming(st, msg);
+          _vizPhiUpdateStreaming(st, msg, thread && thread.id);
         }
       }, signal);
       const got = vizPhiExtractSpecReply(reply);
@@ -2638,8 +3814,9 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
       _vizPhiSetPetMode(st, 'error');
       return;
     }
-    while (st.undoStack.length >= VIZ_PHI_MAX_UNDO) st.undoStack.shift();
-    st.undoStack.push({ kind: 'spec', spec: specMeta.spec, raw: specMeta.raw, at: Date.now() });
+    const snap = { kind: 'spec', spec: beforeSpec, raw: beforeRaw };
+    if (trigger) trigger._before = snap;
+    _vizPhiPushUndo(st, { kind: 'spec', spec: beforeSpec, raw: beforeRaw, at: Date.now(), msgId: trigger ? trigger.id : '' });
     msg.kind = 'fix';
     const fixNote = parsed.changes && parsed.changes.length
       ? '（自动校正 ' + parsed.changes.length + ' 处）' : '';
@@ -2649,6 +3826,7 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
   } catch (err) {
     msg.streaming = false;
     if (err && err.name === 'AbortError') {
+      msg.kind = 'notice';
       msg.text = '（已停止）内容单没有写回。';
     } else {
       msg.kind = 'error';
@@ -2662,47 +3840,50 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots) {
 }
 
 // 改图：严格只用 html 槽（用户 2026-12-12 拍板，不回落 agent/主模型）。
-async function _vizPhiFix(st, instruction, shots) {
+async function _vizPhiFix(st, instruction, shots, opts) {
+  const thread = (opts && opts.thread) || _vizPhiActiveThread(st);
+  const trigger = (opts && opts.triggerMsg) || _vizPhiLastUserMessage(thread);
+  const chips = (opts && opts.chips) || (trigger && trigger.chips) || st.chips || [];
   // 第 3 步：模板卡先走内容单级改图。外观级请求不归内容单，直接引导主题切换。
   const specMeta = vizPhiSpecForViz(st.vizId);
   if (specMeta) {
     if (vizPhiLooksAppearanceOnly(instruction)) {
       _vizPhiRestoreShots(st, shots);
-      _vizPhiAssistantNotice(st, '颜色、字体、布局由主题统一控制，模板不支持逐图改；请到设置里切换主题。我可以改参数、读数、标注和文案。', 'notice');
+      _vizPhiAssistantNotice(st, '颜色、字体、布局由主题统一控制，模板不支持逐图改；请到设置里切换主题。我可以改参数、读数、标注和文案。', 'notice', thread);
       _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
       return;
     }
-    await _vizPhiFixSpec(st, specMeta, instruction, shots);
+    await _vizPhiFixSpec(st, specMeta, instruction, shots, { thread: thread, triggerMsg: trigger, chips: chips });
     return;
   }
   let htmlModel = null;
   try { htmlModel = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('html') : null; } catch (e) { htmlModel = null; }
   if (!htmlModel) {
     _vizPhiRestoreShots(st, shots);
-    _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice');
+    _vizPhiAssistantNotice(st, '改图严格只用 html 槽模型，但你还没配置它；请到模型设置里给 html 槽选一个模型（不会回落到主模型）。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   const html = vizPhiHtmlForViz(st.vizId);
   if (!html) {
     _vizPhiRestoreShots(st, shots);
-    _vizPhiAssistantNotice(st, '取不到这张可视化的源码（可能来自节点手动改动），这次没法改。', 'notice');
+    _vizPhiAssistantNotice(st, '取不到这张可视化的源码（可能来自节点手动改动），这次没法改。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
-  if (html.length > VIZ_PHI_MAX_FIX_HTML) {
+  const compacted = vizPhiCompactHtml(vizPhiStripBridges(html));
+  if (compacted.length > VIZ_PHI_MAX_FIX_HTML) {
     _vizPhiRestoreShots(st, shots);
-    _vizPhiAssistantNotice(st, '这张图源码太长（' + html.length + ' 字符，上限 ' + VIZ_PHI_MAX_FIX_HTML
-      + '），模型无法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice');
+    _vizPhiAssistantNotice(st, '这张图源码太长（' + compacted.length + ' 字符，上限 ' + VIZ_PHI_MAX_FIX_HTML
+      + '），模型无法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   const msg = { role: 'assistant', text: '正在改图…', kind: 'fix', at: Date.now(), streaming: true };
-  st.messages.push(msg);
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);
-  st.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = st.abort ? st.abort.signal : undefined;
+  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+  const signal = thread.abort ? thread.abort.signal : undefined;
   let lastPaint = 0;
   try {
     let newHtml = '';
@@ -2710,7 +3891,7 @@ async function _vizPhiFix(st, instruction, shots) {
       const retryHint = attempt
         ? '\n\n上一次没有返回完整 HTML 页面。这次必须从 <!DOCTYPE html> 开始，到 </html> 结束，整页放在一个 ```html 代码块里。'
         : '';
-      const context = vizPhiBuildFixContext(html, st.chips, String(instruction || '') + retryHint, st.errors, shots);
+      const context = vizPhiBuildFixContext(html, chips, String(instruction || '') + retryHint, st.errors, shots);
       const images = vizPhiShotDataUrls(shots);
       const payload = {
         messages: [
@@ -2728,7 +3909,7 @@ async function _vizPhiFix(st, instruction, shots) {
         const now = Date.now();
         if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
           lastPaint = now;
-          _vizPhiUpdateStreaming(st, msg);
+          _vizPhiUpdateStreaming(st, msg, thread && thread.id);
         }
       }, signal);
       newHtml = vizPhiExtractFixedHtml(reply);
@@ -2742,8 +3923,9 @@ async function _vizPhiFix(st, instruction, shots) {
       _vizPhiSetPetMode(st, 'error');
       return;
     }
-    while (st.undoStack.length >= VIZ_PHI_MAX_UNDO) st.undoStack.shift();
-    st.undoStack.push({ kind: 'html', html, at: Date.now() });
+    const snap = { kind: 'html', html: html };
+    if (trigger) trigger._before = snap;
+    _vizPhiPushUndo(st, { kind: 'html', html: html, at: Date.now(), msgId: trigger ? trigger.id : '' });
     msg.kind = 'fix';
     msg.text = (result.note ? String(result.note) + '\n\n' : '')
       + (result.target === 'session' ? '已按你的要求改好，预览已刷新。不满意可以点「撤销」。' : '已按你的要求改好。');
@@ -2751,6 +3933,7 @@ async function _vizPhiFix(st, instruction, shots) {
   } catch (err) {
     msg.streaming = false;
     if (err && err.name === 'AbortError') {
+      msg.kind = 'notice';
       msg.text = '（已停止）改图没有写回。';
     } else {
       msg.kind = 'error';
@@ -2767,10 +3950,12 @@ async function _vizPhiFix(st, instruction, shots) {
 async function _vizPhiUndo(mount) {
   if (!mount) return;
   const st = _vizPhiState(mount.vizId);
-  if (st.pending) return;
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
   const entry = st.undoStack[st.undoStack.length - 1];
   if (!entry) return;
-  st.pending = true;
+  thread.pending = true;
+  thread.abort = null;
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
@@ -2779,7 +3964,7 @@ async function _vizPhiUndo(mount) {
     if (entry.kind === 'spec') {
       const current = vizPhiSpecForViz(st.vizId);
       if (!current) {
-        _vizPhiAssistantNotice(st, '撤销没写回去：当前页面找不到对应的内容单。', 'error');
+        _vizPhiAssistantNotice(st, '撤销没写回去：当前页面找不到对应的内容单。', 'error', thread);
         _vizPhiSetPetMode(st, 'error');
         return;
       }
@@ -2790,36 +3975,56 @@ async function _vizPhiUndo(mount) {
     }
     if (result && result.ok) {
       st.undoStack.pop();
-      _vizPhiAssistantNotice(st, undoText, 'notice');
+      if (entry.msgId) _vizPhiClearBeforeById(st, entry.msgId);
+      _vizPhiAssistantNotice(st, undoText, 'notice', thread);
       _vizPhiCelebrate(st);
     } else {
-      _vizPhiAssistantNotice(st, '撤销没写回去：' + vizPhiWriteBackErrorText(result && result.reason), 'error');
+      _vizPhiAssistantNotice(st, '撤销没写回去：' + vizPhiWriteBackErrorText(result && result.reason), 'error', thread);
       _vizPhiSetPetMode(st, 'error');
     }
   } finally {
-    st.pending = false;
+    thread.pending = false;
+    thread.abort = null;
     if (st.petMode === 'working') _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    _vizPhiSaveState(st);
     _vizPhiRenderAll(st);
   }
 }
 
-async function _vizPhiAnswer(st, model, question, shots) {
+async function _vizPhiAnswer(st, model, question, shots, opts) {
+  const thread = (opts && opts.thread) || _vizPhiActiveThread(st);
+  const trigger = (opts && opts.triggerMsg) || _vizPhiLastUserMessage(thread);
+  const chips = (opts && opts.chips) || (trigger && trigger.chips) || st.chips || [];
   const html = vizPhiHtmlForViz(st.vizId);
-  const context = vizPhiBuildContext(html, st.chips, question, shots);
-  st.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = st.abort ? st.abort.signal : undefined;
+  const specMeta = vizPhiSpecForViz(st.vizId);
+  let context = '';
+  let truncated = false;
+  if (specMeta) {
+    // 模板卡：只发内容单 JSON + 字段映射，不发模板样式表/运行脚本（2026-12-16）。
+    context = vizPhiBuildSpecQaContext(specMeta.spec, specMeta.fieldMap, chips, question, shots);
+  } else {
+    const built = _vizPhiBuildQaContext(html, chips, question, shots);
+    context = built.context;
+    truncated = built.truncated;
+  }
+  st.sourceHint = truncated ? '源码过长已省略部分，建议点选元素或截图' : '';
+  const historyOpts = (trigger && trigger.id) ? { beforeMessageId: trigger.id } : {};
+  const history = _vizPhiHistoryBuild(thread, historyOpts);
+  if (history.hasFix) {
+    context = '（历史问答可能针对改图前的页面；如有不一致，以当前页面源码/内容单为准。）\n\n' + context;
+  }
+  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+  const signal = thread.abort ? thread.abort.signal : undefined;
   const msg = { role: 'assistant', text: '', kind: 'qa', at: Date.now(), streaming: true };
-  st.messages.push(msg);
-  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);
   let lastPaint = 0;
   try {
+    const reqMessages = [{ role: 'system', content: _vizPhiQaSystem() }]
+      .concat(history.messages, [{ role: 'user', content: context }]);
     const resp = await proxyChatWithModel(model, (() => {
       const payload = {
-        messages: [
-          { role: 'system', content: _vizPhiQaSystem() },
-          { role: 'user', content: context },
-        ],
+        messages: reqMessages,
         stream: true,
         session_bucket: 'phymathia-viz-phi',
         thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('agent') : undefined,
@@ -2833,7 +4038,7 @@ async function _vizPhiAnswer(st, model, question, shots) {
       const now = Date.now();
       if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
         lastPaint = now;
-        _vizPhiUpdateStreaming(st, msg);
+        _vizPhiUpdateStreaming(st, msg, thread && thread.id);
       }
     }, signal);
     msg.text = String(reply || '').trim() || '（模型没有返回内容）';
@@ -2857,8 +4062,9 @@ async function _vizPhiAnswer(st, model, question, shots) {
 function _vizPhiStop() {
   if (!_vizPhiActiveMount) return;
   const st = _vizPhiState(_vizPhiActiveMount.vizId);
-  if (st.abort) {
-    try { st.abort.abort(); } catch (e) { /* 已结束 */ }
+  const thread = _vizPhiActiveThread(st);
+  if (thread && thread.abort) {
+    try { thread.abort.abort(); } catch (e) { /* 已结束 */ }
   }
 }
 
@@ -2922,15 +4128,40 @@ window.vizPhiAskSelection = _vizPhiAskSelection;
 // 2026-12-14：新窗口单实例复用会在这个窗口里换一张可视化。Φ 的会话/元素标签按
 // vizId 存（预览页恒为 viz_preview），换图后旧选择器不再属于新页面——清状态、
 // 停掉在途请求、重建常驻形象，别让旧对话/标签挂到新图上。
+// 2026-12-16：保留旧语义（无选项时清存储）；换图默认改走 vizPhiSwitchViz（不清存储）。
 window.vizPhiResetViz = function (vizId) {
   const id = String(vizId || '');
   if (!id) return;
   const st = _vizPhiStates.get(id);
   if (st) {
-    try { if (st.abort) st.abort.abort(); } catch (e) { /* 已结束 */ }
+    (st.threads || []).forEach((t) => {
+      try { if (t && t.abort) t.abort.abort(); } catch (e) { /* 已结束 */ }
+    });
   }
+  const convKey = (st && st.convKey) || _vizPhiConvKeyFor(id);
   _vizPhiStates.delete(id);
-  try { localStorage.removeItem(vizPhiStorageKey(id)); } catch (e) { /* 只读/配额 */ }
+  _vizPhiConvOverrides.delete(id);
+  try { localStorage.removeItem(vizPhiStorageKey(convKey)); } catch (e) { /* 只读/配额 */ }
+  _vizPhiMountsOf(id).forEach((mount) => _vizPhiDestroyMount(mount));
+  vizPhiSyncMounts();
+};
+
+// 2026-12-16：预览页/新标签页换图：中止在途请求 → 销毁旧挂载 → 删内存 state
+// （不删 localStorage）→ 按新 convKey 重新读会话并重建挂载；旧图会话留在
+// phymathia_viz_phi_<旧 convKey>，切回原图自动读回。
+window.vizPhiSwitchViz = function (vizId, opts) {
+  const id = String(vizId || '');
+  if (!id) return;
+  const prev = _vizPhiStates.get(id);
+  if (prev) {
+    (prev.threads || []).forEach((t) => {
+      try { if (t && t.abort) t.abort.abort(); } catch (e) { /* 已结束 */ }
+    });
+  }
+  const nextConvKey = (opts && typeof opts.convKey === 'string') ? opts.convKey : '';
+  if (nextConvKey) _vizPhiConvOverrides.set(id, nextConvKey);
+  else _vizPhiConvOverrides.delete(id);
+  _vizPhiStates.delete(id);
   _vizPhiMountsOf(id).forEach((mount) => _vizPhiDestroyMount(mount));
   vizPhiSyncMounts();
 };
