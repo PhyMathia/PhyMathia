@@ -978,60 +978,40 @@ window.addEventListener('message', function (e) {
 });
 
 // ====== 可视化 iframe 划词追问宿主端（2026-12-16） ======
-// 桥在 sandbox iframe 内（见 viz-selection-bridge.js）；宿主只按来源定位卡片/全屏，
-// 即时算设置与资格应答，并执行追问/查找动作（只读、忙碌、auto 开关由 startQuestionWorkflow 兜底）。
+// 桥在 sandbox iframe 内（见 viz-selection-bridge.js）；宿主只按来源定位全屏 iframe，
+// 即时算设置与资格应答，并执行追问/查找动作。追问问 Φ 助手（可视化全屏的常驻
+// 可视化 Φ），不生成主画布追问分支。
+// 2026-12-16 用户拍板：主页面（及节点全屏）里的可视化卡片不再提供划词，卡片挂载时
+// 由 _vizMountSrcdoc 剥掉划词桥，只有可视化全屏与新窗口预览保留。
 function _vizSelIframeInfo(source) {
   if (!source) return null;
   const fs = document.getElementById('vizFullscreenIframe');
   if (fs && fs.contentWindow === source) {
     const overlay = document.getElementById('vizFullscreenOverlay');
     const vizId = (overlay && overlay.dataset && overlay.dataset.vizId) || '';
-    return { scope: 'fullscreen', vizId: vizId, owner: (vizId && _vizOwner[vizId]) || null };
-  }
-  const frames = document.querySelectorAll('.viz-iframe');
-  for (let i = 0; i < frames.length; i++) {
-    const f = frames[i];
-    if (f.contentWindow !== source) continue;
-    const card = f.closest ? f.closest('.viz-card') : f.parentElement;
-    const vizId = (card && card.id) || '';
-    return { scope: 'card', vizId: vizId, owner: (vizId && _vizOwner[vizId]) || null };
+    return { scope: 'fullscreen', vizId: vizId, owner: (vizId && _vizOwner[vizId]) || null, iframe: fs };
   }
   return null;
-}
-
-function _vizSelNodeForOwner(owner) {
-  if (!owner) return null;
-  const ts = String(owner.timestamp || '');
-  if (!ts) return null;
-  let node = (typeof _resolveBranchHostNode === 'function')
-    ? _resolveBranchHostNode(ts, owner.moduleKey || '') : null;
-  if (!node && typeof _findGraphNode === 'function') {
-    node = _findGraphNode(ts) || _findGraphNode('m-' + ts + '-' + (owner.moduleKey || ''));
-  }
-  return node || null;
 }
 
 function _vizSelToast(msg) {
   if (typeof showToast === 'function') { try { showToast(msg); } catch (e) {} }
 }
 
-function _vizSelRunFollowup(owner, text, route, cfg) {
+// 划词追问（2026-12-16 用户拍板）：问 Φ 助手，不生成主画布追问分支。
+// 本处有常驻可视化 Φ（可视化全屏）→ 直接问它（vizPhiAskSelection），固定走答疑链
+// 只答疑不改图。主页面卡片不再提供划词，不再回落主页面 Φ 面板。
+// 只读/关闭/按钮名单由 cfg 拦；Φ 忙碌由 viz Φ 返回 'busy' 提示稍候，不排队。
+function _vizSelRunFollowup(info, text, cfg) {
   if (!cfg || !cfg.enabled || cfg.readonly || !cfg.actions.followup || !cfg.canFollow) return;
-  const node = _vizSelNodeForOwner(owner);
-  if (!node) { _vizSelToast('源节点已不在画布上，追问没有落点'); return; }
-  const port = (typeof _branchSourcePort === 'function') ? _branchSourcePort(node, 'followup') : 'out-0';
-  const r = String(route || '');
-  const pick = (r === 'direct' || r === 'analysis' || (r === 'auto' && cfg.auto)) ? r : cfg.route;
-  if (typeof window.startQuestionWorkflow === 'function') {
-    window.startQuestionWorkflow(String(text || ''), {
-      sourceNodeId: node.id,
-      sourcePort: port,
-      queueLabel: '追问',
-      followupRoute: pick,
-    });
-  } else {
-    _vizSelToast('发送链暂不可用');
+  const q = String(text || '').trim();
+  if (!q) return;
+  if (info && info.iframe && typeof window.vizPhiAskSelection === 'function') {
+    const r = window.vizPhiAskSelection(info.iframe, q);
+    if (r === 'ok' || r === 'readonly') return;
+    if (r === 'busy') { _vizSelToast('Φ 正在回答上一条，请稍候'); return; }
   }
+  _vizSelToast('Φ 助手暂不可用');
 }
 
 function _vizSelRunSearch(text, cfg) {
@@ -1063,18 +1043,17 @@ window.addEventListener('message', function (e) {
     if (!info) return;
     const cfg = _vizSelectionHostConfig(info.scope);
     if (!cfg.enabled) return;
-    if (d.action === 'followup') _vizSelRunFollowup(info.owner, d.text, d.route, cfg);
+    if (d.action === 'followup') _vizSelRunFollowup(info, d.text, cfg);
     else if (d.action === 'search') _vizSelRunSearch(d.text, cfg);
     return;
   }
-  // 预览页转发的动作（预览页同源，但 opener 可能是主应用或查看器）
+  // 预览页转发的动作（预览页同源，但 opener 可能是主应用或查看器）：
+  // 2026-12-16 起追问留在预览页问本处常驻可视化 Φ，只有「查找」还转发回主页面。
   if (d.type === 'phymathia-viz-preview-action') {
     try { if (e.origin && e.origin !== location.origin) return; } catch (err) {}
     const cfg = _vizSelectionHostConfig('preview');
     if (!cfg.enabled) return;
-    const owner = (d.owner && typeof d.owner === 'object') ? d.owner : null;
-    if (d.action === 'followup') _vizSelRunFollowup(owner, d.text, d.route, cfg);
-    else if (d.action === 'search') _vizSelRunSearch(d.text, cfg);
+    if (d.action === 'search') _vizSelRunSearch(d.text, cfg);
   }
 });
 
@@ -1091,7 +1070,13 @@ window.addEventListener('message', function (e) {
 let _vizMountObserver = null;
 const _VIZ_MOUNT_ROOT_MARGIN = '400px 0px';
 function _vizMountSrcdoc(iframe) {
-  const html = _vizStore[iframe.getAttribute('data-viz-id')];
+  let html = _vizStore[iframe.getAttribute('data-viz-id')];
+  // 2026-12-16 用户拍板：主页面/节点全屏里的可视化卡片不提供划词——_vizStore 里仍
+  // 保留划词桥（可视化全屏与新窗口预览直接用成品），卡片挂载时剥掉，卡片 iframe 里
+  // 既不弹浮条也不拦截复制。
+  if (html && typeof _VIZ_SELECTION_BRIDGE === 'string' && _VIZ_SELECTION_BRIDGE) {
+    html = html.split(_VIZ_SELECTION_BRIDGE).join('');
+  }
   // 载入完成后再补一次主题/家族消息：主题可能在 iframe 等待进视口期间已经切换，
   // 而 srcdoc 里烘焙的是生成时的那一套；沙箱 origin 读不到父页 data-theme。
   // 用元素扩展属性记绑定状态（不碰 dataset：单测桩对象没有 DOM 属性面）。
@@ -1237,6 +1222,17 @@ function _vizPreviewRawStorage() {
   try { return localStorage; } catch (e) { return null; }
 }
 
+// 618（2026-12-16）：查看器把 sessionStorage 换成内存门面（只读护栏），直接写
+// sessionStorage 的内容到不了新标签页克隆到的真实存储，预览页拿到空内容恒空白。
+// viewer-shims.js 暴露原生 sessionStorage 专供这次性交接；主应用没有该属性，仍走
+// 正常 sessionStorage。
+function _vizPreviewSessionStorage() {
+  try {
+    if (typeof window !== 'undefined' && window.__utopiaRealSessionStorage) return window.__utopiaRealSessionStorage;
+  } catch (e) {}
+  try { return sessionStorage; } catch (e) { return null; }
+}
+
 function _vizPreviewStashPayload(payload) {
   const store = _vizPreviewRawStorage();
   if (!store) return '';
@@ -1298,7 +1294,7 @@ function openVizNewTab(vizId) {
   if (s) url += '&skin=' + encodeURIComponent(s);
 
   // ① 已有预览页（本次会话开过、窗口引用还在）：不再开标签页，直接把内容推过去。
-  // 只对主应用生效——查看器的 storage 是内存门面，交不出内容，保持原样另开。
+  // 只对主应用生效——查看器是只读产物，不持有可复用的预览窗引用，保持另开新标签页。
   const live = inMainApp ? _vizPreviewLiveWindow() : null;
   if (live) {
     try {
@@ -1319,10 +1315,15 @@ function openVizNewTab(vizId) {
   // 内容经 sessionStorage 交给同源预览页，在 sandbox iframe 内渲染。
   // 不要退回 Blob URL 直接打开：Blob 文档继承主站 origin，AI 生成的脚本
   // 将能读取 localStorage 明文密钥并调用全部 /api/*（XSS 提权链）。
+  const sessionStore = _vizPreviewSessionStorage();
+  if (!sessionStore) {
+    if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
+    return;
+  }
   try {
-    sessionStorage.setItem('phymathia_viz_preview', html);
-    sessionStorage.setItem('phymathia_viz_preview_owner', JSON.stringify(ownerInfo));
-    if (selCfg) sessionStorage.setItem('phymathia_viz_preview_selection', JSON.stringify(selCfg));
+    sessionStore.setItem('phymathia_viz_preview', html);
+    sessionStore.setItem('phymathia_viz_preview_owner', JSON.stringify(ownerInfo));
+    if (selCfg) sessionStore.setItem('phymathia_viz_preview_selection', JSON.stringify(selCfg));
   } catch (e) {
     if (typeof showToast === 'function') showToast('可视化内容过大，无法在新窗口打开');
     return;
@@ -1343,7 +1344,7 @@ function openVizNewTab(vizId) {
     : window.open(url, '_blank');
   if (win) _vizPreviewWin = win;
   if (!win) {
-    try { sessionStorage.removeItem('phymathia_viz_preview'); } catch (e2) {}
+    try { sessionStore.removeItem('phymathia_viz_preview'); } catch (e2) {}
     if (typeof showToast === 'function') showToast('浏览器拦截了弹出窗口，请允许弹窗后重试');
   }
 }

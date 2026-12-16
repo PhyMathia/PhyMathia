@@ -529,11 +529,33 @@ export function run() {
       ]) {
         if (!render.includes(needle)) throw new Error('render.js 缺划词宿主件：' + needle);
       }
+      // 2026-12-16：追问改问 Φ 助手，不再生成主画布追问分支
+      const followupAt = render.indexOf('function _vizSelRunFollowup');
+      const searchAt = render.indexOf('function _vizSelRunSearch');
+      const followupSrc = (followupAt >= 0 && searchAt > followupAt) ? render.slice(followupAt, searchAt) : '';
+      if (!followupSrc.includes('vizPhiAskSelection')) {
+        throw new Error('_vizSelRunFollowup 未改接本处可视化 Φ');
+      }
+      if (followupSrc.includes('askPhiAssistantWithText') || followupSrc.includes('startQuestionWorkflow')) {
+        throw new Error('_vizSelRunFollowup 不该再回落主页面 Φ 或生成主画布追问分支');
+      }
+      const infoAt = render.indexOf('function _vizSelIframeInfo');
+      const infoEnd = render.indexOf('function _vizSelToast', infoAt);
+      if (infoAt < 0 || infoEnd < infoAt || render.slice(infoAt, infoEnd).includes('.viz-iframe')) {
+        throw new Error('卡片 iframe 不该再接划词消息（只认可视化全屏）');
+      }
       const sanitizeAt = render.indexOf('const safe = _sanitizeVizHtml(htmlContent)');
       const injectAt = render.indexOf("_VIZ_SELECTION_BRIDGE + '</head>'");
       const injectBodyAt = render.indexOf("_VIZ_SELECTION_BRIDGE + '</body>'");
       if (sanitizeAt < 0 || injectAt < sanitizeAt || injectBodyAt < 0 || render.indexOf('finalHtml = safe + _VIZ_MATH_BRIDGE') < 0) {
         throw new Error('buildVizCard 未在 sanitize 后注入划词桥');
+      }
+      // 2026-12-16 用户拍板：主页面/节点全屏的可视化卡片不再提供划词——卡片挂载时剥桥
+      const mountAt = render.indexOf('function _vizMountSrcdoc');
+      const mountEnd = render.indexOf('function _initVizIframes', mountAt);
+      const mountSrc = (mountAt >= 0 && mountEnd > mountAt) ? render.slice(mountAt, mountEnd) : '';
+      if (!mountSrc.includes("split(_VIZ_SELECTION_BRIDGE).join('')")) {
+        throw new Error('卡片挂载未剥掉划词桥（主页面可视化卡片不该有划词）');
       }
       const bridgeSrc = read('viz-selection-bridge.js');
       for (const needle of [
@@ -543,9 +565,19 @@ export function run() {
       ]) {
         if (!bridgeSrc.includes(needle)) throw new Error('viz-selection-bridge.js 缺：' + needle);
       }
+      if (bridgeSrc.includes('data-route') || bridgeSrc.includes('pm-viz-sel-route')) {
+        throw new Error('划词桥不该再带「回答方式」（Φ 追问固定走答疑链）');
+      }
       const vizPhi = read('viz-phi.js');
       if (!vizPhi.includes('_VIZ_SELECTION_BRIDGE') || !vizPhi.includes('__pmVizSelectionBooted')) {
         throw new Error('viz-phi.js 剥桥/抽桥未纳入划词桥');
+      }
+      if (!vizPhi.includes('window.vizPhiAskSelection') || !vizPhi.includes('forceQa')) {
+        throw new Error('viz-phi.js 缺划词追问入口或固定答疑门');
+      }
+      if (render.includes('askPhiAssistantWithText') || read('harness.js').includes('askPhiAssistantWithText')
+        || read('harness-apply.js').includes('askPhiAssistantWithText')) {
+        throw new Error('主页面卡片已不做划词，不该保留主页面 Φ 回落入口 askPhiAssistantWithText');
       }
       if (!read('node-fs-edit.js').includes('strip(_VIZ_SELECTION_BRIDGE)')) {
         throw new Error('node-fs-edit.js 写回未剥划词桥');
@@ -558,21 +590,30 @@ export function run() {
       const previewJs = read('viz-preview-phi.js');
       for (const needle of [
         'previewSelectionCfg', 'phymathia-viz-sel-query', 'phymathia-viz-preview-action',
-        'phymathia-viz-preview-selection', 'phymathia_viz_preview_selection',
+        'phymathia-viz-preview-selection', 'phymathia_viz_preview_selection', 'vizPhiAskSelection',
       ]) {
         if (!previewJs.includes(needle)) throw new Error('viz-preview-phi.js 缺：' + needle);
+      }
+      // 预览页追问留在本页问常驻 Φ，只有查找转发回 opener
+      const previewFollowAt = previewJs.indexOf("if (d.action === 'followup')");
+      const previewSearchAt = previewJs.indexOf("if (d.action === 'search')", previewFollowAt);
+      if (previewFollowAt < 0 || previewSearchAt < 0) throw new Error('预览页划词动作分流缺失');
+      if (previewJs.slice(previewFollowAt, previewSearchAt).includes('opener.postMessage')) {
+        throw new Error('预览页追问不该再转发回主页面');
+      }
+      if (!previewJs.slice(previewSearchAt, previewSearchAt + 900).includes('opener.postMessage')) {
+        throw new Error('预览页查找转发丢失');
       }
       const bf = fs.readFileSync('scripts/build_frontend.mjs', 'utf8');
       if (!bf.includes("'viz-selection-bridge.js'")) throw new Error('构建未登记 viz-selection-bridge.js');
       if (!fs.readFileSync('scripts/build_viewer.mjs', 'utf8').includes("'viz-selection-bridge.js'")) {
         throw new Error('viewer 构建未登记 viz-selection-bridge.js');
       }
-      // 宿主配置行为：六项设置/位置/只读/按钮名单/默认问句/行数/回答方式
+      // 宿主配置行为：六项设置/位置/只读/按钮名单/默认问句/行数/Φ 发送链资格
       const K = [
         'phymathia_selection_assistant', 'phymathia_selection_scope_fullscreen',
         'phymathia_selection_scope_preview', 'phymathia_selection_actions',
         'phymathia_selection_question', 'phymathia_selection_quote_lines',
-        'phymathia_node_fs_followup_route', 'phymathia_followup_auto_route',
       ];
       const prev = {};
       const L = sandbox.localStorage;
@@ -580,42 +621,183 @@ export function run() {
       const realRO = sandbox.phyIsReadonly;
       try {
         sandbox.phyIsReadonly = () => false;
+        // 2026-12-16 用户拍板：主页面/节点全屏的可视化卡片不再提供划词，card 恒关
         let c = sandbox._vizSelectionHostConfig('card');
+        if (c.enabled || c.canFollow || c.canSearch || c.actions.followup || c.actions.copy || c.actions.search) {
+          throw new Error('主页面卡片作用域应恒关：' + JSON.stringify(c));
+        }
+        c = sandbox._vizSelectionHostConfig('fullscreen');
         if (!c.enabled || !c.actions.followup || !c.actions.copy || !c.actions.search) {
           throw new Error('默认配置应全开：' + JSON.stringify(c.actions));
         }
         if (c.defQ !== '请把这段再展开讲讲' || c.qLines !== 3) throw new Error('默认问句/行数不符');
-        if (c.route !== 'analysis') throw new Error('auto 关时 route 应降级 analysis，实际 ' + c.route);
+        if ('route' in c || 'auto' in c) throw new Error('划词追问已改问 Φ，配置不该再带回答方式');
+        if (!sandbox._vizSelectionHostConfig('preview').enabled) throw new Error('默认应开启预览页划词');
         L.setItem('phymathia_selection_assistant', '0');
-        if (sandbox._vizSelectionHostConfig('card').enabled) throw new Error('总开关关应关闭卡片');
+        if (sandbox._vizSelectionHostConfig('card').enabled) throw new Error('总开关关时卡片也应关');
         if (sandbox._vizSelectionHostConfig('fullscreen').enabled) throw new Error('总开关关应关闭全屏');
         if (sandbox._vizSelectionHostConfig('preview').enabled) throw new Error('总开关关应关闭预览');
         L.setItem('phymathia_selection_assistant', '1');
         L.setItem('phymathia_selection_scope_fullscreen', '0');
         L.setItem('phymathia_selection_scope_preview', '0');
-        if (!sandbox._vizSelectionHostConfig('card').enabled) throw new Error('位置关不应影响卡片');
         if (sandbox._vizSelectionHostConfig('fullscreen').enabled) throw new Error('全屏位置关应关闭全屏');
         if (sandbox._vizSelectionHostConfig('preview').enabled) throw new Error('预览位置关应关闭预览');
+        if (sandbox._vizSelectionHostConfig('card').enabled) throw new Error('卡片不受位置开关影响，恒关');
         L.setItem('phymathia_selection_actions', 'copy,search');
         L.setItem('phymathia_selection_question', '这段是什么意思');
         L.setItem('phymathia_selection_quote_lines', '5');
-        L.setItem('phymathia_node_fs_followup_route', 'direct');
-        c = sandbox._vizSelectionHostConfig('card');
+        c = sandbox._vizSelectionHostConfig('fullscreen');
         if (c.actions.followup || !c.actions.copy || !c.actions.search) throw new Error('按钮名单未生效');
-        if (c.defQ !== '这段是什么意思' || c.qLines !== 5 || c.route !== 'direct') {
-          throw new Error('问句/行数/回答方式未生效：' + JSON.stringify(c));
+        if (c.defQ !== '这段是什么意思' || c.qLines !== 5) {
+          throw new Error('问句/行数未生效：' + JSON.stringify(c));
         }
-        L.setItem('phymathia_node_fs_followup_route', 'auto');
-        L.setItem('phymathia_followup_auto_route', '1');
-        if (sandbox._vizSelectionHostConfig('card').route !== 'auto') throw new Error('auto 开时 route 应为 auto');
+        // 追问资格只看本处常驻可视化 Φ（查看器/单文件没有 vizPhiAskSelection → 只留复制）
+        sandbox.window.vizPhiAskSelection = null;
+        if (sandbox._vizSelectionHostConfig('fullscreen').canFollow) throw new Error('缺可视化 Φ 时 canFollow 应为 false');
+        sandbox.window.vizPhiAskSelection = () => 'ok';
+        if (!sandbox._vizSelectionHostConfig('fullscreen').canFollow) throw new Error('有可视化 Φ 时 canFollow 应为 true');
         sandbox.phyIsReadonly = () => true;
-        c = sandbox._vizSelectionHostConfig('card');
+        c = sandbox._vizSelectionHostConfig('fullscreen');
         if (!c.readonly || c.canFollow) throw new Error('只读时 canFollow 应为 false');
       } finally {
         sandbox.phyIsReadonly = realRO;
+        sandbox.window.vizPhiAskSelection = () => 'unavailable';
         for (const k of K) {
           if (prev[k] == null) L.removeItem(k); else L.setItem(k, prev[k]);
         }
+      }
+      return true;
+    });
+
+    // 2026-12-16：划词追问问本处可视化 Φ——可视化全屏常驻 Φ / 忙碌与只读门控 / 不回落主页面
+    check('viz-selection：追问路由到可视化 Φ（全屏常驻 Φ、忙碌/只读/关闭门控、不回落主页面不建画布分支）', () => {
+      const calls = [];
+      sandbox.window.vizPhiAskSelection = (iframe, text) => { calls.push(['viz', iframe && iframe.id, text]); return 'ok'; };
+      sandbox.window.startQuestionWorkflow = (text) => { calls.push(['branch', text]); };
+      const baseCfg = { enabled: true, readonly: false, actions: { followup: true, copy: true, search: true }, canFollow: true };
+      const fullText = '请把这段再展开讲讲\n\n【聚焦选段】\n> 速度 v = 2 m/s';
+      try {
+        // ① 可视化全屏：问本处常驻可视化 Φ
+        sandbox._vizSelRunFollowup({ scope: 'fullscreen', vizId: 'v1', iframe: { id: 'vizFullscreenIframe' } }, fullText, baseCfg);
+        if (calls.length !== 1 || calls[0][0] !== 'viz' || calls[0][1] !== 'vizFullscreenIframe' || calls[0][2] !== fullText) {
+          throw new Error('本处可视化 Φ 未接住追问：' + JSON.stringify(calls));
+        }
+        // ② Φ 未就绪（unavailable）：只提示，不回落主页面 Φ 面板、不建分支
+        calls.length = 0;
+        sandbox.window.vizPhiAskSelection = () => 'unavailable';
+        sandbox._vizSelRunFollowup({ scope: 'fullscreen', iframe: { id: 'f' } }, fullText, baseCfg);
+        if (calls.length) throw new Error('Φ 不可用时不该回落主页面或建分支：' + JSON.stringify(calls));
+        // ③ 忙碌：只提示，不重发、不建分支
+        calls.length = 0;
+        sandbox.window.vizPhiAskSelection = () => 'busy';
+        sandbox._vizSelRunFollowup({ scope: 'fullscreen', iframe: { id: 'f' } }, fullText, baseCfg);
+        if (calls.length) throw new Error('Φ 忙碌时不该再发：' + JSON.stringify(calls));
+        // ④ 只读 / 关闭 / 按钮关 / 无资格：一个都不调
+        calls.length = 0;
+        sandbox.window.vizPhiAskSelection = (iframe, text) => { calls.push(['viz', text]); return 'ok'; };
+        sandbox._vizSelRunFollowup({ iframe: {} }, fullText, Object.assign({}, baseCfg, { readonly: true }));
+        sandbox._vizSelRunFollowup({ iframe: {} }, fullText, Object.assign({}, baseCfg, { enabled: false }));
+        sandbox._vizSelRunFollowup({ iframe: {} }, fullText, Object.assign({}, baseCfg, { actions: { followup: false }, canFollow: true }));
+        sandbox._vizSelRunFollowup({ iframe: {} }, fullText, Object.assign({}, baseCfg, { canFollow: false }));
+        if (calls.length) throw new Error('只读/关闭/无资格时不该发送：' + JSON.stringify(calls));
+        if (calls.some((x) => x[0] === 'branch')) throw new Error('不该再生成主画布追问分支');
+      } finally {
+        sandbox.window.vizPhiAskSelection = () => 'unavailable';
+        sandbox.window.startQuestionWorkflow = () => {};
+      }
+      return true;
+    });
+
+    // 2026-12-16：查看器/单文件导出页专项（619）＋查看器新窗口空白修复（618）
+    check('viz-selection：查看器/单文件导出页降级（无追问链只留复制/查找）与 618 真实 sessionStorage 交接', () => {
+      const shims = read('viewer-shims.js');
+      for (const needle of ['__utopiaRealSessionStorage', 'window.sessionStorage', 'realSession']) {
+        if (!shims.includes(needle)) throw new Error('viewer-shims.js 缺：' + needle);
+      }
+      const render = read('render.js');
+      const helperAt = render.indexOf('function _vizPreviewSessionStorage');
+      if (helperAt < 0 || !render.slice(helperAt, helperAt + 600).includes('window.__utopiaRealSessionStorage')) {
+        throw new Error('render.js 缺 _vizPreviewSessionStorage（查看器原生 sessionStorage 交接口）');
+      }
+      const openAt = render.indexOf('function openVizNewTab');
+      const openEnd = render.indexOf('function _decodeMathEntities', openAt);
+      const openSrc = (openAt >= 0 && openEnd > openAt) ? render.slice(openAt, openEnd) : '';
+      if (!openSrc.includes('_vizPreviewSessionStorage()')) {
+        throw new Error('openVizNewTab 未走 _vizPreviewSessionStorage');
+      }
+      if (openSrc.includes("sessionStorage.setItem('phymathia_viz_preview'")) {
+        throw new Error('openVizNewTab 仍直写 sessionStorage（查看器内存门面会把内容吞掉 → 空白预览）');
+      }
+      for (const key of ['phymathia_viz_preview', 'phymathia_viz_preview_owner', 'phymathia_viz_preview_selection']) {
+        if (!openSrc.includes("sessionStore.setItem('" + key + "'")) {
+          throw new Error('openVizNewTab 未把 ' + key + ' 写进交接存储');
+        }
+      }
+      // 618 行为：优先原生 sessionStorage；没有该属性时回退普通 sessionStorage
+      const fakeStore = { setItem() {}, removeItem() {} };
+      const prevReal = sandbox.window.__utopiaRealSessionStorage;
+      try {
+        sandbox.window.__utopiaRealSessionStorage = fakeStore;
+        if (sandbox._vizPreviewSessionStorage() !== fakeStore) {
+          throw new Error('_vizPreviewSessionStorage 未优先返回查看器原生 sessionStorage');
+        }
+        sandbox.window.__utopiaRealSessionStorage = null;
+        if (sandbox._vizPreviewSessionStorage() === fakeStore) {
+          throw new Error('_vizPreviewSessionStorage 回退路径失效');
+        }
+      } finally {
+        sandbox.window.__utopiaRealSessionStorage = prevReal;
+      }
+      // 查看器/单文件导出页不含可视化 Φ 与主应用发送链 → 追问能力位降级，复制/查找保留
+      const bv = fs.readFileSync('scripts/build_viewer.mjs', 'utf8');
+      if (/['"]viz-phi\.js['"]/.test(bv) || /['"]harness\.js['"]/.test(bv)) {
+        throw new Error('查看器构建不该载入 viz-phi.js/harness.js（只读产物）');
+      }
+      if (!bv.includes("'viewer-shims.js'") || !bv.includes("'viz-selection-bridge.js'") || !bv.includes("'render.js'")) {
+        throw new Error('查看器构建缺 shims/划词桥/渲染宿主件');
+      }
+      const viewerJs = fs.readFileSync('src/static/dist/viewer.js', 'utf8');
+      if (viewerJs.includes('viz-phi-assist') || viewerJs.includes('viz-phi-panel')) {
+        throw new Error('viewer.js 混进了可视化 Φ 面板（查看器应只靠能力位降级）');
+      }
+      for (const needle of ['__pmVizSelectionBooted', 'phymathia-viz-sel-query', 'phymathia-viz-sel-cfg']) {
+        if (!viewerJs.includes(needle)) throw new Error('viewer.js 缺划词桥/宿主件：' + needle);
+      }
+      // 单文件导出页以内联 viewer.html 为模板 → 与查看器同一份 viewer.js 降级口径
+      const uh = read('utopia-html.js');
+      if (!uh.includes("fetch('/viewer.html'")) throw new Error('单文件导出页未复用 viewer.html 模板');
+      const vhtml = fs.readFileSync('src/static/viewer.html', 'utf8');
+      for (const needle of ['graphSearchPanel', 'graphSearchInput']) {
+        if (!vhtml.includes(needle)) throw new Error('查看器/单文件页缺画布查找面板：' + needle);
+      }
+      // 行为：模拟查看器/单文件（无 vizPhiAskSelection）——追问隐藏，复制与查找仍可用
+      const L = sandbox.localStorage;
+      const K = ['phymathia_selection_assistant', 'phymathia_selection_scope_fullscreen', 'phymathia_selection_actions'];
+      const prev = {};
+      for (const k of K) { prev[k] = L.getItem(k); L.removeItem(k); }
+      const prevPhi = sandbox.window.vizPhiAskSelection;
+      const prevRo = sandbox.phyIsReadonly;
+      try {
+        sandbox.window.vizPhiAskSelection = null;
+        sandbox.phyIsReadonly = () => false;
+        const c = sandbox._vizSelectionHostConfig('fullscreen');
+        if (!c.enabled || c.canFollow !== false) throw new Error('查看器场景 canFollow 应为 false：' + JSON.stringify(c));
+        if (!c.actions.copy || !c.canSearch) throw new Error('查看器场景复制/查找应保留：' + JSON.stringify(c));
+        // 桥按钮渲染口径：followup 受 canFollow 门控，copy 不受，search 受 canSearch 门控
+        const bridge = read('viz-selection-bridge.js');
+        const btnAt = bridge.indexOf('function buttonsHtml()');
+        const btnSrc = bridge.slice(btnAt, btnAt + 700);
+        if (!btnSrc.includes('!CFG.readonly&&actOn("followup")&&CFG.canFollow!==false')) {
+          throw new Error('桥追问按钮未受 canFollow 门控');
+        }
+        if (!btnSrc.includes('actOn("copy")') || !btnSrc.includes('actOn("search")&&CFG.canSearch!==false')) {
+          throw new Error('桥复制/查找按钮门控口径不符');
+        }
+        if (!bridge.includes('addEventListener("copy"')) throw new Error('桥缺复制拦截（公式转 LaTeX）');
+      } finally {
+        sandbox.window.vizPhiAskSelection = prevPhi;
+        sandbox.phyIsReadonly = prevRo;
+        for (const k of K) { if (prev[k] == null) L.removeItem(k); else L.setItem(k, prev[k]); }
       }
       return true;
     });

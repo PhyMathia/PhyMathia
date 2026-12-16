@@ -16,6 +16,8 @@ window.__UTOPIA__ = {
 // 实现：把 window.localStorage 换成内存门面——读得到本页自己的写，关掉页面即消失，绝不落盘。
 (function () {
   var real = window.localStorage;
+  var realSession = null;
+  try { realSession = window.sessionStorage; } catch (e) { realSession = null; }
   var mem = {};
   var facade = {
     get length() { return Object.keys(mem).length; },
@@ -27,6 +29,11 @@ window.__UTOPIA__ = {
   };
   window.__utopiaMemoryStorage = mem;
   window.__utopiaRealLocalStorage = real;   // 诊断用：断言"真实存储零污染"
+  // 618（2026-12-16）：查看器里点可视化「新窗口」要把内容交给同源预览页——新标签页
+  // 克隆的是真实 sessionStorage，内存门面写进去到不了那边（预览页恒空白）。这里
+  // 留出原生 sessionStorage 引用专供这次性交接（每标签页临时、不落盘）；其余代码
+  // 仍只看到内存门面，localStorage 零写入护栏不变。
+  window.__utopiaRealSessionStorage = realSession;
   try {
     Object.defineProperty(window, 'localStorage', { configurable: true, get: function () { return facade; } });
     Object.defineProperty(window, 'sessionStorage', { configurable: true, get: function () { return facade; } });

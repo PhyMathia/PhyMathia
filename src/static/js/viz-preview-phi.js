@@ -426,9 +426,11 @@
     }
   } catch (e) { previewOwner = null; }
 
-  // ===== 第 4 期（2026-12-16）：划词助手（预览窗内桥 → 预览页应答/转发 → 主应用执行） =====
+  // ===== 第 4 期（2026-12-16）：划词助手（预览窗内桥 → 预览页应答 / 本页 Φ / 转发查找） =====
   // 预览窗读不到按账号隔离的 localStorage：初始配置由主应用随令牌/交接消息带过来；
-  // 设置页改动后主应用也会实时推最新配置过来。没有主应用/opener 时安全降级为只复制。
+  // 设置页改动后主应用也会实时推最新配置过来。
+  // 2026-12-16 口径：追问留在本页问常驻可视化 Φ（vizPhiAskSelection），不转发回主页面；
+  // 只有「查找」还转发给 opener（查找面板在主应用/查看器里）。opener 不在时复制照常可用。
   let previewSelection = null;
   try {
     if (window.__VIZ_PREVIEW_PAYLOAD_SELECTION && typeof window.__VIZ_PREVIEW_PAYLOAD_SELECTION === 'object') {
@@ -443,8 +445,6 @@
     const def = {
       enabled: true,
       readonly: false,
-      route: 'analysis',
-      auto: false,
       actions: { followup: true, copy: true, search: true },
       defQ: '请把这段再展开讲讲',
       qLines: 3,
@@ -456,8 +456,6 @@
     return {
       enabled: src.enabled !== false,
       readonly: src.readonly === true,
-      route: (src.route === 'direct' || src.route === 'analysis' || src.route === 'auto') ? src.route : def.route,
-      auto: src.auto === true,
       actions: {
         followup: acts.followup !== false,
         copy: acts.copy !== false,
@@ -477,15 +475,15 @@
   function previewSelectionCfg() {
     const sel = previewNormalizeSelection(previewSelection);
     const opener = previewHasOpener();
+    const localPhi = typeof window.vizPhiAskSelection === 'function';
     return {
       enabled: !!sel.enabled,
       readonly: !!sel.readonly,
-      route: sel.route,
-      auto: !!sel.auto,
       actions: { followup: sel.actions.followup, copy: sel.actions.copy, search: sel.actions.search },
       defQ: sel.defQ,
       qLines: sel.qLines,
-      canFollow: !sel.readonly && sel.actions.followup && sel.canFollow && opener,
+      // 追问问本页常驻可视化 Φ：不依赖 opener；查找仍要 opener 的搜索面板。
+      canFollow: !sel.readonly && sel.actions.followup && sel.canFollow && localPhi,
       canSearch: sel.actions.search && sel.canSearch && opener,
     };
   }
@@ -507,7 +505,18 @@
       return;
     }
     if (d.type === 'phymathia-viz-sel-action') {
-      if (d.action === 'followup' || d.action === 'search') {
+      if (d.action === 'followup') {
+        // 2026-12-16：追问留在本页问常驻可视化 Φ，不转回主页面（opener 关了也能问）。
+        if (typeof window.vizPhiAskSelection === 'function') {
+          const r = window.vizPhiAskSelection(frame, String(d.text || ''));
+          if (r === 'busy' && typeof window.showToast === 'function') window.showToast('Φ 正在回答上一条，请稍候');
+          else if (r === 'unavailable' && typeof window.showToast === 'function') window.showToast('可视化助手未就绪');
+        } else if (typeof window.showToast === 'function') {
+          window.showToast('可视化助手未就绪');
+        }
+        return;
+      }
+      if (d.action === 'search') {
         const opener = window.opener;
         if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
           if (typeof window.showToast === 'function') window.showToast('主页面已关闭，预览页只能复制选段');
@@ -516,9 +525,8 @@
         try {
           opener.postMessage({
             type: 'phymathia-viz-preview-action',
-            action: d.action,
+            action: 'search',
             text: String(d.text || ''),
-            route: String(d.route || ''),
             owner: previewOwner,
           }, location.origin);
         } catch (err2) {

@@ -2484,13 +2484,15 @@ async function _vizPhiSubmit(mount) {
 }
 
 // 意图分发：fix → 严格 html 槽改图；qa → agent 槽答疑。截图附件由 run 下传给两条链。
-async function _vizPhiRun(st, text, shots) {
+// opts.forceQa（划词追问）：跳过意图规则与分类调用，固定走答疑链——引文里出现
+// 「颜色/位置/调整」等词不该把一次提问变成改图指令。
+async function _vizPhiRun(st, text, shots, opts) {
   if (!st || st.pending) return;
   st.pending = true;
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
-    let intent = vizPhiIntent(text);
+    let intent = (opts && opts.forceQa) ? 'qa' : vizPhiIntent(text);
     if (!intent) intent = await _vizPhiClassifyIntent(text);
     if (intent === 'fix') {
       await _vizPhiFix(st, text, shots);
@@ -2510,6 +2512,44 @@ async function _vizPhiRun(st, text, shots) {
     if (st.petMode === 'working') _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     _vizPhiRenderAll(st);
   }
+}
+
+// ===== 划词追问（2026-12-16）=====
+// viz iframe 划词浮条「追问」→ 问本处常驻可视化 Φ（可视化全屏/预览页；主页面卡片
+// 2026-12-16 用户拍板不再提供划词），不再生成主画布追问分支。返回
+// 'ok' | 'busy' | 'readonly' | 'unavailable'：
+//   - 'unavailable'：助手未就绪（或旧调用方传入卡片作用域），由宿主提示不可用；
+//   - 'busy'：这只 Φ 正在回答上一条，不排队不丢弃，由宿主提示稍候。
+// 只走答疑链（forceQa），不改图；消息正文就是宿主拼好的「问句 + 【聚焦选段】」。
+function _vizPhiAskSelection(iframe, text) {
+  const q = String(text || '').trim();
+  if (!q) return 'unavailable';
+  if (typeof phyIsReadonly === 'function' && phyIsReadonly()) {
+    if (typeof phyReadonlyBlock === 'function') phyReadonlyBlock('在可视化助手里提问');
+    return 'readonly';
+  }
+  const ctx = _vizPhiContextForIframe(iframe);
+  if (!ctx || !ctx.vizId) return 'unavailable';
+  if (ctx.scope === 'card' && !_vizPhiCardScopeAllowed()) return 'unavailable';
+  const st = _vizPhiState(ctx.vizId);
+  if (st.pending) return 'busy';
+  const mount = _vizPhiEnsureMount(ctx);
+  if (!mount) return 'unavailable';
+  mount.iframe = iframe;
+  const ui = _vizPhiUiSlot(st, ctx.scope);
+  if (ui.collapsed) {
+    ui.collapsed = false;
+    _vizPhiSaveState(st);
+    _vizPhiApplyCollapse(mount, ui);
+    _vizPhiPlaceMount(mount);
+  }
+  _vizPhiActiveMount = mount;
+  st.messages.push(_vizPhiUserMessage(st, q, 'qa', []));
+  while (st.messages.length > VIZ_PHI_MAX_MESSAGES) st.messages.shift();
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+  _vizPhiRun(st, q, [], { forceQa: true });
+  return 'ok';
 }
 
 // 错误卡「帮我修」直通车：等于发一句“修一下这些报错”。
@@ -2877,6 +2917,7 @@ window.vizPhiSyncMounts = vizPhiSyncMounts;
 window.vizPhiMountWithin = vizPhiMountWithin;
 window.vizPhiFullscreenOpened = vizPhiFullscreenOpened;
 window.vizPhiClosePanel = vizPhiClosePanel;
+window.vizPhiAskSelection = _vizPhiAskSelection;
 
 // 2026-12-14：新窗口单实例复用会在这个窗口里换一张可视化。Φ 的会话/元素标签按
 // vizId 存（预览页恒为 viz_preview），换图后旧选择器不再属于新页面——清状态、
