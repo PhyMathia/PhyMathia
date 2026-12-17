@@ -12,5 +12,6 @@ rapidocr-onnxruntime>=1.3,<2
 pypdfium2>=4,<5
 # 本地 embedding 模型（models/bge-small-zh-v1.5，ONNX）推理依赖。缺任何一个都只会
 # 静默降级（向量证据关闭、大陆投影退回纯词面口径），启动脚本按本文件建环境，必须显式声明
+numpy>=1.26,<3
 onnxruntime>=1.20,<2
 tokenizers>=0.20,<1

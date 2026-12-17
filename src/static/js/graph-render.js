@@ -1473,19 +1473,23 @@ function _renderNodeHtml(node, messages, state) {
   if (node.kind === 'human_note') return _renderHumanNoteNodeHtml(node, state);
   if (node.kind === 'ai_eval') return _renderAiEvalNodeHtml(node, state);
   const message = messages[node.messageIndex];
-  const baseClass = 'graph-node graph-node-' + node.kind;
+  const _safeToken = v => String(v || '').replace(/[^A-Za-z0-9_-]/g, '');
+  const _safeNum = v => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+  const baseClass = 'graph-node graph-node-' + _safeToken(node.kind);
   const attr = _nodeAttribute(node);
-  const attrClass = ' graph-attr-' + attr.key;
-  const modClass = node.moduleKey ? ' graph-node-module graph-module-' + node.moduleKey : '';
+  const attrClass = ' graph-attr-' + _safeToken(attr.key);
+  const modClass = node.moduleKey ? ' graph-node-module graph-module-' + _safeToken(node.moduleKey) : '';
   const rootClass = node.isRoot ? ' graph-node-root' : '';
   const branchClass = node.isBranch ? ' graph-node-branch' : '';
   const selectedClass = graphView.selectedNodeIds.has(node.id) ? ' selected' : '';
   const dimmedClass = node.hidden ? ' dimmed' : '';
   const minimizedClass = node.minimized ? ' minimized' : '';
   const resizedClass = node.customHeight ? ' resized' : '';
-  const customWidth = node.customWidth ? 'width:' + node.customWidth + 'px !important;min-width:' + node.customWidth + 'px !important;max-width:' + node.customWidth + 'px !important;' : '';
-  const customHeight = node.customHeight
-    ? 'min-height:' + node.customHeight + 'px !important;height:' + node.customHeight + 'px !important;'
+  const cw = _safeNum(node.customWidth);
+  const ch = _safeNum(node.customHeight);
+  const customWidth = cw > 0 ? 'width:' + cw + 'px !important;min-width:' + cw + 'px !important;max-width:' + cw + 'px !important;' : '';
+  const customHeight = ch > 0
+    ? 'min-height:' + ch + 'px !important;height:' + ch + 'px !important;'
     : '';
   const badge = node.isRoot ? '核心问题' : (node.isBranch ? '延伸追问' : (node.kind === 'answer' ? (node.manual ? '我的回答' : (node.socraticMeta ? '苏格拉底反馈' : '问题分析')) : ''));
   const badgeHtml = badge ? '<span class="graph-node-badge">' + escapeHtml(badge) + '</span>' : '';
@@ -1587,10 +1591,11 @@ function _renderNodeHtml(node, messages, state) {
   const labelHtml = (node.kind === 'user' && node.messageIndex < 0)
     ? '<textarea class="graph-custom-question-input" rows="2" placeholder="输入问题..." data-act="content-edit" data-node-id="' + escapeHtml(node.id) + '">' + escapeHtml(label) + '</textarea>'
     : (expanded ? '' : '<div class="graph-node-label">' + escapeHtml(node.kind === 'answer' && typeof _graphFormulaDelimit === 'function' ? _graphFormulaDelimit(label) : label) + '</div>');
-  return '<div class="' + baseClass + modClass + attrClass + rootClass + branchClass + selectedClass + dimmedClass + minimizedClass + resizedClass + pendingClass + '" data-node-id="' + escapeHtml(node.id) + '" style="transform:translate(' + node.x + 'px,' + node.y + 'px);--node-attr:' + attr.color + ';' + sizeStyle + '">'
+  const safeColor = escapeHtml(attr.color);
+  return '<div class="' + baseClass + modClass + attrClass + rootClass + branchClass + selectedClass + dimmedClass + minimizedClass + resizedClass + pendingClass + '" data-node-id="' + escapeHtml(node.id) + '" style="transform:translate(' + _safeNum(node.x) + 'px,' + _safeNum(node.y) + 'px);--node-attr:' + safeColor + ';' + sizeStyle + '">'
     + inputHtml
     + '<div class="graph-node-main">'
-    + '<div class="graph-node-header"><span class="graph-node-attribute" style="color:' + attr.color + ';border-color:' + attr.color + ';">' + escapeHtml(attr.label) + '</span>' + badgeHtml + unreadHtml + subHtml + statusHtml + minimizeToggle + editBtn + fsBtnsHtml + quickConnectBtn + deleteBtn + '</div>'
+    + '<div class="graph-node-header"><span class="graph-node-attribute" style="color:' + safeColor + ';border-color:' + safeColor + ';">' + escapeHtml(attr.label) + '</span>' + badgeHtml + unreadHtml + subHtml + statusHtml + minimizeToggle + editBtn + fsBtnsHtml + quickConnectBtn + deleteBtn + '</div>'
     + labelHtml
     + (skipBody ? _minimizedBodyHtml() : (body ? '<div class="graph-node-full-content">' + body + '</div>' : ''))
     + skillChipHtml
@@ -2050,13 +2055,13 @@ function _redrawEdges() {
       const textW = Array.from(label).length * 12 + 16;
       labelHtml = '<g class="graph-edge-link-label-group" data-edge-key="' + _edgeKey(edge) + '">'
         + '<rect class="graph-edge-link-bg" x="' + (mx - textW / 2).toFixed(1) + '" y="' + (my - 15.5).toFixed(1) + '" width="' + textW.toFixed(1) + '" height="17" rx="8.5"></rect>'
-        + '<text class="graph-edge-label graph-edge-link-label" x="' + mx.toFixed(1) + '" y="' + (my - 2.5).toFixed(1) + '" text-anchor="middle" data-edge-key="' + _edgeKey(edge) + '">' + escapeHtml(label) + '</text>'
+        + '<text class="graph-edge-label graph-edge-link-label" x="' + mx.toFixed(1) + '" y="' + (my - 2.5).toFixed(1) + '" text-anchor="middle" data-edge-key="' + escapeHtml(_edgeKey(edge)) + '">' + escapeHtml(label) + '</text>'
         + '</g>';
     }
     const hintHtml = label && !isLink
       ? '<title>' + escapeHtml(label) + '</title>'
       : '';
-    return '<g class="' + cls + '" data-edge-key="' + _edgeKey(edge) + '" title="双击删除连线">'
+    return '<g class="' + cls + '" data-edge-key="' + escapeHtml(_edgeKey(edge)) + '" title="双击删除连线">'
       + hitHtml
       + '<path d="' + d + '"' + markerStart + markerEnd + '></path>'
       + labelHtml
@@ -2127,6 +2132,8 @@ function _refreshEdgeGeometry(edgeKeys) {
   // 曲线编辑手柄也依赖端点坐标，走全量保证 guides/knobs 一起更新
   if (graphView.edgeCurveEditKey && keySet.has(graphView.edgeCurveEditKey)) return false;
   const innerRect = graphInner.getBoundingClientRect();
+  // 读写分离：先集中读取端口几何，再统一写入 SVG 属性，避免拖拽期读写交错触发强制重排
+  const updates = [];
   for (const edge of graphView.edges) {
     const key = _edgeKey(edge);
     if (!keySet.has(key)) continue;
@@ -2135,7 +2142,7 @@ function _refreshEdgeGeometry(edgeKeys) {
     if (!a || !b) continue;
     let entry = cache.edges.get(key);
     if (!entry || !entry.g || !entry.g.isConnected) {
-      const g = graphEdgeLayer.querySelector('[data-edge-key="' + key + '"]');
+      const g = graphEdgeLayer.querySelector('[data-edge-key="' + CSS.escape(key) + '"]');
       if (!g) return false;
       entry = {
         g,
@@ -2150,17 +2157,24 @@ function _refreshEdgeGeometry(edgeKeys) {
     const p2 = _portAnchor(b, _graphPortEl(edge.to, edge.toPort), false, innerRect);
     const cp = _linkEdgeControlPoints(p1, p2, edge);
     const d = _edgePathD(p1, p2, cp);
-    if (entry.path) entry.path.setAttribute('d', d);
-    if (entry.hit) entry.hit.setAttribute('d', d);
+    let labelGeom = null;
     if (entry.labelBg && entry.labelText) {
       const label = (edge.relation || edge.label || '').toString().trim();
       const mx = (p1.x + 3 * cp.c1x + 3 * cp.c2x + p2.x) / 8;
       const my = (p1.y + 3 * cp.c1y + 3 * cp.c2y + p2.y) / 8;
       const textW = Array.from(label).length * 12 + 16;
-      entry.labelBg.setAttribute('x', (mx - textW / 2).toFixed(1));
-      entry.labelBg.setAttribute('y', (my - 15.5).toFixed(1));
-      entry.labelText.setAttribute('x', mx.toFixed(1));
-      entry.labelText.setAttribute('y', (my - 2.5).toFixed(1));
+      labelGeom = { bgX: (mx - textW / 2).toFixed(1), bgY: (my - 15.5).toFixed(1), tx: mx.toFixed(1), ty: (my - 2.5).toFixed(1) };
+    }
+    updates.push({ entry, d, labelGeom });
+  }
+  for (const u of updates) {
+    if (u.entry.path) u.entry.path.setAttribute('d', u.d);
+    if (u.entry.hit) u.entry.hit.setAttribute('d', u.d);
+    if (u.labelGeom) {
+      u.entry.labelBg.setAttribute('x', u.labelGeom.bgX);
+      u.entry.labelBg.setAttribute('y', u.labelGeom.bgY);
+      u.entry.labelText.setAttribute('x', u.labelGeom.tx);
+      u.entry.labelText.setAttribute('y', u.labelGeom.ty);
     }
   }
   return true;

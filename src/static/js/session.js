@@ -493,7 +493,10 @@
     // 定期自动同步（每 15 秒）：推送当前消息 + 全量拉取 + 刷新界面
     // （根治跨标签页/服务端变化时"要刷新才出现"的问题）。
     // 抽成具名函数：冒烟直接调 _periodicSyncTick() 驱动轮询拍（T203）。
+    let _periodicSyncInFlight = false;
     async function _periodicSyncTick() {
+      if (_periodicSyncInFlight) return;
+      _periodicSyncInFlight = true;
       try {
         // T271：删除进行中整拍让位——推送会把当前画布的旧内容写回（若删的就是
         // 它，服务端闸门虽能拦，本地却会白写一轮），拉取的旧快照同理
@@ -534,9 +537,16 @@
         }
       } catch (e) {
         console.warn('[Storage] Periodic sync failed:', e);
+      } finally {
+        _periodicSyncInFlight = false;
       }
     }
-    setInterval(_periodicSyncTick, 15000);
+    (function _schedulePeriodicSync() {
+      setTimeout(async () => {
+        if (!document.hidden) await _periodicSyncTick();
+        _schedulePeriodicSync();
+      }, 15000);
+    })();
 
     // 页面关闭前保护
     // 注意：同步 XHR 在 Chrome 88+ 的卸载阶段会被丢弃，改用 sendBeacon

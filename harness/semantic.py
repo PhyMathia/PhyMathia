@@ -49,6 +49,7 @@ _RECIPE_MIN_SCORE = 0.45        # 配方重排的门槛更高：只有强相关�
 _RECIPE_PROMOTE = 8             # 相关度优先的名额上限（其余保序跟在后面）
 
 # 进程内索引缓存：外层键＝账号 id，桶按内容签名失效（见模块 docstring）
+_INDEX_CACHE_MAX_ACCOUNTS = 32
 _INDEX_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
@@ -57,11 +58,16 @@ def _enabled() -> bool:
 
 
 def _bucket(account: str) -> Dict[str, Any]:
-    key = str(account or "default")
+    raw = str(account or "default").strip()
+    key = raw if (raw and len(raw) <= 64 and all(c.isalnum() or c in "_-" for c in raw)) else "default"
     bucket = _INDEX_CACHE.get(key)
     if bucket is None:
+        if len(_INDEX_CACHE) >= _INDEX_CACHE_MAX_ACCOUNTS:
+            _INDEX_CACHE.pop(next(iter(_INDEX_CACHE)))
         bucket = {}
         _INDEX_CACHE[key] = bucket
+    else:
+        _INDEX_CACHE[key] = _INDEX_CACHE.pop(key)
     return bucket
 
 

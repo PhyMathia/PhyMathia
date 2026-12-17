@@ -366,9 +366,11 @@
       if (window.marked && typeof window.marked.parse === 'function') html = window.marked.parse(source);
     } catch (e) { html = source; }
     try {
-      if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') html = window.DOMPurify.sanitize(html);
-    } catch (e) { /* 消毒器缺席：保留 marked 输出，文本来源是模型回答 */ }
-    return html;
+      if (window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+        return window.DOMPurify.sanitize(html);
+      }
+    } catch (e) { /* fall through to fail-closed plain text */ }
+    return '<pre>' + String(source).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') + '</pre>';
   };
 
   window.renderMath = function (el) {

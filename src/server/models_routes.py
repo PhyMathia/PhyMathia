@@ -798,7 +798,8 @@ async def api_models_chat(request: Request):
                                         f"AI proxy: 上游返回了无法解析的 SSE 帧 "
                                         f"provider={provider} model={model_name} "
                                         f"data={data_str[:80]!r} error={type(e).__name__}")
-                    await gen_task.append_frame(line + "\n\n")
+                    if not await gen_task.append_frame(line + "\n\n"):
+                        break
                 if bad_frame_count > 1:
                     logger.warning(f"AI proxy stream: 本次流共 {bad_frame_count} 个坏帧 "
                                    f"provider={provider} model={model_name}")
@@ -1092,11 +1093,24 @@ def _read_models_auth(account: str) -> dict:
 
 def _write_models_auth(account: str, model_keys: dict, group_keys: dict) -> None:
     path = _models_auth_path(account)
-    accounts._write_json(path, {"modelKeys": model_keys, "groupKeys": group_keys})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = json.dumps({"modelKeys": model_keys, "groupKeys": group_keys}, ensure_ascii=False, indent=2).encode("utf-8")
+    tmp_path = path.parent / f".{path.name}.{uuid.uuid4().hex}.tmp"
+    fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
-        os.chmod(path, 0o600)  # 密钥文件只许本用户读；Windows 上近似 no-op，失败不致命
-    except OSError:
-        pass
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(raw)
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _split_model_keys(clean_models: list) -> dict:

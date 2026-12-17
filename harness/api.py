@@ -182,11 +182,17 @@ def _usage_entry(payload: dict, result: dict, t0: float, endpoint: str) -> dict:
     }
 
 
+def _clamp_retries(value: Any, default: int = 2) -> int:
+    return max(0, min(_safe_int(default if value is None else value, default), 4))
+
+
 def _payload_session(payload: dict) -> str:
     """请求所属 Φ 会话 id（前端主路径 2026-09-30 起随 payload 上送）。
 
     空串＝匿名/旧客户端：usage 照记，但不落会话事件文件（见 _log_review_event）。
     """
+    if not isinstance(payload, dict):
+        return ""
     return str(payload.get("session_id") or payload.get("phi_session_id") or "").strip()[:80]
 
 
@@ -298,7 +304,7 @@ def _review_kwargs(payload: dict, context: str, journal: Optional[list] = None) 
         "style": str(payload.get("style") or ""),
         "custom_style": str(payload.get("custom_style") or ""),
         "focus_node_ids": payload.get("focus_node_ids") or [],
-        "retries": _safe_int(payload.get("retries") or 2, 2),
+        "retries": _clamp_retries(payload.get("retries"), 2),
         "mode": str(payload.get("mode") or "auto"),
         "self_check": str(payload.get("self_check") or "auto"),
         "history": payload.get("harness_history") or payload.get("history"),
@@ -400,6 +406,8 @@ async def graph_review(request: Request):
     payload = {}
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
 
@@ -474,6 +482,8 @@ async def graph_apply_report(request: Request):
     不影响前端应用结果。"""
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     session_id = _payload_session(payload)
@@ -514,6 +524,8 @@ async def graph_undo_report(request: Request):
     applied 批次全部视为已撤销；之后新应用的批次 seq 更大，自然回到有效集。"""
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     session_id = _payload_session(payload)
@@ -584,6 +596,8 @@ async def graph_health(request: Request):
     edges are reported instead of silently dropped."""
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
@@ -602,12 +616,14 @@ async def graph_resolve(request: Request):
     payload = {}
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
         context = payload.get("context") or getattr(request.app.state, "harness_context", "") or ""
         level = str(payload.get("level") or "")
-        retries = _safe_int(payload.get("retries") or 2, 2)
+        retries = _clamp_retries(payload.get("retries"), 2)
         # Φ 分桶按会话（2026-10-01）：resolve 也走 _call_model，同款置桶
         with harness_session_bucket(_payload_session(payload)):
             result = await _with_deadline(
@@ -657,6 +673,8 @@ async def graph_feedback(request: Request):
     模型名与操作可看）。"""
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
@@ -802,6 +820,8 @@ async def recipe_draft(request: Request):
     payload = {}
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
@@ -843,6 +863,8 @@ async def workshop_step(request: Request):
     payload = {}
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:
@@ -880,6 +902,8 @@ async def workshop_critic(request: Request):
     payload = {}
     try:
         payload = await request.json()
+        if not isinstance(payload, dict):
+            return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": "请求体必须为 JSON 对象"}]})
     except Exception as exc:
         return JSONResponse(status_code=400, content={"status": "error", "errors": [{"reason": f"请求不是合法 JSON: {exc}"}]})
     try:

@@ -115,6 +115,8 @@ def repair_json(text: str):
                 stack.pop()
     base = cleaned
     if in_string:
+        if escape and base.endswith("\\"):
+            base = base[:-1]
         base += '"'
     # A dangling comma immediately before the cut cannot take a closer.
     base = re.sub(r",\s*$", "", base)
@@ -167,24 +169,56 @@ def extract_json(text: str):
     if not isinstance(text, str):
         return None
     cleaned = text.strip()
-    fenced = re.search(r"```(?:json)?\s*([\s\S]*?)```", cleaned)
-    if fenced:
-        cleaned = fenced.group(1).strip()
-        parsed = _extract_payload(cleaned)
-        if parsed is not None:
-            return parsed
-        # 围栏内容不是 JSON（思路/示例围栏在前）：回退原文，别把围栏后的真载荷吞掉
+    fences = list(re.finditer(r"```(json)?\s*([\s\S]*?)```", cleaned, flags=re.IGNORECASE))
+    if fences:
+        ordered = [m for m in fences if m.group(1)] + [m for m in fences if not m.group(1)]
+        for m in ordered:
+            parsed = _extract_payload(m.group(2).strip())
+            if parsed is not None:
+                return parsed
+        # 围栏内容均非 JSON（思路/示例围栏在前）：回退原文，别把围栏后的真载荷吞掉
         return _extract_payload(text.strip())
     return _extract_payload(cleaned)
 
 
+def _strip_trailing_commas(text: str) -> str:
+    """字符串感知地移除 } / ] 前的尾逗号，避免破坏 LaTeX 或正文字符串内的逗号。"""
+    out = []
+    in_string = False
+    escape = False
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if in_string:
+            out.append(ch)
+            if escape:
+                escape = False
+            elif ch == "\\":
+                escape = True
+            elif ch == '"':
+                in_string = False
+            i += 1
+            continue
+        if ch == '"':
+            in_string = True
+            out.append(ch)
+            i += 1
+            continue
+        if ch == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _extract_payload(cleaned: str):
     """主链：在已剥壳的文本上找 JSON（fast path / 数组 / repair / 平衡扫描）。"""
-
-    # Fast path: the whole payload is valid JSON.
-    parsed = _try_parse(cleaned)
-    if parsed is not None:
-        return parsed
 
     # Fast path: the whole payload is valid JSON.
     parsed = _try_parse(cleaned)
@@ -203,7 +237,7 @@ def _extract_payload(cleaned: str):
             payload = cleaned[arr_start : arr_end + 1]
             parsed = _try_parse(payload)
             if not isinstance(parsed, list):
-                parsed = _try_parse(re.sub(r",\s*([}\]])", r"\1", payload))
+                parsed = _try_parse(_strip_trailing_commas(payload))
             if isinstance(parsed, list):
                 return parsed
             repaired = repair_json(payload)
@@ -211,7 +245,7 @@ def _extract_payload(cleaned: str):
                 return repaired
         else:
             # 未配平（截断在数组体内）：保留旧兜底，继续走下方 repair_json。
-            no_trailing_arr = re.sub(r",\s*([}\]])", r"\1", cleaned)
+            no_trailing_arr = _strip_trailing_commas(cleaned)
             parsed = _try_parse(no_trailing_arr)
             if isinstance(parsed, list):
                 return parsed
@@ -220,7 +254,7 @@ def _extract_payload(cleaned: str):
         return None
 
     # Strip trailing commas (models often emit them before } or ]).
-    no_trailing = re.sub(r",\s*([}\]])", r"\1", cleaned)
+    no_trailing = _strip_trailing_commas(cleaned)
     parsed = _try_parse(no_trailing)
     if parsed is not None:
         return parsed

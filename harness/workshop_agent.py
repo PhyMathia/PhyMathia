@@ -11,6 +11,7 @@ tool_choice=auto、max_tokens 有上限），把 `{content, tool_calls}` 原样�
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -61,8 +62,29 @@ def sanitize_workshop_messages(raw: Any) -> Optional[List[Dict[str, Any]]]:
             content = str(content)[:WORKSHOP_STEP_CONTENT_MAX_CHARS]
         clean["content"] = content
         if role == "assistant":
-            tool_calls = item.get("tool_calls")
-            clean["tool_calls"] = tool_calls if isinstance(tool_calls, list) else []
+            raw_tcs = item.get("tool_calls")
+            if isinstance(raw_tcs, list) and raw_tcs:
+                clean_tcs = []
+                for tc in raw_tcs[:16]:
+                    if not isinstance(tc, dict):
+                        continue
+                    entry: Dict[str, Any] = {}
+                    if "id" in tc:
+                        entry["id"] = str(tc.get("id") or "")[:120]
+                    if "type" in tc:
+                        entry["type"] = str(tc.get("type") or "function")[:32]
+                    fn = tc.get("function")
+                    if isinstance(fn, dict):
+                        args = fn.get("arguments")
+                        args_str = args if isinstance(args, str) else json.dumps(args or {}, ensure_ascii=False)
+                        entry["function"] = {
+                            "name": str(fn.get("name") or "")[:64],
+                            "arguments": args_str[:16000],
+                        }
+                    if entry:
+                        clean_tcs.append(entry)
+                if clean_tcs:
+                    clean["tool_calls"] = clean_tcs
         if role == "tool":
             clean["tool_call_id"] = str(item.get("tool_call_id") or "")[:120]
             if item.get("name") is not None:

@@ -16,8 +16,33 @@ from fastapi import HTTPException, Request
 from . import accounts
 
 
-async def _parse_json_object(request: Request) -> dict:
-    raw = await request.body()
+_DEFAULT_JSON_MAX_BYTES = 128 * 1024 * 1024  # 128MB 硬上限（覆盖含附件的大型备份导入）
+_CSRF_FORBIDDEN_CT = ("text/plain", "application/x-www-form-urlencoded", "multipart/form-data")
+
+
+async def _parse_json_object(request: Request, max_bytes: int = _DEFAULT_JSON_MAX_BYTES) -> dict:
+    headers = getattr(request, "headers", None)
+    ct = ""
+    if headers is not None:
+        ct = (headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+    if ct in _CSRF_FORBIDDEN_CT:
+        raise HTTPException(status_code=415, detail="Content-Type must be application/json")
+    if hasattr(request, "stream"):
+        chunks = []
+        total = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total += len(chunk)
+            if max_bytes and total > max_bytes:
+                raise HTTPException(status_code=413, detail="Request body too large")
+            chunks.append(chunk)
+        raw = b"".join(chunks)
+    else:
+        # 测试/内嵌桩只实现 body() 时的兼容路径
+        raw = await request.body()
+        if max_bytes and len(raw) > max_bytes:
+            raise HTTPException(status_code=413, detail="Request body too large")
     try:
         payload = await asyncio.to_thread(json.loads, raw)
     except (json.JSONDecodeError, UnicodeDecodeError, ValueError):

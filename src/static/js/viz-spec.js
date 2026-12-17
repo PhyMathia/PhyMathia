@@ -2524,8 +2524,8 @@ function _vizSpecRuntime() {
         if (d < bestD) { bestD = d; best = p; }
       });
       if (!best) return '';
-      var u = (s.y && s.y.unit) ? (' ' + s.y.unit) : '';
-      return '<div class="vz-tip-row"><i style="background:' + s.color + '"></i><span>' + esc(s.label) +
+      var u = (s.y && s.y.unit) ? (' ' + esc(s.y.unit)) : '';
+      return '<div class="vz-tip-row"><i style="background:' + esc(s.color) + '"></i><span>' + esc(s.label) +
         '</span><b>' + fmt(best.y) + u + '</b></div>';
     }).join('');
     var slopeLine = '';
@@ -2533,11 +2533,11 @@ function _vizSpecRuntime() {
       var idx = nearestIndex(primary.points, xv);
       var slope = slopeAt(primary.points, idx);
       if (isFinite(slope)) {
-        var unit = (yUnit && xUnit) ? (' ' + yUnit + '/' + xUnit) : '';
+        var unit = (yUnit && xUnit) ? (' ' + esc(yUnit) + '/' + esc(xUnit)) : '';
         slopeLine = '<div class="vz-tip-slope">dy/dx = ' + fmt(slope, 3) + unit + '</div>';
       }
     }
-    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + (xUnit ? ' ' + xUnit : '') + '</div>' + rows + slopeLine;
+    tip.innerHTML = '<div class="vz-tip-x">x = ' + fmt(xv) + (xUnit ? ' ' + esc(xUnit) : '') + '</div>' + rows + slopeLine;
     tip.style.display = 'block';
     var w = wrap.clientWidth || 600;
     var tw = tip.offsetWidth || 160;

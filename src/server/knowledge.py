@@ -929,6 +929,11 @@ def _add_formulas_from_items(items: list, session_id: str, descriptions: dict = 
         if cleaned != data:
             data = cleaned
             changed = True
+        formula_index = {
+            _formula_key(v.get("latex")): v
+            for v in data.values()
+            if isinstance(v, dict)
+        }
         for it in items:
             title = it.get("title", "")
             summary = it.get("summary", "")
@@ -939,9 +944,8 @@ def _add_formulas_from_items(items: list, session_id: str, descriptions: dict = 
                 # 过滤单字符/纯命令/纯单位（双保险：提取层已过滤，入库层再拦一道）
                 if not latex or not _looks_like_formula(latex):
                     continue
-                existing = next((v for v in data.values()
-                                 if isinstance(v, dict)
-                                 and _formula_key(v.get("latex")) == _formula_key(latex)), None)
+                fkey = _formula_key(latex)
+                existing = formula_index.get(fkey)
                 if existing:
                     # 快速本地提取可能先写入摘要，后续描述模型返回时只更新说明。
                     # T146：同公式跨会话不再各建一条——归属并入 sessionIds。
@@ -991,6 +995,7 @@ def _add_formulas_from_items(items: list, session_id: str, descriptions: dict = 
                     "moduleKey": _formula_module_key(it, latex),
                     "createdAt": now,
                 }
+                formula_index[fkey] = data[fid]
                 count += 1
         # T146：写入路径顺手做一次全局去重（跨会话旧重复在第一次新写入时收敛）
         return _dedupe_formula_map(data) if count or changed else None

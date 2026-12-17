@@ -93,18 +93,8 @@ function _sanitizeMarkdownHtml(html) {
       ADD_ATTR: ['target', 'data-phymathia-math', 'data-phymathia-mermaid', 'data-phymathia-vizspec'],
     });
   } else {
-    // DOMPurify vendor 404 时的正则降级：能力远弱于白名单过滤，至少拦掉
-    // <style> 注入 / meta 刷新 / 外链样式与内联 style 等向量
-    html = html
-      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
-      .replace(/<iframe\b[^>]*>[\s\S]*?<\/iframe>/gi, '')
-      .replace(/<object\b[^>]*>[\s\S]*?<\/object>/gi, '')
-      .replace(/<embed\b[^>]*>/gi, '')
-      .replace(/<\/?(meta|link|base)\b[^>]*>/gi, '')
-      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/\sstyle\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-      .replace(/(href|src)\s*=\s*("javascript:[^"]*"|'javascript:[^']*'|javascript:[^\s>]+)/gi, '$1="#"');
+    // 消毒器缺席时 fail-closed：剥标签后按纯文本转义展示，避免不完整正则过滤被绕过
+    html = '<pre>' + escapeHtml(String(html || '').replace(/<[^>]*>/g, '')) + '</pre>';
   }
 
   html = html.replace(/<span data-phymathia-math="(\d+)"><\/span>/g, '<!--MATH_PLACEHOLDER_$1-->');

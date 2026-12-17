@@ -92,10 +92,10 @@ class GenerationTask:
         if task is not None and not task.done():
             task.cancel()
 
-    async def append_frame(self, line: str) -> None:
+    async def append_frame(self, line: str) -> bool:
         async with self._cond:
             if self.state != "running":
-                return
+                return False
             if self.chars + len(line) > _BUFFER_CHAR_LIMIT:
                 # 直接收尾：错误帧＋[DONE] 必须在这里就地补——注释原以为 finish 会补，
                 # 但 finish 的幂等闸门（state != running 即 return）让 reader 末尾的
@@ -110,10 +110,11 @@ class GenerationTask:
                     ensure_ascii=False) + "\n\n")
                 self.frames.append("data: [DONE]\n\n")
                 self._cond.notify_all()
-                return
+                return False
             self.frames.append(line)
             self.chars += len(line)
             self._cond.notify_all()
+            return True
 
     async def finish(self, state: str, error_detail=None) -> None:
         async with self._cond:

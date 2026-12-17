@@ -20,6 +20,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -75,13 +76,16 @@ def _session_path(session_id: str) -> Path:
 # async 路由里，文件一大就卡）。按「文件指纹 (mtime_ns, size)」缓存整份解析结果，
 # 未变化的重复读取零 IO；写入/压缩改变文件后指纹失配自动失效。LRU 上限防长驻
 # 进程把读过的会话文件全都留在内存里。
+_EVENTS_LOCK = threading.RLock()
 _EVENTS_CACHE_MAX_FILES = 16
+_COMPACT_LAST_MAX = 256
 _events_cache: dict = {}   # str(path) -> {"key": (mtime_ns, size), "lines": [(lineno, evt), ...]}
 _compact_last: dict = {}   # str(path) -> 上次压缩时刻（节流）
 
 
 def _drop_cache(path: Path) -> None:
-    _events_cache.pop(str(path), None)
+    with _EVENTS_LOCK:
+        _events_cache.pop(str(path), None)
 
 
 def _parse_event_lines(text: str) -> list:
@@ -107,22 +111,24 @@ def _load_session_lines(path: Path) -> list:
     try:
         st = path.stat()
     except Exception:
-        _events_cache.pop(strpath, None)
+        _drop_cache(path)
         return []
     key = (st.st_mtime_ns, st.st_size)
-    hit = _events_cache.get(strpath)
-    if hit and hit["key"] == key:
-        _events_cache[strpath] = _events_cache.pop(strpath)   # LRU：命中挪到队尾
-        return hit["lines"]
+    with _EVENTS_LOCK:
+        hit = _events_cache.get(strpath)
+        if hit and hit["key"] == key:
+            _events_cache[strpath] = _events_cache.pop(strpath)   # LRU：命中挪到队尾
+            return hit["lines"]
     try:
         text = path.read_text(encoding="utf-8")
     except Exception:
-        _events_cache.pop(strpath, None)
+        _drop_cache(path)
         return []
     lines = _parse_event_lines(text)
-    _events_cache[strpath] = {"key": key, "lines": lines}
-    if len(_events_cache) > _EVENTS_CACHE_MAX_FILES:
-        _events_cache.pop(next(iter(_events_cache)))
+    with _EVENTS_LOCK:
+        _events_cache[strpath] = {"key": key, "lines": lines}
+        while len(_events_cache) > _EVENTS_CACHE_MAX_FILES:
+            _events_cache.pop(next(iter(_events_cache)))
     return lines
 
 
@@ -135,11 +141,12 @@ def append_event(session_id: str, event: dict) -> Optional[str]:
     # T253：每条事件带环境标记（调用方显式给的优先，缺省用进程级值）
     evt.setdefault("env", _EVENT_ENV)
     try:
-        _EVENTS_DIR.mkdir(parents=True, exist_ok=True)
-        path = _session_path(session_id)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(evt, ensure_ascii=False) + "\n")
-        _maybe_compact_session_file(path)   # T209：体量治理（节流＋best-effort）
+        with _EVENTS_LOCK:
+            _EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            path = _session_path(session_id)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(evt, ensure_ascii=False) + "\n")
+            _maybe_compact_session_file(path)   # T209：体量治理（节流＋best-effort）
         return str(evt.get("id") or "")
     except Exception:
         return None
@@ -222,9 +229,16 @@ def _compact_session_file(path: Path) -> None:
             elif t == "review" and kept_review < _COMPACT_KEEP_REVIEW:
                 keep.add(lineno)
                 kept_review += 1
+        # 严格保持 1-based 行号 = seq 不偏移：被跳过的空行/坏行以 pruned 占位
+        max_lineno = lines[-1][0]
+        by_lineno = dict(lines)
         out_lines: list = []
-        for lineno, evt in lines:
-            if lineno in keep:
+        for ln in range(1, max_lineno + 1):
+            evt = by_lineno.get(ln)
+            if evt is None:
+                out_lines.append('{"type":"pruned"}')
+                continue
+            if ln in keep:
                 out_lines.append(json.dumps(evt, ensure_ascii=False))
                 continue
             lean = dict(evt)
@@ -237,18 +251,21 @@ def _compact_session_file(path: Path) -> None:
             out_lines.append(json.dumps(lean, ensure_ascii=False))
         total = sum(len(s) + 1 for s in out_lines)
         if total > _COMPACT_HARD_BYTES:
-            for i, (lineno, evt) in enumerate(lines):
+            for ln, evt in lines:
                 if total <= _COMPACT_HARD_BYTES:
                     break
-                if lineno in keep:
+                if ln in keep:
                     continue
+                idx = ln - 1
                 marker = json.dumps({"id": evt.get("id"), "type": "pruned", "ts": evt.get("ts")},
                                     ensure_ascii=False)
-                if len(marker) >= len(out_lines[i]):
+                if len(marker) >= len(out_lines[idx]):
                     continue   # 换了不省就别换
-                total += len(marker) - len(out_lines[i])
-                out_lines[i] = marker
-        tmp = path.with_name(path.name + ".tmp")
+                total += len(marker) - len(out_lines[idx])
+                out_lines[idx] = marker
+        if len(_compact_last) >= _COMPACT_LAST_MAX:
+            _compact_last.clear()
+        tmp = path.with_name(f".{path.name}.{secrets.token_hex(6)}.tmp")
         tmp.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
         os.replace(tmp, path)
         _drop_cache(path)   # 内容已变，强制下一次读取重载

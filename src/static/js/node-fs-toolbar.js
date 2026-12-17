@@ -1009,8 +1009,9 @@ function _nodeFsPreviewCtxFor(msgToken, source) {
   return null;
 }
 
-// 预览窗关掉后上下文失效（轮询兜底）
+// 预览窗关掉后上下文失效（仅在存在活动预览窗时兜底清理）
 setInterval(() => {
+  if (!_nfsPreviewCtxs.length) return;
   const alive = _nfsPreviewCtxs.filter(c => !(c.win && c.win.closed));
   if (alive.length !== _nfsPreviewCtxs.length) {
     _nfsPreviewCtxs = alive;
@@ -1019,6 +1020,7 @@ setInterval(() => {
 }, 3000);
 
 window.addEventListener('message', ev => {
+  if (!ev.origin || ev.origin !== location.origin) return;
   const d = ev.data;
   if (!d || d.__phymathia !== 1 || d.kind !== 'node-fs-action') return;
   if (NODE_FS_BRIDGE_ACTIONS.indexOf(d.action) < 0) return; // 动作白名单

@@ -263,6 +263,7 @@ def _agg_finalize(bucket):
 # 读缓存按文件驻留；上限必须 ≥ 单次查询窗口的文件数（90/365 天窗口会超过
 # 32 个），否则 LRU 每轮把刚读的逐出、缓存永不命中，summarize 每次全量重扫
 _USAGE_CACHE_MAX_FILES = 128
+_USAGE_CACHE_LOCK = threading.Lock()
 _usage_cache: dict = {}   # str(path) -> {"key": (mtime_ns, size), "entries": [entry, ...]}
 
 
@@ -273,17 +274,20 @@ def _load_day_entries(path: Path) -> list:
     try:
         st = path.stat()
     except OSError:
-        _usage_cache.pop(strpath, None)
+        with _USAGE_CACHE_LOCK:
+            _usage_cache.pop(strpath, None)
         return []
     key = (st.st_mtime_ns, st.st_size)
-    hit = _usage_cache.get(strpath)
-    if hit and hit["key"] == key:
-        _usage_cache[strpath] = _usage_cache.pop(strpath)   # LRU：命中挪到队尾
-        return hit["entries"]
+    with _USAGE_CACHE_LOCK:
+        hit = _usage_cache.get(strpath)
+        if hit and hit["key"] == key:
+            _usage_cache[strpath] = _usage_cache.pop(strpath)   # LRU：命中挪到队尾
+            return hit["entries"]
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        _usage_cache.pop(strpath, None)
+        with _USAGE_CACHE_LOCK:
+            _usage_cache.pop(strpath, None)
         return []
     entries: list = []
     for line in text.splitlines():
@@ -296,9 +300,10 @@ def _load_day_entries(path: Path) -> list:
             continue
         if isinstance(entry, dict):
             entries.append(entry)
-    _usage_cache[strpath] = {"key": key, "entries": entries}
-    if len(_usage_cache) > _USAGE_CACHE_MAX_FILES:
-        _usage_cache.pop(next(iter(_usage_cache)))
+    with _USAGE_CACHE_LOCK:
+        _usage_cache[strpath] = {"key": key, "entries": entries}
+        while len(_usage_cache) > _USAGE_CACHE_MAX_FILES:
+            _usage_cache.pop(next(iter(_usage_cache)))
     return entries
 
 

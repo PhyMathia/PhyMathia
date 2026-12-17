@@ -636,8 +636,11 @@
       var item = document.createElement('div');
       item.className = 'utopia-msg ' + (isUser ? 'utopia-msg-user' : 'utopia-msg-ai');
       var branch = _msgBranchLabel(msg);
+      var esc = typeof escapeHtml === 'function' ? escapeHtml : function (s) {
+        return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+      };
       var head = '<div class="utopia-msg-head"><span class="utopia-msg-role">' + (isUser ? '提问' : 'AI 回答') + '</span>'
-        + (branch ? '<span class="utopia-msg-branch">' + branch + '</span>' : '')
+        + (branch ? '<span class="utopia-msg-branch">' + esc(branch) + '</span>' : '')
         + '<span class="utopia-msg-time">' + _msgTimeHtml(msg) + '</span></div>';
       var bodyText = isUser ? String(msg.content || '') : String(msg.content || '');
       if (!isUser && typeof stripXmlTags === 'function') bodyText = stripXmlTags(bodyText);
@@ -649,7 +652,7 @@
       }
       var node = _msgNodeForIndex(idx);
       var locate = node
-        ? '<button type="button" class="utopia-msg-locate" data-node-id="' + node.id + '">定位到画布</button>'
+        ? '<button type="button" class="utopia-msg-locate" data-node-id="' + esc(node.id) + '">定位到画布</button>'
         : '';
       item.innerHTML = head + '<div class="utopia-msg-body">' + body + '</div>'
         + '<div class="utopia-msg-foot">' + locate + '</div>';
@@ -661,13 +664,16 @@
     if (typeof renderMath === 'function') {
       try { renderMath(list); } catch (e) {}
     }
-    list.addEventListener('click', function (event) {
-      var btn = event.target.closest ? event.target.closest('.utopia-msg-locate') : null;
-      if (!btn) return;
-      if (typeof window.focusGraphNodeById === 'function') {
-        if (!window.focusGraphNodeById(btn.getAttribute('data-node-id'))) toast('没找到对应节点');
-      }
-    });
+    if (!list.dataset.clickBound) {
+      list.dataset.clickBound = '1';
+      list.addEventListener('click', function (event) {
+        var btn = event.target.closest ? event.target.closest('.utopia-msg-locate') : null;
+        if (!btn) return;
+        if (typeof window.focusGraphNodeById === 'function') {
+          if (!window.focusGraphNodeById(btn.getAttribute('data-node-id'))) toast('没找到对应节点');
+        }
+      });
+    }
   }
 
   function toggleMessagesPanel(force) {

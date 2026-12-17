@@ -595,7 +595,7 @@ def build_next_snapshot(
                 continue
             if raw.get("kind") not in ALLOWED_NODE_KINDS:
                 raise UndoRestoreError("不支持恢复的节点类型，请使用画布撤销本次")
-            restored = {**normalize_node(raw), **copy.deepcopy(raw)}
+            restored = {**(normalize_node(raw) or {}), **copy.deepcopy(raw)}
             restored["id"] = node_id
             nodes[node_id] = restored
             valid_ops.append({**op, "id": node_id})
@@ -1087,6 +1087,7 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
                     "toPort": old.get("toPort", "in-0"),
                     "relation": old.get("relation", ""),
                     "label": old.get("label", ""),
+                    "custom": old.get("custom", True),
                     "reason": reason,
                 })
         elif name == "update_edge":
@@ -1099,7 +1100,20 @@ def build_inverse_ops(before_snapshot: Any, operations: Any, after_snapshot: Any
                     "patch": {"relation": old.get("relation", ""), "label": old.get("label", "")},
                     "reason": reason,
                 })
-    return inverse
+    # 多节点同批删除时确保所有 restore_node 先于 add_edge 执行，并对恢复边去重
+    restore_ops = [op for op in inverse if op.get("op") == "restore_node"]
+    other_ops = []
+    seen_add_edges = set()
+    for op in inverse:
+        if op.get("op") == "restore_node":
+            continue
+        if op.get("op") == "add_edge":
+            ek = (op.get("from"), op.get("fromPort"), op.get("to"), op.get("toPort"))
+            if ek in seen_add_edges:
+                continue
+            seen_add_edges.add(ek)
+        other_ops.append(op)
+    return _InverseOperations(restore_ops + other_ops)
 
 def _node_signature(node: Dict[str, Any]) -> tuple:
     return (

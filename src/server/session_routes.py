@@ -9,6 +9,7 @@ tests 的批量路径重定向夹具无需补丁本模块）；数据读写走 s
 import asyncio
 import json
 import logging
+import threading
 import time
 import uuid
 
@@ -768,6 +769,11 @@ async def api_get_messages_batch(request: Request):
     return {"messages": await asyncio.to_thread(_read_batch)}
 
 
+_GRAPH_STATS_CACHE_LOCK = threading.Lock()
+_GRAPH_STATS_CACHE: dict = {}
+_GRAPH_STATS_CACHE_MAX = 1024
+
+
 @router.post("/api/sessions/graph-stats")
 async def api_get_graph_stats(request: Request):
     """一次读取多个会话的图状态内容量（customNodes/connections/nodes 计数），
@@ -794,8 +800,25 @@ async def api_get_graph_stats(request: Request):
     def _read_batch():
         result = {}
         for sid in session_ids:
+            key = "graph:" + sid
+            target_path = storage._kv_target_path(key, account)
+            fp = None
+            cache_k = None
+            if target_path is not None:
+                try:
+                    st = target_path.stat()
+                    fp = (st.st_mtime_ns, st.st_size)
+                    cache_k = str(target_path)
+                except OSError:
+                    fp = None
+            if fp is not None and cache_k is not None:
+                with _GRAPH_STATS_CACHE_LOCK:
+                    hit = _GRAPH_STATS_CACHE.get(cache_k)
+                    if hit and hit[0] == fp:
+                        result[sid] = hit[1]
+                        continue
             try:
-                state = storage.kv_read("graph:" + sid, None, account)
+                state = storage.kv_read(key, None, account)
             except Exception:
                 state = None
             if not isinstance(state, dict):
@@ -805,11 +828,17 @@ async def api_get_graph_stats(request: Request):
                 value = state.get(field)
                 return len(value) if isinstance(value, list) else 0
 
-            result[sid] = {
+            stats = {
                 "custom": _count("customNodes"),
                 "connections": _count("connections"),
                 "nodes": _count("nodes"),
             }
+            if fp is not None and cache_k is not None:
+                with _GRAPH_STATS_CACHE_LOCK:
+                    if len(_GRAPH_STATS_CACHE) >= _GRAPH_STATS_CACHE_MAX:
+                        _GRAPH_STATS_CACHE.clear()
+                    _GRAPH_STATS_CACHE[cache_k] = (fp, stats)
+            result[sid] = stats
         return result
 
     return {"stats": await asyncio.to_thread(_read_batch)}
@@ -946,23 +975,26 @@ async def api_clear_messages(session_id: str, request: Request = None):
     # capture 前（进快照、可恢复），要么排在清空之后（合并落在 [] 上＝存活），
     # 「清空后并发推上的消息不丢」成立。锁内全为纯本地 JSON 操作（RLock 同线程
     # 再入安全），持锁时长＝清空本身耗时。
-    with storage._JSON_LOCK:
-        trash.capture_cleared_messages(paths, session_id, messages_path=msgs_path)
-        # 清消息同样清滚动摘要并推进删除代次（阶段1 S1：复用会话 ID 不得吃旧记忆）
-        context._delete_rolling_memory(session_id, account)
-        if msgs_path.exists():
-            msgs_path.unlink()
-        _write_json(msgs_path, [])
-        # 526：清空消息连带删掉的独占知识同样登记墓碑（口径与整删一致，见上）
-        _delete_items_by_session(paths.knowledge_path, session_id,
-                                 on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids))
-        # 537：整删的独占公式同款登记（回收站恢复随回写除名）
-        _delete_items_by_session(paths.formulas_path, session_id,
-                                 on_removed=lambda ids: trash.formula_tombstone_register(paths, ids))  # T146: sessionIds 感知删除
-        _purge_dangling_continent_edges(session_id, account)
-        _delete_socratic_state(session_id, account)
-        # 清空消息＝用户主动抹掉内容，可读归档跟着清（同一份数据不许留后门）
-        storage.remove_message_archive(session_id, account)
+    def _do_clear():
+        with storage._JSON_LOCK:
+            trash.capture_cleared_messages(paths, session_id, messages_path=msgs_path)
+            # 清消息同样清滚动摘要并推进删除代次（阶段1 S1：复用会话 ID 不得吃旧记忆）
+            context._delete_rolling_memory(session_id, account)
+            if msgs_path.exists():
+                msgs_path.unlink()
+            _write_json(msgs_path, [])
+            # 526：清空消息连带删掉的独占知识同样登记墓碑（口径与整删一致，见上）
+            _delete_items_by_session(paths.knowledge_path, session_id,
+                                     on_removed=lambda ids: trash.knowledge_tombstone_register(paths, ids))
+            # 537：整删的独占公式同款登记（回收站恢复随回写除名）
+            _delete_items_by_session(paths.formulas_path, session_id,
+                                     on_removed=lambda ids: trash.formula_tombstone_register(paths, ids))  # T146: sessionIds 感知删除
+            _purge_dangling_continent_edges(session_id, account)
+            _delete_socratic_state(session_id, account)
+            # 清空消息＝用户主动抹掉内容，可读归档跟着清（同一份数据不许留后门）
+            storage.remove_message_archive(session_id, account)
+
+    await asyncio.to_thread(_do_clear)
     return {"ok": True}
 
 # ====== 键值存储 API ======
@@ -970,7 +1002,9 @@ async def api_clear_messages(session_id: str, request: Request = None):
 # 落到 data/kv/<sid>.json（保存单会话不再全量重写主文件），全局键走主文件。
 @router.get("/api/kv/{key}")
 async def api_get_kv(key: str, request: Request = None):
-    return {"key": key, "value": storage.kv_read(key, account=_account_id(request))}
+    acct = _account_id(request)
+    val = await asyncio.to_thread(storage.kv_read, key, None, acct)
+    return {"key": key, "value": val}
 
 
 @router.post("/api/kv/{key}")

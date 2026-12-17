@@ -9,7 +9,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import accounts, config, trash
+from . import accounts, config, storage, trash, usage_stats
 from .accounts import DEFAULT_ACCOUNT
 from .context import _merge_message_fields, _message_identity, merge_message_lists
 from .knowledge import (
@@ -62,6 +62,7 @@ _SKILLS_BACKUP_MAX_BYTES = 4 * 1024 * 1024
 _SKILL_FILE_MAX_BYTES = 512 * 1024
 _TRASH_BACKUP_MAX_BYTES = 16 * 1024 * 1024
 _TRASH_FILE_MAX_BYTES = 8 * 1024 * 1024
+_UPLOAD_RESTORE_MAX_BYTES = 64 * 1024 * 1024
 _BACKUP_TEXT_EXTS = {".md", ".txt", ".json", ".yaml", ".yml"}
 
 
@@ -1020,10 +1021,11 @@ def _restore_usage(entries) -> int:
         return 0
     try:
         base.mkdir(parents=True, exist_ok=True)
-        for day, lines in by_day.items():
-            with (base / (day + ".jsonl")).open("a", encoding="utf-8") as handle:
-                for line in lines:
-                    handle.write(line + "\n")
+        with usage_stats._APPEND_LOCK:
+            for day, lines in by_day.items():
+                with (base / (day + ".jsonl")).open("a", encoding="utf-8") as handle:
+                    for line in lines:
+                        handle.write(line + "\n")
     except OSError:
         return 0
     return appended
@@ -1048,6 +1050,7 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
         meta = {}
     count = 0
     changed = False
+    restored_bytes = 0
     for file_id, encoded in files.items():
         file_id = str(file_id)
         if not _UPLOAD_FILE_ID_RE.match(file_id) or not isinstance(encoded, str):
@@ -1056,6 +1059,9 @@ def _restore_uploads(data, replace: bool, account: str = DEFAULT_ACCOUNT) -> int
             content = base64.b64decode(encoded, validate=True)
         except (ValueError, TypeError):
             continue
+        if len(content) > 20 * 1024 * 1024 or restored_bytes + len(content) > _UPLOAD_RESTORE_MAX_BYTES:
+            continue
+        restored_bytes += len(content)
         target = base / (file_id + ".bin")
         if not target.exists() or replace:
             try:
@@ -1095,16 +1101,17 @@ def _restore_backup(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,
     # 决定只在逐项选择模式下生效——newer/backup 收到 decisions 也不改口径
     # （旧客户端或手改请求不该借此越过「保留较新」）。
     decisions = _normalize_decisions(decisions) if conflict == "manual" else {}
-    snapshot = _snapshot_restore_targets(account)
-    try:
-        return _apply_restore(backup, replace, account=account, device_id=device_id,
-                              conflict=conflict, decisions=decisions)
-    except Exception as exc:
-        rollback_failed = _rollback_restore_targets(snapshot, account)
-        detail = f"恢复失败，已回滚到导入前状态：{exc}"
-        if rollback_failed:
-            detail += f"；以下文件回滚仍失败，请手动检查：{', '.join(rollback_failed)}"
-        raise RuntimeError(detail) from exc
+    with storage._JSON_LOCK:
+        snapshot = _snapshot_restore_targets(account)
+        try:
+            return _apply_restore(backup, replace, account=account, device_id=device_id,
+                                  conflict=conflict, decisions=decisions)
+        except Exception as exc:
+            rollback_failed = _rollback_restore_targets(snapshot, account)
+            detail = f"恢复失败，已回滚到导入前状态：{exc}"
+            if rollback_failed:
+                detail += f"；以下文件回滚仍失败，请手动检查：{', '.join(rollback_failed)}"
+            raise RuntimeError(detail) from exc
 
 
 def _apply_restore(backup: dict, replace: bool, account: str = DEFAULT_ACCOUNT,

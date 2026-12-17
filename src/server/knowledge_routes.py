@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -61,6 +62,7 @@ _FORMULA_LATEX_MAX_CHARS = 5000    # 单条 latex 上限（合法公式远短于
 # 全量重算去重＋全表传输，库越大越卡。按文件指纹（mtime_ns+size）缓存「去重后
 # 的响应体＋ETag」：文件没变免重算，If-None-Match 命中回 304 免传输。
 # 写路径（POST/DELETE）改文件即改指纹，缓存自然失效，无需主动清。
+_json_get_cache_lock = threading.Lock()
 _json_get_cache: dict = {}
 _JSON_GET_CACHE_MAX = 64  # 含 q 搜索变体（键带 q），超限整体清掉防膨胀
 
@@ -73,16 +75,18 @@ def _json_get_payload(path, transform, cache_key=None):
     except OSError:
         fp = None
     key = cache_key or str(path)
-    hit = _json_get_cache.get(key)
-    if fp is not None and hit and hit[0] == fp:
-        return hit[1], hit[2]
-    if len(_json_get_cache) >= _JSON_GET_CACHE_MAX:
-        _json_get_cache.clear()
+    with _json_get_cache_lock:
+        hit = _json_get_cache.get(key)
+        if fp is not None and hit and hit[0] == fp:
+            return hit[1], hit[2]
     payload = transform(_read_json(path, {}))
     body = json.dumps(payload, ensure_ascii=False)
     etag = '"' + hashlib.md5(body.encode("utf-8")).hexdigest() + '"'
     if fp is not None:
-        _json_get_cache[key] = (fp, body, etag)
+        with _json_get_cache_lock:
+            if len(_json_get_cache) >= _JSON_GET_CACHE_MAX:
+                _json_get_cache.clear()
+            _json_get_cache[key] = (fp, body, etag)
     return body, etag
 
 
@@ -224,10 +228,24 @@ async def api_get_continent(request: Request = None):
     hit = _continent_result_cache.get(account)
     if hit is not None and hit[0] == sig:
         return hit[1]
-    items = _dedupe_knowledge(_read_json(paths.knowledge_path, {}))
-    sessions = _read_json(paths.sessions_path, {})
-    # 合并视图：主文件 + data/kv/ 会话文件（用户连线/概念族等 KV 自有数据可能已拆分）
-    kv = storage.kv_all_data(paths.account)
+    def _load_continent_inputs():
+        _items = _dedupe_knowledge(_read_json(paths.knowledge_path, {}))
+        _sessions = _read_json(paths.sessions_path, {})
+        _keys = (
+            "continent_edges",
+            "continent_families",
+            "continent_gate",
+            "continent_seas",
+            "continent_gate_weights",
+            "continent_family_suggestions",
+        )
+        if getattr(storage.kv_all_data, "__module__", "") != "server.storage":
+            _kv = storage.kv_all_data(paths.account) or {}
+        else:
+            _kv = {k: storage.kv_read(k, None, paths.account) for k in _keys}
+        return _items, _sessions, _kv
+
+    items, sessions, kv = await asyncio.to_thread(_load_continent_inputs)
     user_edges = kv.get("continent_edges")
     # v6 概念族：内置表 + KV 自有扩展（用户/Φ 确认过的汇聚结果，与簇间边同级的主图数据）
     user_families = kv.get("continent_families")
@@ -264,7 +282,14 @@ async def api_get_families(request: Request = None):
 
     只读；增删改走既有 KV 通道（POST /api/kv/continent_families，同名覆盖内置）。
     """
-    return family.families_view(storage.kv_all_data(_account_id(request)).get("continent_families"))
+    acct = _account_id(request)
+    def _load_families():
+        if getattr(storage.kv_all_data, "__module__", "") != "server.storage":
+            return (storage.kv_all_data(acct) or {}).get("continent_families")
+        return storage.kv_read("continent_families", None, acct)
+
+    raw_families = await asyncio.to_thread(_load_families)
+    return family.families_view(raw_families)
 
 
 @router.get("/api/families/suggestions")
@@ -280,8 +305,18 @@ async def api_get_family_suggestions(request: Request = None):
     两类候选整体为空——查空是正常路径，与投影降级同一立场。
     """
     paths = _account_paths(request)
-    items = _dedupe_knowledge(_read_json(paths.knowledge_path, {}))
-    kv = storage.kv_all_data(paths.account)
+    def _load_suggest_inputs():
+        _items = _dedupe_knowledge(_read_json(paths.knowledge_path, {}))
+        if getattr(storage.kv_all_data, "__module__", "") != "server.storage":
+            _kv = storage.kv_all_data(paths.account) or {}
+        else:
+            _kv = {
+                "continent_families": storage.kv_read("continent_families", None, paths.account),
+                "continent_family_suggestions": storage.kv_read("continent_family_suggestions", None, paths.account),
+            }
+        return _items, _kv
+
+    items, kv = await asyncio.to_thread(_load_suggest_inputs)
     accepted = family.merge_families(family.BUILTIN_FAMILIES,
                                      family.families_from_payload(kv.get("continent_families")))
     card_sims, card_vecs = await asyncio.to_thread(_continent_vectors, items, accepted)
@@ -600,6 +635,11 @@ async def api_save_formulas(request: Request):
         if cleaned != data:
             data = cleaned
             sanitized = 1
+        formula_index = {
+            _formula_key(v.get("latex")): v
+            for v in data.values()
+            if isinstance(v, dict)
+        }
         for it in gated_items:
             latex = _normalize_formula(it.get("latex") or "")
             if not latex or not _looks_like_formula(latex):
@@ -609,8 +649,8 @@ async def api_save_formulas(request: Request):
                 oversized_latex += 1
                 continue
             # 去重（T146 起全局）：同公式跨会话并进同一条，归属写 sessionIds
-            existing = next((v for v in data.values()
-                             if _formula_key(v.get("latex")) == _formula_key(latex)), None)
+            fkey = _formula_key(latex)
+            existing = formula_index.get(fkey)
             if existing:
                 # 本地快速提取先入库，后续 AI 结果可以补充更完整的说明。
                 changed = False
@@ -663,6 +703,7 @@ async def api_save_formulas(request: Request):
                 "createdAt": _coerce_created_at(
                     it.get("createdAt"), int(time.time() * 1000)),
             }
+            formula_index[fkey] = data[fid]
             count += 1
         # purged 也算落盘理由：墓碑自愈清掉残留但本轮没有新条目时（count=0），
         # 不能走 T202 短路不写盘——否则 DELETE 失败的残留永远清不掉

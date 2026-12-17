@@ -267,6 +267,8 @@ app.add_middleware(GZipMiddleware, minimum_size=1024)
 # 局域网访问，绑定地址与这里白名单要一起改。tests 的 TestClient 已统一指到
 # 127.0.0.1（base_url），与真实 localhost 语义一致。
 _LOCAL_HOSTNAMES = {"localhost", "127.0.0.1", "::1"}
+_LOCAL_ORIGIN_RE = re.compile(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$", re.IGNORECASE)
+_CSRF_MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 
 def _host_hostname(raw: str) -> str:
@@ -282,6 +284,13 @@ async def _host_allowlist_gate(request: Request, call_next):
     raw = (request.headers.get("host") or "").strip().lower()
     if raw and _host_hostname(raw) not in _LOCAL_HOSTNAMES:
         return JSONResponse({"detail": "forbidden: 本地服务只接受本机 Host 访问"}, status_code=403)
+    if request.method.upper() in _CSRF_MUTATING_METHODS:
+        sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+        if sec_fetch_site == "cross-site":
+            return JSONResponse({"detail": "forbidden: 拒绝跨站写请求 (CSRF)"}, status_code=403)
+        origin = (request.headers.get("origin") or "").strip()
+        if origin and not _LOCAL_ORIGIN_RE.match(origin):
+            return JSONResponse({"detail": "forbidden: 非本机 Origin 禁止发起写请求"}, status_code=403)
     return await call_next(request)
 
 
@@ -430,7 +439,7 @@ if __name__ == "__main__":
     logger.info(f"访问地址: http://localhost:{args.port}")
 
     uvicorn.run(
-        app,
+        "main:app" if args.reload else app,
         host="127.0.0.1",
         port=args.port,
         reload=args.reload,

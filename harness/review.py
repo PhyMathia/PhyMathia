@@ -2640,6 +2640,7 @@ async def review_graph(
         # T412：命中空正文轮后才创建的重试模型副本（思考档压 low）。放在
         # candidate 循环内＝换备用模型后重新从原档开始。
         retry_model: Optional[Dict[str, Any]] = None
+        retries = max(0, min(int(retries) if isinstance(retries, int) else 2, 4))
         try:
             for attempt in range(retries + 1):
                 attempt_feedback = _summarize_errors(last_errors) if attempt > 0 else ""
@@ -2794,7 +2795,6 @@ async def review_graph(
                     last_errors = gate_errors
                     continue
 
-                result = build_next_snapshot(current, raw_ops)
                 # ---- 执行阶段：落形＋语义自检（T396 拆分，见 _assemble_result_with_selfchecks）----
                 result, check_errors = await _assemble_result_with_selfchecks(
                     current, raw_ops, summary, phase, instruction, focus_node_ids,
@@ -2897,6 +2897,7 @@ async def resolve_focus(
     full_context = str(context or "")
     resolved_model = _resolve_model(model)
     json_mode = _supports_json_mode(resolved_model["provider"])
+    retries = max(0, min(int(retries) if isinstance(retries, int) else 2, 4))
     last_errors = []
     for attempt in range(retries + 1):
         messages = build_resolve_messages(
@@ -2910,8 +2911,10 @@ async def resolve_focus(
             _log_context_metrics(messages, current, "resolve")
         raw = await _call_model(messages, resolved_model, max_tokens, json_mode=json_mode)
         payload = extract_json(strip_reasoning(raw["content"] or ""))
-        if payload is None:
-            last_errors = [{"index": "parse", "op": "resolve", "reason": "目标解析输出不是合法 JSON"}]
+        if isinstance(payload, list):
+            payload = {"focus_node_ids": payload}
+        if not isinstance(payload, dict):
+            last_errors = [{"index": "parse", "op": "resolve", "reason": "目标解析输出不是合法 JSON 对象"}]
             continue
         focus_ids = [
             str(item) for item in (payload.get("focus_node_ids") or [])

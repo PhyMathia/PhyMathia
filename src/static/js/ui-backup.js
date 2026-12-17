@@ -459,7 +459,7 @@ function updateStorageDebug() {
     const v = localStorage.getItem(k) || '';
     totalBytes += v.length * 2; // UTF-16
     const size = v.length > 0 ? (v.length * 2 / 1024).toFixed(1) + 'KB' : '0KB';
-    return k + ': ' + size;
+    return escapeHtml(k) + ': ' + size;
   });
   lines.unshift('localStorage keys: ' + keys.length);
   lines.push('Total: ' + (totalBytes / 1024).toFixed(1) + 'KB');

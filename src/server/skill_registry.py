@@ -276,10 +276,10 @@ def _write_state(account: Any, data: Dict[str, Any]) -> Dict[str, Any]:
         "disabled": [str(item) for item in (data.get("disabled") or [])],
         "scope": _clean_scope_map(data.get("scope")),
     }
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
     with _state_lock:
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        tmp.write_text(json.dumps(clean, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
         _state_cache.pop(key, None)
     return clean
 
@@ -931,7 +931,7 @@ def save_skill(account: Any, data: Dict[str, Any]) -> Dict[str, Any]:
         f"{body}\n"
     )
     target = user_dir / f"{skill_id}.md"
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, target)
     reload_skills(key)

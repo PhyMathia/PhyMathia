@@ -91,7 +91,7 @@ async def api_input_ingest(request: Request):
     if declared > _INGEST_BODY_MAX_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB 限制")
 
-    payload = await _parse_json_object(request)
+    payload = await _parse_json_object(request, max_bytes=_INGEST_BODY_MAX_BYTES)
 
     filename = _sanitize_filename(str(payload.get("fileName") or "素材"))
     content = None
@@ -161,6 +161,14 @@ async def api_input_ingest(request: Request):
 # 素材篮条目源文件下载（2026-10-23 取材附图通道）：首问发送前前端按 fileId 取
 # 字节压成 dataURL 附进聊天请求。只放行 ingest 自己落的 id 形状，不携带路径语义
 _FILE_ID_RE = re.compile(r"^doc_[0-9a-f]{12}$")
+_SAFE_INLINE_MIMES = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "application/pdf",
+    "text/plain",
+})
 
 
 @router.get("/api/input/files/{file_id}")
@@ -171,7 +179,17 @@ async def api_input_file(file_id: str):
     if not loaded:
         raise HTTPException(status_code=404, detail="文件不存在")
     entry, content = loaded
-    return Response(content=content, media_type=_guess_mime(str(entry.get("filename") or "")))
+    guessed = _guess_mime(str(entry.get("filename") or ""))
+    headers = {
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
+    if guessed in _SAFE_INLINE_MIMES:
+        media_type = guessed
+    else:
+        media_type = "application/octet-stream"
+        headers["Content-Disposition"] = "attachment"
+    return Response(content=content, media_type=media_type, headers=headers)
 
 
 # 截断素材的全文取回（2026-11-25，backlog 543）：ingest 只在 text 超 8000 字时

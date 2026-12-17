@@ -984,7 +984,7 @@ function vizPhiExtractFixedHtml(reply) {
 // 只认完整页（半截片段不当写回目标，否则会把后续文本一起吃掉）。
 function vizPhiReplaceHtmlBlock(content, html) {
   const source = String(content || '');
-  const next = String(html || '').trim();
+  const next = String(html || '').trim().replace(/```/g, '`\u200b``');
   if (!source || !next) return '';
   const re = /```html\s*([\s\S]*?)```/gi;
   let match;
@@ -1098,7 +1098,8 @@ async function _vizPhiOnExternalWriteBack(ev) {
   if (typeof window !== 'undefined' &&
       (typeof window.vizPhiWriteBack === 'function' || typeof window.vizPhiWriteBackSpec === 'function')) return;
   try {
-    if (ev.origin && ev.origin !== 'null' && ev.origin !== location.origin) return;
+    // 严格同源校验：拒绝沙箱 iframe（origin === 'null'）与跨源窗口的写回请求
+    if (!ev.origin || ev.origin === 'null' || ev.origin !== location.origin) return;
   } catch (e) { return; }
   let res = null;
   if (isSpec) {
@@ -1114,7 +1115,7 @@ async function _vizPhiOnExternalWriteBack(ev) {
       ev.source.postMessage({
         type: isSpec ? 'phymathia-viz-phi-writeback-spec-ack' : 'phymathia-viz-phi-writeback-ack',
         ok: !!(res && res.ok), timestamp: d.timestamp
-      }, '*');
+      }, location.origin);
     }
   } catch (e) { /* 预览页已关：写回成功就够 */ }
   if (res && res.ok && typeof showToast === 'function') {

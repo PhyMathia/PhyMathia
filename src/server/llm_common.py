@@ -77,26 +77,36 @@ def _official_host(provider: str) -> str:
     if base:
         return urlparse(base).netloc
     # opencode-go 的 env 兜底 key 对应 opencode 官方域名
-    if provider == "opencode-go":
+    if provider == "opencode-go" or str(provider or "").lower() in _OPENCODE_GO_ALIASES:
         return urlparse(PROVIDER_BASE_URLS["opencode"]).netloc
     return ""
 
 
-# RFC1918/链路本地私网段（LAN 自建模型允许明文 http 的范围，与原 startswith
-# 链的意图一致——原实现是前缀匹配，"10.evil.com" 这类公网域名会被当私网放行）
+# RFC1918 私网段（LAN 自建模型允许明文 http 的范围；显式排除 169.254.0.0/16 链路本地/云元数据段）
 _PRIVATE_V4_NETWORKS = tuple(
     ipaddress.ip_network(n)
-    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16")
+    for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
 )
 
 
 def _is_private_ipv4(host: str) -> bool:
-    """host 是否为私网点分十进制 IPv4 整体（不是「以私网前缀开头的任意域名」）。"""
+    """host 是否为 RFC1918 私网点分十进制 IPv4 整体。"""
     try:
         addr = ipaddress.IPv4Address(host)
     except ValueError:
         return False
     return any(addr in net for net in _PRIVATE_V4_NETWORKS)
+
+
+def _is_link_local_ip(host: str) -> bool:
+    """拒绝 169.254.0.0/16 与 fe80::/10 等链路本地/云元数据地址（含 IPv4 映射的 IPv6）。"""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_link_local
 
 
 def validate_model_target(provider: str, base_url: str, env_key_used: bool) -> str:
@@ -121,7 +131,11 @@ def validate_model_target(provider: str, base_url: str, env_key_used: bool) -> s
         raise ValueError("Invalid base_url")
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError("Invalid base_url: must be a valid http(s) URL")
-    host = parsed.netloc.rsplit("@", 1)[-1].rsplit(":", 1)[0].strip("[]").lower()
+    host = (parsed.hostname or "").lower()
+    if not host:
+        raise ValueError("Invalid base_url: missing hostname")
+    if _is_link_local_ip(host):
+        raise ValueError("Invalid base_url: link-local addresses are not allowed")
     is_local = parsed.scheme == "http" and (
         host in ("127.0.0.1", "localhost", "::1", "localhost.localdomain")
         or _is_private_ipv4(host)
@@ -130,7 +144,7 @@ def validate_model_target(provider: str, base_url: str, env_key_used: bool) -> s
         raise ValueError("Invalid base_url: remote endpoints must use https")
     if env_key_used:
         official = _official_host(provider)
-        if official and host != official:
+        if not official or host != official:
             raise ValueError("Env fallback API key can only be sent to the provider's official endpoint")
     return base_url
 
