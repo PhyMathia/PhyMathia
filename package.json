@@ -7,7 +7,7 @@
     "build:muya": "node scripts/build_muya.mjs",
     "build:viewer": "node scripts/build_viewer.mjs",
     "verify:muya": "node scripts/verify_muya_bundle.mjs",
-    "verify": "tsc --noEmit && node scripts/check_load_order.mjs && node scripts/check_context_budget.mjs && node scripts/frontend_smoke.mjs && python3 -m pytest tests/ -q",
+    "verify": "tsc --noEmit && node scripts/check_ts_ratchet.mjs && node scripts/check_load_order.mjs && node scripts/check_context_budget.mjs && node scripts/style_debt.mjs --check-important && node scripts/frontend_smoke.mjs && python3 -m pytest tests/ -q",
     "check:types": "tsc --noEmit",
     "check:load-order": "node scripts/check_load_order.mjs",
     "check:ctx": "node scripts/check_context_budget.mjs",
@@ -15,7 +15,10 @@
     "perf:gate": "node scripts/perf_gate.mjs",
     "viz:golden": "node scripts/viz_spec_golden.mjs --check",
     "viz:golden:record": "node scripts/viz_spec_golden.mjs --record",
-    "version:bump": "node scripts/bump_version.mjs"
+    "version:bump": "node scripts/bump_version.mjs",
+    "check:ts-ratchet": "node scripts/check_ts_ratchet.mjs",
+    "check:important": "node scripts/style_debt.mjs --check-important",
+    "check:innerhtml": "node scripts/check_innerhtml.mjs"
   },
   "devDependencies": {
     "esbuild": "0.25.6",

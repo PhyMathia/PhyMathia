@@ -241,6 +241,88 @@ def _message_text_for_log(message: dict) -> str:
     return ""
 
 
+def _normalize_chat_routing_fields(payload: dict) -> dict:
+    """从 /api/models/chat 载荷中抽取并规范化路由/工作流字段（纯函数）。
+
+    graph_path 必须为 dict 列表，非法形状抛 HTTPException(400)。
+    """
+    # 辅助调用会话桶（2026-09-21 分桶拍板）：旧格式直传的调用（测验/大陆/摘要
+    # 优化/可视化）没有聊天会话 id，此前全部落进同一个「匿名桶」，网关侧互相
+    # 挤占缓存路由。前端按功能传稳定桶名，消毒后与 session_id 二选一用作
+    # x-opencode-session；新格式聊天永远以 session_id 优先。
+    session_bucket = _normalize_session_bucket(
+        payload.get("session_bucket") or payload.get("sessionBucket") or ""
+    )
+    graph_path = payload.get("graph_path") or payload.get("graphPath") or []
+    if not isinstance(graph_path, list):
+        # _graph_path_instruction 会逐项 item.get，字符串/数字进来就是 500
+        raise HTTPException(status_code=400, detail="graph_path must be a list")
+    # T231：list 合法但项不是 dict 时，_graph_path_instruction 的第一句 item.get
+    # 同样是 500（["x"] / [1] / [null]）——守卫逐项收紧，非 dict 一律 400
+    for item in graph_path:
+        if not isinstance(item, dict):
+            raise HTTPException(status_code=400, detail="each item of graph_path must be an object")
+    workflow_context = normalize_workflow_context(
+        payload.get("workflow_context") or payload.get("workflowContext") or {}
+    )
+    wf_stats = usage_stats.normalize_wf(payload.get("wf_stats") or payload.get("wfStats"))
+    return {
+        "session_bucket": session_bucket,
+        "branch_id": payload.get("branch_id") or payload.get("branchId") or "",
+        "branch_type": payload.get("branch_type") or payload.get("branchType") or "",
+        "source_module": payload.get("source_module") or payload.get("sourceModule") or "",
+        "parent_id": payload.get("parent_id") or payload.get("parentId") or "",
+        "graph_path": graph_path,
+        "workflow_context": workflow_context,
+        "wf_stats": wf_stats,
+    }
+
+
+def _build_upstream_chat_body(
+    provider: str,
+    model_name: str,
+    messages: list,
+    stream: bool,
+    payload: dict,
+    workflow_context: dict,
+    source_module: str,
+    branch_type: str,
+) -> tuple[dict, dict]:
+    """构建上游 /chat/completions 请求体与思考参数（纯函数，保留 _thinking_request_params 同模块调用以兼容测试 patch）。"""
+    target = workflow_context.get("target") or {} if isinstance(workflow_context, dict) else {}
+    module_key = target.get("module") or source_module
+    is_strict_module = module_key in ("socratic", "learn") and (
+        target.get("kind") == "module" or branch_type == "blank"
+    )
+    max_tokens = payload.get("max_tokens")
+    if is_strict_module and not max_tokens:
+        max_tokens = STRICT_MODULE_MAX_TOKENS
+    body = {
+        "model": model_name,
+        "messages": messages,
+        "stream": stream,
+    }
+    if stream:
+        # 流式也要计量：include_usage 让上游在 [DONE] 前补一帧带 usage 的 chunk；
+        # 不认识的兼容端点会整请求 400，由下方降级链剥掉重发
+        body["stream_options"] = {"include_usage": True}
+    if max_tokens:
+        try:
+            body["max_tokens"] = int(max_tokens)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="max_tokens must be an integer")
+    # 思考程度（模型配置弹窗按条目设置）：仅显式选择时注入对应供应商的思考参数。
+    # T510（2026-11-21 二改）：strict module（socratic/learn）轻任务不吃思考预算——
+    # 压「floor」地板档而非剥参。payload 无思考档（''）时本就不注入，口径不变
+    thinking_level = str(payload.get("thinking") or "")
+    thinking_params = _thinking_request_params(provider, thinking_level, model_name)
+    if thinking_params and is_strict_module:
+        thinking_params = _thinking_request_params(provider, "floor", model_name)
+    if thinking_params:
+        body.update(thinking_params)
+    return body, thinking_params
+
+
 @router.post("/api/models/chat")
 async def api_models_chat(request: Request):
     """代理请求到 AI API，流式返回 OpenAI 格式 SSE。
@@ -287,34 +369,15 @@ async def api_models_chat(request: Request):
     # 构建消息列表
     prompt = payload.get("prompt", "")
     session_id = payload.get("session_id", "")
-    # 辅助调用会话桶（2026-09-21 分桶拍板）：旧格式直传的调用（测验/大陆/摘要
-    # 优化/可视化）没有聊天会话 id，此前全部落进同一个「匿名桶」，网关侧互相
-    # 挤占缓存路由。前端按功能传稳定桶名，消毒后与 session_id 二选一用作
-    # x-opencode-session；新格式聊天永远以 session_id 优先。
-    session_bucket = _normalize_session_bucket(
-        payload.get("session_bucket") or payload.get("sessionBucket") or "")
-    branch_id = payload.get("branch_id") or payload.get("branchId") or ""
-    branch_type = payload.get("branch_type") or payload.get("branchType") or ""
-    source_module = payload.get("source_module") or payload.get("sourceModule") or ""
-    parent_id = payload.get("parent_id") or payload.get("parentId") or ""
-    graph_path = payload.get("graph_path") or payload.get("graphPath") or []
-    if not isinstance(graph_path, list):
-        # _graph_path_instruction 会逐项 item.get，字符串/数字进来就是 500
-        raise HTTPException(status_code=400, detail="graph_path must be a list")
-    # T231：list 合法但项不是 dict 时，_graph_path_instruction 的第一句 item.get
-    # 同样是 500（["x"] / [1] / [null]）——守卫逐项收紧，非 dict 一律 400
-    for item in graph_path:
-        if not isinstance(item, dict):
-            raise HTTPException(status_code=400, detail="each item of graph_path must be an object")
-    workflow_context = payload.get("workflow_context") or payload.get("workflowContext") or {}
-    # 工作流上下文入口规范化（T327）：非 dict → {}、target 非 dict 收 {}（原形状
-    # 会让 _workflow_context_parts 的 target.get 抛 AttributeError 500）、文本
-    # 字段统一空值形态、upstream 剔非 dict 项——下游只面对规范化形状
-    workflow_context = normalize_workflow_context(workflow_context)
-    # 工作流运行级统计标签（2026-10-14）：前端工作流节点请求带 wfStats
-    # {run, node, wave, hash}，随记账落 JSONL → 用量面板「波」列。消毒后
-    # None 时记账不带 wf 键（旧记录/非工作流调用向后兼容）
-    wf_stats = usage_stats.normalize_wf(payload.get("wf_stats") or payload.get("wfStats"))
+    _routing = _normalize_chat_routing_fields(payload)
+    session_bucket = _routing["session_bucket"]
+    branch_id = _routing["branch_id"]
+    branch_type = _routing["branch_type"]
+    source_module = _routing["source_module"]
+    parent_id = _routing["parent_id"]
+    graph_path = _routing["graph_path"]
+    workflow_context = _routing["workflow_context"]
+    wf_stats = _routing["wf_stats"]
     socratic_mode = "answer"  # 显式初始化：此前靠三个前缀分支隐式保证，漏一个分支就 NameError
     socratic_ref = branch_id or session_id
     # 画像注入快照（角标用）：在函数作用域先声明——messages 旧格式不进入
@@ -586,39 +649,16 @@ async def api_models_chat(request: Request):
             _skill_src += "+refs"
             logger.info(f"AI proxy (skill refs): 注入 chars={len(_refs_text)} src={_skill_src}")
 
-    target = workflow_context.get("target") or {} if isinstance(workflow_context, dict) else {}
-    module_key = target.get("module") or source_module
-    is_strict_module = module_key in ("socratic", "learn") and (
-        target.get("kind") == "module" or branch_type == "blank"
+    body, thinking_params = _build_upstream_chat_body(
+        provider=provider,
+        model_name=model_name,
+        messages=messages,
+        stream=stream,
+        payload=payload,
+        workflow_context=workflow_context,
+        source_module=source_module,
+        branch_type=branch_type,
     )
-    max_tokens = payload.get("max_tokens")
-    if is_strict_module and not max_tokens:
-        max_tokens = STRICT_MODULE_MAX_TOKENS
-    body = {
-        "model": model_name,
-        "messages": messages,
-        "stream": stream,
-    }
-    if stream:
-        # 流式也要计量：include_usage 让上游在 [DONE] 前补一帧带 usage 的 chunk；
-        # 不认识的兼容端点会整请求 400，由下方降级链剥掉重发
-        body["stream_options"] = {"include_usage": True}
-    if max_tokens:
-        try:
-            body["max_tokens"] = int(max_tokens)
-        except (TypeError, ValueError):
-            raise HTTPException(status_code=400, detail="max_tokens must be an integer")
-    # 思考程度（模型配置弹窗按条目设置）：仅显式选择时注入对应供应商的思考参数。
-    # T510（2026-11-21 二改）：strict module（socratic/learn）轻任务不吃思考预算——
-    # 压「floor」地板档而非剥参：书生 Sage 剥参后默认思考照跑（实测 8000 tok 上限推理
-    # 烧满正文仍空），effort low 实测 170 tok 正文完整（none/minimal 该端点 400）。
-    # payload 无思考档（''）时本就不注入，口径不变
-    thinking_level = str(payload.get("thinking") or "")
-    thinking_params = _thinking_request_params(provider, thinking_level, model_name)
-    if thinking_params and is_strict_module:
-        thinking_params = _thinking_request_params(provider, "floor", model_name)
-    if thinking_params:
-        body.update(thinking_params)
 
     if session_id and prompt:
         _maybe_schedule_rolling_summary(session_id, provider, api_key, model_name, base_url, account=account)

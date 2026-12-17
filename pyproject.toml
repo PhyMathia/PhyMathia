@@ -1,0 +1,24 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests", "."]
+addopts = "-q"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = [
+    ".git",
+    ".venv",
+    "node_modules",
+    "src/static",
+    "baseline",
+]
+
+[tool.ruff.lint]
+# 基线规则集（暂不卡 CI，供本地增量清理参考）
+select = ["E", "F", "W"]
+ignore = [
+    "E501",  # 中文长注释与提示词模板较多
+    "F403",  # src/main.py 存量 import * 迁移前暂不报错
+    "F405",
+]

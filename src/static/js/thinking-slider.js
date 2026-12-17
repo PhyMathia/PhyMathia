@@ -1,3 +1,4 @@
+// @ts-check
 // ====== 思考强度滑块（2026-10-25 重做；同日深夜四改：多彩极光渐变＋气泡回归＋缩放光环退役） ======
 // 几何照搬 ZCode composer-thought-slider（本机 app.asar 提取），配色＝极光三色渐变
 // （青→蓝→紫/浅色暖调，ZCode 绿已退役——样式与设计拍板见 styles-panels.css 同名节）。

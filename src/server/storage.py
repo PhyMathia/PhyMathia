@@ -1,5 +1,6 @@
 """JSON 文件持久化工具与会话消息路径解析。"""
 
+from collections import OrderedDict
 import datetime
 import json
 import logging
@@ -30,7 +31,7 @@ def _read_json(path: Path, default=None):
     return default if default is not None else {}
 
 
-_JSON_READ_CACHE = {}
+_JSON_READ_CACHE = OrderedDict()
 _JSON_READ_CACHE_MAX = 32
 
 
@@ -42,7 +43,7 @@ def _invalidate_json_cache(path) -> None:
 
 
 def _read_json_cached(path, default=None):
-    """带 mtime+size 失效的内存缓存读取，适合高频只读路径（如会话消息）。
+    """带 mtime+size 失效与 LRU 淘汰的内存缓存读取，适合高频只读路径（如会话消息）。
 
     - 写入方通过 _write_json 自动失效缓存；
     - 读取方不应原地修改返回的数据（如需修改请先拷贝）。
@@ -55,12 +56,14 @@ def _read_json_cached(path, default=None):
     with _JSON_LOCK:
         cached = _JSON_READ_CACHE.get(key)
         if cached and cached[0] == stat.st_mtime_ns and cached[1] == stat.st_size:
+            _JSON_READ_CACHE.move_to_end(key)
             return cached[2]
     data = _read_json(path, default)
     with _JSON_LOCK:
-        if len(_JSON_READ_CACHE) >= _JSON_READ_CACHE_MAX:
-            _JSON_READ_CACHE.clear()
         _JSON_READ_CACHE[key] = (stat.st_mtime_ns, stat.st_size, data)
+        _JSON_READ_CACHE.move_to_end(key)
+        while len(_JSON_READ_CACHE) > _JSON_READ_CACHE_MAX:
+            _JSON_READ_CACHE.popitem(last=False)
     return data
 
 def _write_json(path: Path, data):

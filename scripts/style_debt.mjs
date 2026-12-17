@@ -17,6 +17,8 @@ const CSS_FILES = [
 ];
 const JS_DIR = 'src/static/js';
 const BASELINE = path.join(ROOT, 'style_debt.json');
+// 独立 !important 棘轮上限（入库事实源，不依赖被 .gitignore 忽略的 style_debt.json）
+const IMPORTANT_CEILING = 1468;
 
 const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
@@ -343,6 +345,15 @@ console.log('  aria-label 总数   ' + report.close.ariaLabels);
 console.log('  空态类名          ' + report.empty.classes + ' 个');
 console.log('  图标 stroke-width ' + report.icons.strokeWidths.map(([v, n]) => v + '×' + n).join('  '));
 console.log('  JS 内联样式写入   ' + report.js.inlineStyle + ' 处 / JS 颜色字面量去重 ' + report.js.colorLiterals + ' 个');
+
+if (process.argv.includes('--check-important')) {
+  if (report.important > IMPORTANT_CEILING) {
+    console.error(`\n✗ !important ${report.important} 超过入库上限 ${IMPORTANT_CEILING}`);
+    process.exit(1);
+  }
+  console.log(`\n✓ !important ${report.important} <= 上限 ${IMPORTANT_CEILING}`);
+  process.exit(0);
+}
 
 if (process.argv.includes('--check')) {
   if (!fs.existsSync(BASELINE)) { console.error('\n没有 style_debt.json，先跑 --save'); process.exit(2); }
