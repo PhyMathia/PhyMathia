@@ -53,6 +53,8 @@ STATIC_DIR = BASE_DIR / "static"
 STATIC_EXTENSIONS = {
     ".png", ".jpg", ".jpeg", ".svg", ".gif", ".ico", ".html", ".md",
     ".webp", ".css", ".js", ".map", ".woff", ".woff2", ".ttf",
+    # 界面翻译包（/i18n/*.json，2026-12-17 i18n）
+    ".json",
 }
 
 # 讲解方式契约（T613，2026-12-08）：「知识门槛」管能用什么工具，「回应风格」管

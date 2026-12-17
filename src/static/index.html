@@ -5,6 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>PhyMathia — 物理数学双域解释与可视化</title>
   <script>
+    // 预置界面语言（在 app.js / i18n.js 执行前先标 html lang 与 data-lang；
+    // 翻译包由 i18n.js 异步加载后替换文案）。
+    (function() {
+      try {
+        var p = '';
+        try {
+          var a = (localStorage.getItem('phymathia_account') || '').trim();
+          if (a && a !== 'default' && /^[A-Za-z0-9_-]{1,64}$/.test(a)) p = 'u' + a.slice(0, 8) + '_';
+        } catch (e2) {}
+        var lang = localStorage.getItem(p + 'phymathia_lang') || 'zh-CN';
+        if (!/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(lang)) lang = 'zh-CN';
+        document.documentElement.setAttribute('lang', lang);
+        document.documentElement.setAttribute('data-lang', lang);
+      } catch (e) {}
+    })();
+  </script>
+  <script>
     // 预置主题（在样式加载前执行，消灭首屏闪烁）
     // 首次访问（localStorage 无值）跟随系统偏好；手动切换后以手动选择为准。
     // 本地多账号（P2）：主题/风格家族随账号走——物理键带账号前缀（config.js
@@ -272,7 +289,7 @@
   <!-- phi-pet.js 必须先于 app.js：两个都是 defer，按文档顺序执行；harness.js 建主页面
        桌宠时运行时取 PhiPet.html()，晚加载会只剩空壳（2026-12-13 实踩）。 -->
   <script src="/phi/phi-pet.js?v=489804b3" defer></script>
-  <script src="/dist/app.js?v=9f6504ab" defer></script>
+  <script src="/dist/app.js?v=17a47475" defer></script>
   <script>
     // app.js 改 defer 后本脚本先于它执行，而 APP_VERSION 是 config.js 的顶层
     // const——内联脚本无法加 defer，只能等 DOMContentLoaded：所有 defer 脚本

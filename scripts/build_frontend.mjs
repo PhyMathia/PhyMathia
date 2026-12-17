@@ -16,6 +16,9 @@ const outFile = resolve(distDir, 'app.js');
 const entries = [
   'mermaid-loader.js',
   'config.js',
+  // 界面多语言（2026-12-17，i18n）：只定义工具与启动器；紧跟 config.js 拿存储键，
+  // 运行期观察 DOM 自动翻译新增节点，必须先于各业务模块的初始渲染。
+  'i18n.js',
   'memory.js',
   'utils.js',
   // 快捷键注册表（2026-11-15，backlog #468）：纯工具层，定义全站唯一事实源与 ? 速查。

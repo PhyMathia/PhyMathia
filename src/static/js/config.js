@@ -246,6 +246,9 @@ const STORAGE_KEY_QUIZ_SOURCE = 'phymathia_quiz_source';
 const STORAGE_KEY_TRASH_RETENTION = 'phymathia_trash_retention';
 // 统一设置面板上次停留的分组页（2026-11-11）：全局键，经账号垫片自然分账号
 const STORAGE_KEY_SETTINGS_TAB = 'phymathia_settings_tab';
+// 界面语言（2026-12-17 i18n）：默认 zh-CN；翻译包在 src/static/i18n/<code>.json，
+// 语言清单在 src/static/i18n/languages.json（加语言只改这两个文件）。
+const STORAGE_KEY_LANG = 'phymathia_lang';
 // 用户自定义快捷键（2026-11-15）：只存「改过的那几条」的 JSON，形状 { [动作id]: 'Mod+Alt+D' }。
 // 没改过的行永远读 hotkeys.js 的出厂默认表，程序升级调整默认键位时自动跟上；
 // 恢复默认＝把这张表清空。全局键（不带会话后缀），经账号垫片自然分账号。

@@ -332,6 +332,27 @@ function _settingsPageAppearance() {
   try { if (typeof themeSplitEnabled === 'function') split = themeSplitEnabled(); } catch (e) {}
 
   let html = _sHead('外观', '深浅模式、壁纸和整体风格，改动即时生效，刷新后保留。');
+
+  // 界面语言（2026-12-17 i18n）：选项由 i18nLanguages() 从 /i18n/languages.json 读出，
+  // 以后加语言只需在 src/static/i18n/ 加语言包并登记，本页无需改动。
+  let curLang = 'zh-CN';
+  let langList = [{ code: 'zh-CN', label: '简体中文' }, { code: 'en', label: 'English' }];
+  try {
+    if (typeof getAppLanguage === 'function') curLang = getAppLanguage();
+    else curLang = _settingsLsGet('phymathia_lang', 'zh-CN') || 'zh-CN';
+  } catch (e) {}
+  try {
+    if (typeof i18nLanguages === 'function') {
+      const list = i18nLanguages();
+      if (Array.isArray(list) && list.length) langList = list;
+    }
+  } catch (e) {}
+  html += _sSection('界面语言', _sChoices(langList.map(l => ({
+    label: l.label || l.code,
+    active: l.code === curLang,
+    onclick: "settingsSetLang('" + _settingsJsArg(l.code) + "')"
+  }))) + '<div class="settings-note">切换后界面立即生效，偏好按账号分别保存。</div>');
+
   // 五轮：深浅选择改月／日图标钮（用户「不要文字」）；文案保留在 title／aria-label，
   // 键盘读屏与回归脚本都还认得出当前态（aria-pressed）。
   html += _sSection('深浅模式', '<div class="settings-choices">' +
@@ -2063,6 +2084,21 @@ function renderSettingsPage() {
 }
 
 // ====== setter：一律走现有函数／现有键，不造第二份状态 ======
+// 界面语言（2026-12-17 i18n）：写 STORAGE_KEY_LANG，再调 i18n.js 的 setAppLanguage
+// 立即重译当前 DOM；语言包异步加载完成后重画设置页以更新选中态。
+function settingsSetLang(code) {
+  if (_settingsGuard()) return;
+  const val = String(code == null ? '' : code).trim();
+  if (!val) return;
+  const key = (typeof STORAGE_KEY_LANG !== 'undefined') ? STORAGE_KEY_LANG : 'phymathia_lang';
+  _settingsLsSet(key, val);
+  let ret = null;
+  try { if (typeof setAppLanguage === 'function') ret = setAppLanguage(val); } catch (e) {}
+  const done = () => { try { renderSettingsPage(); } catch (e) {} };
+  if (ret && typeof ret.then === 'function') ret.then(done, done);
+  else done();
+  return ret;
+}
 function settingsSetTheme(target) {
   if (_settingsGuard()) return;
   if (target !== 'dark' && target !== 'light') return;
@@ -2369,6 +2405,7 @@ try {
     window.settingsSelectTab = settingsSelectTab;
     window.renderSettingsPage = renderSettingsPage;
     window.settingsOpenLegacy = settingsOpenLegacy;
+    window.settingsSetLang = settingsSetLang;
     window.settingsSetTheme = settingsSetTheme;
     window.settingsPickTheme = settingsPickTheme;
     window.settingsPickStyle = settingsPickStyle;

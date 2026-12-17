@@ -107,6 +107,11 @@ const ctx = {
   THEME_DEFAULT_FAMILY: { night: 'aurora' },
   APP_VERSION,
   STORAGE_KEY_SETTINGS_TAB: 'phymathia_settings_tab',
+  // 2026-12-17 i18n：语言选择走现有 setAppLanguage（沙箱不载 i18n.js，给桩并记调用）
+  STORAGE_KEY_LANG: 'phymathia_lang',
+  getAppLanguage: () => store.get('phymathia_lang') || 'zh-CN',
+  i18nLanguages: () => [{ code: 'zh-CN', label: '简体中文' }, { code: 'en', label: 'English' }],
+  setAppLanguage: (code) => { calls.push('setAppLanguage:' + code); return { then(fn) { fn(); } }; },
   STORAGE_KEY_HARNESS_THINKING: 'phymathia_harness_thinking',
   STORAGE_KEY_HARNESS_FALLBACK: 'phymathia_harness_fallback',
   STORAGE_KEY_QUIZ_SOURCE: 'phymathia_quiz_source',
@@ -212,7 +217,7 @@ try {
   ctx.openSettingsDrawer();
   overlay.classList.contains('show') ? ok('打开抽屉：show 类就位') : bad('打开抽屉', '缺 show');
   const navItems = (nav.innerHTML.match(/settings-nav-item/g) || []).length;
-  navItems === 17 ? ok('左栏渲染 17 个入口（含编辑方式/显示读数/划词助手/快捷键与技能）') : bad('左栏入口数', String(navItems));
+  navItems === 18 ? ok('左栏渲染 18 个入口（含外观/交互可视化/编辑方式/显示读数/划词助手/快捷键与技能）') : bad('左栏入口数', String(navItems));
   content.innerHTML.includes('外观') ? ok('默认停在「外观」页') : bad('默认页', content.innerHTML.slice(0, 80));
 
   const expect = {
@@ -303,6 +308,12 @@ try {
     ? ok('关闭抽屉：内嵌节点归位（旧顶栏入口仍能打开完整面板）') : bad('关闭归位', '节点未回原位');
   ctx.openSettingsDrawer();
 
+  ctx.settingsSelectTab('appearance');
+  content.innerHTML.includes('界面语言') && content.innerHTML.includes("settingsSetLang('en')") && content.innerHTML.includes('English')
+    ? ok('外观页：语言选择器来自 i18nLanguages()，点击走 settingsSetLang') : bad('语言选择器', content.innerHTML.slice(0, 100));
+  ctx.settingsSetLang('en');
+  store.get('phymathia_lang') === 'en' && calls.includes('setAppLanguage:en')
+    ? ok('切界面语言：写 phymathia_lang 并调现有 setAppLanguage') : bad('切换语言', String(store.get('phymathia_lang')));
   ctx.settingsSelectTab('appearance');
   ctx.settingsSetTheme('light');
   theme === 'light' && content.innerHTML.includes('浅色') ? ok('切浅色：走 applyTheme 且重画') : bad('切浅色', theme + ' / ' + content.innerHTML.slice(0, 60));
