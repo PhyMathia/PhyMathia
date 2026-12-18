@@ -287,9 +287,11 @@ function _renderQueueChip() {
   chip.hidden = n === 0;
   if (n === 0) {
     chip.removeAttribute('title');
+    chip.removeAttribute('aria-label');
     return;
   }
-  chip.title = '点击丢弃全部排队任务';
+  chip.title = '丢弃排队任务';
+  chip.setAttribute('aria-label', '丢弃排队任务（排队 ' + n + ' 条）');
   // 队列非空却不在生成中（正常只发生在收队与 flush 之间的那一瞬），
   // 胶囊可能正处在 hideProgress 的延迟退场倒计时里——把标记露出来，别让它跟着一起消失。
   const capsule = document.getElementById('progressStatus');

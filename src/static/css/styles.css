@@ -4430,3 +4430,32 @@
     }
     .formula-broken-fix:hover { background: rgba(143, 180, 255, 0.28); }
     .formula-broken-fix:disabled { opacity: 0.5; cursor: default; }
+
+    /* ====== 可访问性兜底（2026-12-18 第 2 档）====== */
+    /* 键盘焦点环：组件里 55 处 outline:none 抹掉了 UA 默认焦点圈，这里一次性给所有可聚焦控件
+       补上统一的 accent 描边；:focus-visible 只在键盘/辅助技术聚焦时出现，鼠标点击不闪框。
+       用 !important 是为了不依赖各文件加载顺序与组件自身 outline:none 的特异性；配额由移除
+       4 处冗余 outline:none !important 抵消（style_debt !important 上限 1468 不破）。 */
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    summary:focus-visible,
+    [tabindex]:focus-visible,
+    [contenteditable="true"]:focus-visible {
+      outline: 2px solid var(--accent) !important;
+      outline-offset: 2px;
+    }
+
+    /* 减少动态效果：全站兜底。原先动画/过渡/平滑滚动只有 13 处单独声明了降级，其余 303 条
+       动效声明照跑。统一把时长压到 0.01ms、循环次数设 1，块级元素与伪元素都覆盖。 */
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }

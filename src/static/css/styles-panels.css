@@ -3559,7 +3559,7 @@
   background: transparent !important;
   box-shadow: none !important;
   resize: none !important;
-  outline: none !important;
+  outline: none;
   appearance: none !important;
   -webkit-appearance: none !important;
   overflow: hidden !important;

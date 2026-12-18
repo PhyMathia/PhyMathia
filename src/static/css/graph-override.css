@@ -1709,7 +1709,7 @@ html[data-theme="light"][data-wallpaper="night"] {
   color: var(--text-primary) !important;
   font-size: var(--fs-md) !important;
   line-height: 1.5 !important;
-  outline: none !important;
+  outline: none;
   font-family: inherit !important;
 }
 
@@ -1968,7 +1968,7 @@ html[data-theme="light"][data-wallpaper="night"] {
   color: var(--text-primary) !important;
   font-size: var(--fs-md) !important;
   line-height: 1.5 !important;
-  outline: none !important;
+  outline: none;
   font-family: inherit !important;
 }
 
@@ -2749,7 +2749,7 @@ html[data-theme="light"][data-wallpaper="night"] {
   color: var(--text-primary) !important;
   font-size: var(--fs-lg) !important;
   font-family: inherit !important;
-  outline: none !important;
+  outline: none;
 }
 
 .graph-search-header input:focus {
