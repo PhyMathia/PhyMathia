@@ -4449,13 +4449,19 @@
     }
 
     /* 减少动态效果：全站兜底。原先动画/过渡/平滑滚动只有 13 处单独声明了降级，其余 303 条
-       动效声明照跑。统一把时长压到 0.01ms、循环次数设 1，块级元素与伪元素都覆盖。 */
+       动效声明照跑。统一把时长压到 0.01ms、延迟清零、循环次数设 1，块级元素与伪元素都覆盖。
+       :root 叠三次是为了让特异性到 (0,3,0)：本文件先于 styles-panels/graph-override 加载，
+       而后者有 22 条类选择器级 !important transition（最高 (0,2,0)），单用 * 会被它们压过。 */
     @media (prefers-reduced-motion: reduce) {
-      *,
-      *::before,
-      *::after {
+      :root:root:root,
+      :root:root:root *,
+      :root:root:root *::before,
+      :root:root:root *::after {
         animation-duration: 0.01ms !important;
+        animation-delay: 0s !important;
         animation-iteration-count: 1 !important;
         transition-duration: 0.01ms !important;
+        transition-delay: 0s !important;
+        scroll-behavior: auto !important;
       }
     }

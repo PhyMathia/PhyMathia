@@ -2838,7 +2838,6 @@ html[data-theme="light"][data-wallpaper="night"] {
   border-color: var(--accent) !important;
   background: var(--btn-active-bg) !important;
   color: var(--accent) !important;
-  outline: none !important;
 }
 
 .graph-search-result-main {
