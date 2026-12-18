@@ -5,7 +5,7 @@
 
 [简体中文](README.md) | [English](README.en.md)
 
-**仓库地址：<https://github.com/PhyMathia/PhyMathia>**
+**仓库地址：<https://github.com/Purealm/PhyMathia>**
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab.svg)](https://www.python.org/)
@@ -125,11 +125,11 @@ AI 能力接入即用——在「模型设置」里添加一个模型即可开�
 **获取代码**
 
 ```bash
-git clone https://github.com/PhyMathia/PhyMathia.git
+git clone https://github.com/Purealm/PhyMathia.git
 cd PhyMathia
 ```
 
-（也可以在 <https://github.com/PhyMathia/PhyMathia> 页面上点「Code → Download ZIP」下载压缩包解压。）
+（也可以在 <https://github.com/Purealm/PhyMathia> 页面上点「Code → Download ZIP」下载压缩包解压。）
 
 **方式一：一键启动（推荐新手）**
 
@@ -247,11 +247,11 @@ node scripts/frontend_smoke.mjs          # 前端冒烟（需先 npm install 装
 
 ## 反馈与参与
 
-项目在 GitHub 上开源：**<https://github.com/PhyMathia/PhyMathia>**
+项目在 GitHub 上开源：**<https://github.com/Purealm/PhyMathia>**
 
-- 发现 bug、想要新功能，欢迎开 [Issue](https://github.com/PhyMathia/PhyMathia/issues)；
-- 改了代码想合进来，欢迎提 [Pull Request](https://github.com/PhyMathia/PhyMathia/pulls)；
-- 觉得有意思，点个 [Star](https://github.com/PhyMathia/PhyMathia/stargazers) 就是最好的鼓励。
+- 发现 bug、想要新功能，欢迎开 [Issue](https://github.com/Purealm/PhyMathia/issues)；
+- 改了代码想合进来，欢迎提 [Pull Request](https://github.com/Purealm/PhyMathia/pulls)；
+- 觉得有意思，点个 [Star](https://github.com/Purealm/PhyMathia/stargazers) 就是最好的鼓励。
 
 ---
 

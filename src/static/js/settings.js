@@ -755,7 +755,7 @@ function _settingsPageAbout() {
     _sRow('开源许可', 'MIT · 源码托管在 GitHub', '<span class="settings-badge">MIT</span>') +
     // 五轮：开源仓库行（用户「加上 GitHub 的点击跳转链接和图标」）。真 <a> 而非
     // onclick，右键可复制链接；只读查阅态靠内容区 pointer-events:none 天然禁点。
-    _sSection('开源仓库', '<a class="settings-github-link" href="https://github.com/PhyMathia/PhyMathia" target="_blank" rel="noopener noreferrer" title="在浏览器打开 GitHub 仓库">' +
+    _sSection('开源仓库', '<a class="settings-github-link" href="https://github.com/Purealm/PhyMathia" target="_blank" rel="noopener noreferrer" title="在浏览器打开 GitHub 仓库">' +
       '<span class="settings-github-icon">' + _settingsIcon('github') + '</span>' +
       '<span class="settings-github-text"><span class="settings-github-repo">PhyMathia / PhyMathia</span>' +
       '<span class="settings-github-desc">源码、更新与 Issue 反馈都在这里，觉得好用去点个 Star</span></span>' +
@@ -770,7 +770,7 @@ function _settingsPageHelp() {
     ])) +
     _sSection('常用入口', _sActions([
       { label: '知识总览 · 知识点与公式速查', onclick: 'settingsOpenKnowledge()' },
-      { label: '到 GitHub 提问题或建议', onclick: "settingsOpenExternal('https://github.com/PhyMathia/PhyMathia/issues')" }
+      { label: '到 GitHub 提问题或建议', onclick: "settingsOpenExternal('https://github.com/Purealm/PhyMathia/issues')" }
     ])) +
     '<div class="settings-note">画布右键菜单里会标出该操作对应的快捷键；想改键位去「功能 → 快捷键」，先解锁再点键位框。</div>';
 }
@@ -2298,7 +2298,7 @@ function settingsOpenKnowledge() {
 // 外链白名单：只放行本仓库 GitHub 域名下的地址，入口写死，不当任意跳板
 function settingsOpenExternal(url) {
   const u = String(url || '');
-  if (u.indexOf('https://github.com/PhyMathia/') !== 0) return;
+  if (u.indexOf('https://github.com/Purealm/') !== 0) return;
   try { if (typeof window !== 'undefined' && typeof window.open === 'function') window.open(u, '_blank', 'noopener'); } catch (e) {}
 }
 

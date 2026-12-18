@@ -31,7 +31,7 @@ MIT 许可证（见 `LICENSE`）只授权代码本身。它**不包含**商标�
 
 建议用**自己的名字**，并在 README 里写清来源，例如：
 
-> 本项目基于 [PhyMathia](https://github.com/你的账号/PhyMathia) 修改，
+> 本项目基于 [PhyMathia](https://github.com/Purealm/PhyMathia) 修改，
 > 原作者与原仓库保留全部著作权。本修改版与原项目无隶属关系。
 
 这句话加上你自己的品牌名，既守住了 MIT 的义务（原项目版权声明要保留），

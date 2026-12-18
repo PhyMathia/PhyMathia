@@ -448,7 +448,7 @@ try {
   store.get('phymathia_harness_thinking') === 'medium'
     ? ok('Φ 思考档位：medium 写现有存储键') : bad('medium 档', String(store.get('phymathia_harness_thinking')));
   ctx.settingsSelectTab('about');
-  content.innerHTML.includes('href="https://github.com/PhyMathia/PhyMathia"') && content.innerHTML.includes('settings-github-link')
+  content.innerHTML.includes('href="https://github.com/Purealm/PhyMathia"') && content.innerHTML.includes('settings-github-link')
     ? ok('关于页：GitHub 仓库链接行就位') : bad('关于 GitHub', content.innerHTML.slice(0, 160));
   ctx.settingsSelectTab('help');
   content.innerHTML.includes('settingsOpenKnowledge') && content.innerHTML.includes('issues')
@@ -474,8 +474,8 @@ try {
   calls.includes('toggleKnowledgePanel') ? ok('帮助入口：知识总览调现有 toggleKnowledgePanel') : bad('知识总览', '未调用');
   ctx.settingsOpenQuiz();
   calls.includes('openQuiz') ? ok('检测入口：画布检测调现有 openQuiz') : bad('画布检测', '未调用');
-  ctx.settingsOpenExternal('https://github.com/PhyMathia/PhyMathia');
-  calls.includes('open:https://github.com/PhyMathia/PhyMathia') ? ok('外链：window.open 新窗打开') : bad('外链', '未调用');
+  ctx.settingsOpenExternal('https://github.com/Purealm/PhyMathia');
+  calls.includes('open:https://github.com/Purealm/PhyMathia') ? ok('外链：window.open 新窗打开') : bad('外链', '未调用');
   ctx.settingsOpenExternal('https://evil.example.com');
   !calls.some(c => String(c).indexOf('open:https://evil') === 0)
     ? ok('外链白名单：非 GitHub/PhyMathia 域拒开') : bad('外链白名单', '放行了外域');
@@ -547,9 +547,9 @@ try {
   // 挡位文案两处（settings.js / harness.js）必须一字不差。
   settingsSrc.includes("_settingsIcon('moon')") && settingsSrc.includes("_settingsIcon('sun')")
     ? ok('深浅模式选择用月/日图标（无文字钮）') : bad('深浅图标钮', '缺 moon/sun 引用');
-  settingsSrc.includes('href="https://github.com/PhyMathia/PhyMathia"')
+  settingsSrc.includes('href="https://github.com/Purealm/PhyMathia"')
     ? ok('关于页 GitHub 仓库行指向真实仓库') : bad('GitHub 链接', '缺 href');
-  settingsSrc.includes("u.indexOf('https://github.com/PhyMathia/') !== 0")
+  settingsSrc.includes("u.indexOf('https://github.com/Purealm/') !== 0")
     ? ok('外链入口有 GitHub 域名白名单') : bad('外链白名单', '缺前缀校验');
   const harnessSrc = readFileSync(ROOT + 'src/static/js/harness.js', 'utf8');
   harnessSrc.includes("HARNESS_THINKING_LABELS = { '': '跟随', low: '低', medium: '中', high: '高', max: '最高' }")

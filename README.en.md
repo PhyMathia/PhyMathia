@@ -131,7 +131,7 @@ Living in the bottom-right corner of the canvas, **Φ (Phi)** can both edit your
 ### Install and Run
 
 ```bash
-git clone https://github.com/PhyMathia/PhyMathia.git
+git clone https://github.com/Purealm/PhyMathia.git
 cd PhyMathia
 ```
 
@@ -256,9 +256,9 @@ I do not think I have found the final answer, nor do I think PhyMathia can fix e
 
 ## Contributing and Feedback
 
-- Found a bug or have a feature idea? Open an [Issue](https://github.com/PhyMathia/PhyMathia/issues).
-- Want to contribute code? Submit a [Pull Request](https://github.com/PhyMathia/PhyMathia/pulls).
-- If PhyMathia resonates with you, leaving a [Star](https://github.com/PhyMathia/PhyMathia/stargazers) is the best encouragement.
+- Found a bug or have a feature idea? Open an [Issue](https://github.com/Purealm/PhyMathia/issues).
+- Want to contribute code? Submit a [Pull Request](https://github.com/Purealm/PhyMathia/pulls).
+- If PhyMathia resonates with you, leaving a [Star](https://github.com/Purealm/PhyMathia/stargazers) is the best encouragement.
 
 ---
 
