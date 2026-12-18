@@ -334,7 +334,7 @@ function _rwEnsureShell() {
     + '<div class="rw-head-actions">'
     + '<span class="rw-head-status" id="rwHeadStatus"></span>'
     + '<button type="button" class="rw-btn rw-btn-ghost rw-legacy" onclick="rwOpenLegacyPreset()" title="旧版创造对话（新版验证通过前保留）">旧版对话</button>'
-    + '<button type="button" class="rw-btn rw-btn-ghost rw-close" onclick="closeRecipeWorkshop()" title="关闭（Esc）" aria-label="关闭">✕</button>'
+    + '<button type="button" class="rw-btn rw-btn-ghost rw-close" onclick="closeRecipeWorkshop()" title="关闭（Esc）" aria-label="关闭">×</button>'
     + '</div>'
     + '</header>'
     + '<div class="rw-body">'

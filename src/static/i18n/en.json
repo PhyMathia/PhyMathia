@@ -27,7 +27,6 @@
     "↻ 重新获取": "↻ Refetch",
     "⇩ 导出": "⇩ Export",
     "⚡ 测活勾选项": "⚡ Test Checked",
-    "✕ 退出全屏": "✕ Exit Full Screen",
     "✦ 优化摘要": "✦ Optimize Summaries",
     "一般": "Medium",
     "一键全部清空任务列表": "Clear the whole task list",
@@ -128,9 +127,6 @@
     "很有把握": "Very Confident",
     "思考强度": "Thinking Effort",
     "思考强度（应用到全部功能）": "Thinking Effort (applies to all features)",
-    "思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改": "Thinking effort: levels reflect what the current model actually supports; drag or click the track to change",
-    "思考强度：自动＝由 Φ 面板深度思考按钮/相位默认决定；其余档位按当前模型真实支持的可调档显示": "Thinking effort: Auto is determined by the Φ panel deep-thinking toggle/phase defaults; other levels reflect the current model's supported settings",
-    "思考程度：六个功能统一跟随主模型的档位；切到「详细」可单独配置": "Thinking effort: all six features follow the main model's setting; switch to \"Detailed\" to configure individually",
     "恢复会连带找回该画布的消息、知识点、公式与检测记录；改保留天数只对之后删除的画布生效。": "Restoring also recovers the canvas's messages, concepts, formulas, and quiz records; changing retention days only affects canvases deleted afterward.",
     "我的": "Mine",
     "我的画像": "My Profile",
@@ -2006,7 +2002,6 @@
     "回到这里会怎样": "If You Return Here",
     "这一步改了什么": "What Changed in This Step",
     "回到这一步": "Return to This Step",
-    "✕ 退出对比": "✕ Exit Comparison",
     "初始": "Initial",
     "现在": "Now",
     "分叉": "Fork",
@@ -3843,6 +3838,8 @@
     "拆解叙事骨架": "Teardown Narrative Skeleton",
     "讲装置类问题时按「整体→分层→零件→合回」推进，避免写成产品说明书。用户要弄清一个装置由什么组成、各自干什么、怎么连起来工作时使用。": "When explaining device questions, progress as Whole → Layers → Parts → Reassemble to avoid a product manual style. Use when the user wants to understand what a device is made of, what each part does, and how they work together.",
     "id：{0} · 适用：{1} · 正文 {2} 字 · 目录 {3}/": "id: {0} · Scope: {1} · {2} chars · directory {3}/",
-    "物理视角 · 数学视角 · 知识图谱 · 苏格拉底追问": "Physics Perspective · Math Perspective · Knowledge Graph · Socratic Questioning"
+    "物理视角 · 数学视角 · 知识图谱 · 苏格拉底追问": "Physics Perspective · Math Perspective · Knowledge Graph · Socratic Questioning",
+    "× 退出全屏": "× Exit Full Screen",
+    "× 退出对比": "× Exit Comparison"
   }
 }

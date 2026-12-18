@@ -299,7 +299,7 @@ function _renderGraphHistoryFooter() {
     + '</div>'
     + '<div class="g-hd-actions-row">'
     + '<button type="button" class="g-hd-jump" onclick="jumpGraphVersion(' + model.index + ')">回到这一步</button>'
-    + '<button type="button" class="graph-history-exit-preview" onclick="exitGraphVersionPreview()">✕ 退出对比</button>'
+    + '<button type="button" class="graph-history-exit-preview" onclick="exitGraphVersionPreview()">× 退出对比</button>'
     + '</div></div>';
   const html = head + legend + list + actions;
   if (html === graphHistoryFooterLastHtml) return;
@@ -465,7 +465,7 @@ function openGraphHistoryPanel() {
       + '<div class="graph-history-head-row"><span class="graph-history-title">修改历史</span>'
       + '<span class="graph-history-pos" id="graphHistoryPos"></span>'
       + '<span class="graph-history-cap" id="graphHistoryCap" title="更早的步骤会随 30 步上限移出"></span>'
-      + '<button type="button" class="graph-history-close" onclick="closeGraphHistoryPanel()" aria-label="关闭">✕</button></div>'
+      + '<button type="button" class="graph-history-close" onclick="closeGraphHistoryPanel()" aria-label="关闭">×</button></div>'
       + '<div class="graph-history-tools">'
       + '<button type="button" onclick="undoGraphAction()" title="Ctrl+Z">↩ 撤销</button>'
       + '<button type="button" onclick="redoGraphAction()" title="Ctrl+Y / Ctrl+Shift+Z">↪ 重做</button>'

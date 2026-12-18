@@ -319,7 +319,7 @@ let harnessLastAppliedReport = null;
       + '</span>'
       + '<span class="graph-harness-head-actions">'
       + '<button type="button" onclick="restoreHarnessDeletedNodesConfirm()" title="恢复被撤销/拒绝标记删除的节点">↺</button><button type="button" onclick="toggleHarnessGuide()" title="使用引导">?</button>'
-      + '<button type="button" onclick="closeGraphHarness()" aria-label="关闭">✕</button>'
+      + '<button type="button" onclick="closeGraphHarness()" aria-label="关闭">×</button>'
       + '</span>'
       + '</div>'
       + '<div class="graph-harness-chat" id="graphHarnessChat"></div>'

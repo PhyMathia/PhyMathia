@@ -1317,7 +1317,7 @@ function _ensureVizFullscreenOverlay() {
   overlay.innerHTML = '<div class="viz-fullscreen-bar aurora-glass aurora-glass--panel">'
     + '<span class="viz-fullscreen-title" id="vizFullscreenTitle">交互式可视化</span>'
     + '<span class="viz-check-badge" id="vizFullscreenCheckBadge" style="display:none"></span>'
-    + '<button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">✕ 退出全屏</button>'
+    + '<button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">× 退出全屏</button>'
     + '</div>'
     + '<iframe class="viz-fullscreen-iframe" id="vizFullscreenIframe" sandbox="allow-scripts"></iframe>';
   document.body.appendChild(overlay);

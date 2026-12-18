@@ -80,7 +80,7 @@ function openGraphConsistencyPanel() {
     graphConsistencyPanel.className = "graph-consistency-panel aurora-glass aurora-glass--dialog";
     graphConsistencyPanel.innerHTML = ''
       + '<div class="graph-consistency-head"><span class="graph-consistency-title">图体检</span>'
-      + '<button type="button" class="graph-consistency-close" onclick="closeGraphConsistencyPanel()" aria-label="关闭">✕</button></div>'
+      + '<button type="button" class="graph-consistency-close" onclick="closeGraphConsistencyPanel()" aria-label="关闭">×</button></div>'
       + '<div class="graph-consistency-tools">'
       + '<button type="button" onclick="refreshGraphConsistency()">重新体检</button>'
       + '</div>'

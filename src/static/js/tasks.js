@@ -1114,7 +1114,7 @@ function _taskRowHtml(task, options) {
   }
   // 历史记录可以单条删掉（在跑的删不掉——要删先停）
   if (opts.history) {
-    buttons.push('<button type="button" class="task-btn task-btn--mini" data-task-action="forget" title="删除这条记录">✕</button>');
+    buttons.push('<button type="button" class="task-btn task-btn--mini" data-task-action="forget" title="删除这条记录">×</button>');
   }
   const nodes = (hasNodes && expanded)
     ? '<div class="task-node-list">' + task.nodes.map(entry => _taskNodeRowHtml(task, entry)).join('') + '</div>'

@@ -1457,7 +1457,7 @@ var _harnessRunSeq = 0;
       + '</span>'
       + '<button type="button" class="graph-harness-health-chip-act" onclick="applyHarnessHealthChip()">拟整理指令</button>'
       + '<button type="button" class="graph-harness-health-chip-close" onclick="dismissHarnessHealthChip()"'
-      + ' aria-label="收起图体检提示" title="收起（同款问题不再提醒）">✕</button>'
+      + ' aria-label="收起图体检提示" title="收起（同款问题不再提醒）">×</button>'
       + '</div>';
   }
 

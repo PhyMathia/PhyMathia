@@ -86,7 +86,7 @@
         <button class="sidebar-multiselect-btn" id="sessionMultiSelectBtn" onclick="toggleSessionMultiSelect()" title="多选画布">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"></path><path d="M16 4h2a2 2 0 0 1 2 2v2"></path><path d="M20 16v2a2 2 0 0 1-2 2h-2"></path><path d="M8 20H6a2 2 0 0 1-2-2v-2"></path><path d="M9 12h6"></path></svg>
         </button>
-        <button aria-label="关闭" class="sidebar-close" onclick="closeSidebar()">✕</button>
+        <button aria-label="关闭" class="sidebar-close" onclick="closeSidebar()">×</button>
       </div>
     </div>
     <!-- 搜索行（2026-09-30 侧栏改版）：放大镜＋标题过滤＋清除＋新建画布。
@@ -183,7 +183,7 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>
         </button>
         <button class="header-btn task-panel-btn" id="taskPanelBtn" title="任务列表：在跑、排队与历史任务" aria-label="打开任务列表" aria-controls="taskPanel" aria-expanded="false" onclick="toggleTaskPanel(event)">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
           <span class="task-panel-badge" hidden></span>
         </button>
         <button class="header-btn stop-gen-btn" id="stopBtn" title="停止生成" aria-label="停止生成" disabled onclick="stopGeneration()">
@@ -216,7 +216,7 @@
       <div class="graph-search-panel aurora-glass aurora-glass--compact" id="graphSearchPanel" hidden>
         <div class="graph-search-header">
           <input id="graphSearchInput" type="search" placeholder="搜索节点..." autocomplete="off" oninput="graphSearchInputChanged(this.value)" onkeydown="graphSearchKeydown(event)">
-          <button class="graph-search-close" onclick="closeGraphSearchPanel()" title="关闭搜索" aria-label="关闭搜索">✕</button>
+          <button class="graph-search-close" onclick="closeGraphSearchPanel()" title="关闭搜索" aria-label="关闭搜索">×</button>
         </div>
         <div class="graph-search-scope" id="graphSearchScope">
           <button class="graph-search-scope-btn active" data-scope="current" onclick="setGraphSearchScope('current', this)">当前图</button>
@@ -252,7 +252,7 @@
       <div class="socratic-modal aurora-glass aurora-glass--dialog" role="dialog" aria-modal="true" aria-labelledby="socraticModalTitle">
         <div class="socratic-modal-header">
           <span id="socraticModalTitle">苏格拉底追问</span>
-          <button class="socratic-modal-close" type="button" onclick="closeSocraticModal()" aria-label="关闭">✕</button>
+          <button class="socratic-modal-close" type="button" onclick="closeSocraticModal()" aria-label="关闭">×</button>
         </div>
         <div class="socratic-modal-question" id="socraticModalQuestion"></div>
         <textarea id="socraticModalAnswer" rows="4" placeholder="输入你的回答..."></textarea>
@@ -273,7 +273,7 @@
       <div class="socratic-modal aurora-glass aurora-glass--dialog" role="dialog" aria-modal="true">
         <div class="socratic-modal-header">
           <span id="branchModalTitle">追问</span>
-          <button class="socratic-modal-close" type="button" onclick="closeBranchModal()" aria-label="关闭">✕</button>
+          <button class="socratic-modal-close" type="button" onclick="closeBranchModal()" aria-label="关闭">×</button>
         </div>
         <textarea id="branchModalText" rows="6"></textarea>
         <div class="socratic-modal-actions">
@@ -302,7 +302,7 @@
   <div class="knowledge-panel memory-panel aurora-glass aurora-glass--panel" id="memoryPanel">
     <div class="kp-header">
       <h2>记忆</h2>
-      <button aria-label="关闭" class="kp-close" onclick="closeMemoryPanel()">✕</button>
+      <button aria-label="关闭" class="kp-close" onclick="closeMemoryPanel()">×</button>
     </div>
     <div class="memory-body">
       <div class="memory-section">
@@ -378,7 +378,7 @@
           <span class="kp-optimize-progress-track"><span class="kp-optimize-progress-fill" id="kpOptimizeProgressFill"></span></span>
         </span>
         <button class="kp-tool-btn aurora-glass aurora-glass--compact" id="kpOptimizeBtn" onclick="kpOptimizeBtnClicked()" title="用 AI 重述旧摘要（手动/模型结果不动）；运行中再点可停止">✦ 优化摘要</button>
-        <button aria-label="关闭" class="kp-close" onclick="closeKnowledgePanel()">✕</button>
+        <button aria-label="关闭" class="kp-close" onclick="closeKnowledgePanel()">×</button>
       </div>
     </div>
     <div class="kp-tabs">
@@ -497,7 +497,7 @@
         </select>
         <div class="model-desc" id="unifiedModelDesc">未配置模型。请在下方「管理自定义模型」里添加</div>
         <div class="model-tags" id="unifiedModelTags"><span class="model-tag">未配置</span></div>
-        <div class="model-thinking-caption" title="思考程度：六个功能统一跟随主模型的档位；切到「详细」可单独配置">思考强度（应用到全部功能）</div>
+        <div class="model-thinking-caption" title="思考强度">思考强度（应用到全部功能）</div>
         <div class="thinking-slider-mount" id="unifiedThinkingSlider"></div>
       </div>
     </div>
@@ -509,7 +509,7 @@
       </select>
       <div class="model-desc" id="agentModelDesc">未配置模型。请在模型设置中添加</div>
       <div class="model-tags" id="agentModelTags"><span class="model-tag">未配置</span></div>
-      <div class="model-thinking-caption" title="思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="agentModelThinking" data-role="agent"></div>
     </div>
     <div class="model-section">
@@ -519,7 +519,7 @@
       </select>
       <div class="model-desc" id="htmlModelDesc">默认与主模型相同，无需单独配置</div>
       <div class="model-tags" id="htmlModelTags"><span class="model-tag">可选</span></div>
-      <div class="model-thinking-caption" title="思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="htmlModelThinking" data-role="html"></div>
     </div>
     <div class="model-section">
@@ -529,7 +529,7 @@
       </select>
       <div class="model-desc" id="graphModelDesc">默认与主模型相同，无需单独配置</div>
       <div class="model-tags" id="graphModelTags"><span class="model-tag">可选</span></div>
-      <div class="model-thinking-caption" title="思考强度：自动＝由 Φ 面板深度思考按钮/相位默认决定；其余档位按当前模型真实支持的可调档显示">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="graphModelThinking" data-role="graph"></div>
     </div>
     <div class="model-section">
@@ -539,7 +539,7 @@
       </select>
       <div class="model-desc" id="branchModelDesc">默认与主模型相同，无需单独配置</div>
       <div class="model-tags" id="branchModelTags"><span class="model-tag">可选</span></div>
-      <div class="model-thinking-caption" title="思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="branchModelThinking" data-role="branch"></div>
     </div>
     <div class="model-section">
@@ -549,7 +549,7 @@
       </select>
       <div class="model-desc" id="descriptorModelDesc">默认与主模型相同，无需单独配置</div>
       <div class="model-tags" id="descriptorModelTags"><span class="model-tag">可选</span></div>
-      <div class="model-thinking-caption" title="思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="descriptorModelThinking" data-role="descriptor"></div>
     </div>
     <div class="model-section">
@@ -559,7 +559,7 @@
       </select>
       <div class="model-desc" id="quizModelDesc">默认与主模型相同，无需单独配置</div>
       <div class="model-tags" id="quizModelTags"><span class="model-tag">可选</span></div>
-      <div class="model-thinking-caption" title="思考强度：档位按当前模型真实支持的强度档显示，拖动或点轨道即改">思考强度</div>
+      <div class="model-thinking-caption" title="思考强度">思考强度</div>
       <div class="thinking-slider-mount" id="quizModelThinking" data-role="quiz"></div>
     </div>
     </div>
@@ -806,7 +806,7 @@
   <div class="level-panel menu-panel aurora-glass aurora-glass--compact" id="knowledgeMenu">
     <div class="level-option" onclick="event.stopPropagation(); closeKnowledgeMenu(); openContinentView()"><span class="level-emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><ellipse cx="12" cy="12" rx="4.5" ry="9"></ellipse></svg></span> 知识大陆</div>
     <div class="level-option" onclick="event.stopPropagation(); closeKnowledgeMenu(); toggleKnowledgePanel()"><span class="level-emoji"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path><line x1="8" y1="7" x2="16" y2="7"></line><line x1="8" y1="11" x2="14" y2="11"></line></svg></span> 知识总览</div>
-    <div class="level-option menu-submenu-host" onclick="event.stopPropagation(); toggleKnowledgeQuizSubmenu(event)"><span class="level-emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M8.5 12.5l2.2 2.2 4.8-5"></path></svg></span> 知识检测<span class="menu-submenu-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg></span>
+    <div class="level-option menu-submenu-host" onclick="event.stopPropagation(); toggleKnowledgeQuizSubmenu(event)"><span class="level-emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M8.5 12.5l2.2 2.2 4.8-5"></path></svg></span> 知识检测<span class="menu-submenu-arrow"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg></span>
       <div class="menu-submenu aurora-glass aurora-glass--compact" id="knowledgeQuizSubmenu">
         <div class="level-option" onclick="event.stopPropagation(); closeKnowledgeMenu(); openQuiz()"><span class="level-emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M8.5 12.5l2.2 2.2 4.8-5"></path></svg></span> 画布检测</div>
         <div class="level-option" onclick="event.stopPropagation(); closeKnowledgeMenu(); openQuizGlobalDashboard()"><span class="level-emoji"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"></rect><path d="M8.5 12.5l2.2 2.2 4.8-5"></path></svg></span> 检测总览</div>
@@ -931,7 +931,7 @@
           <h3 id="mwTitle">先配一个 AI 模型</h3>
           <p class="mw-lede">选服务商、填密钥、测通，约半分钟。之后随时可在「模型设置」里改。</p>
         </div>
-        <button type="button" class="mw-close" onclick="modelWizardSkip()" aria-label="关闭">✕</button>
+        <button type="button" class="mw-close" onclick="modelWizardSkip()" aria-label="关闭">×</button>
       </header>
 
       <div class="mw-step-title"><span class="mw-step-num">1</span><span>选择服务商</span><span class="mw-step-rule"></span></div>
@@ -965,7 +965,7 @@
     <div class="viz-fullscreen-bar aurora-glass aurora-glass--panel">
       <span class="viz-fullscreen-title" id="vizFullscreenTitle">交互式可视化</span>
       <span class="viz-check-badge" id="vizFullscreenCheckBadge" style="display:none"></span>
-      <button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">✕ 退出全屏</button>
+      <button class="viz-fullscreen-close" aria-label="退出全屏" onclick="closeVizFullscreen()">× 退出全屏</button>
     </div>
     <iframe class="viz-fullscreen-iframe" id="vizFullscreenIframe" sandbox="allow-scripts"></iframe>
   </div>
@@ -985,7 +985,7 @@
           <div class="example-guide-title">内置示例图讲解 <span class="example-guide-count" id="exampleGuideStepCount"></span></div>
           <div class="example-guide-subtitle">已载入示例图，可边点边学；关闭后恢复你的原图</div>
         </div>
-        <button aria-label="关闭" class="example-guide-close" onclick="closeExampleGuide()" title="关闭">✕</button>
+        <button aria-label="关闭" class="example-guide-close" onclick="closeExampleGuide()" title="关闭">×</button>
       </div>
       <div class="example-guide-body">
         <div class="example-guide-panel">
@@ -1013,7 +1013,7 @@
     <div class="settings-drawer aurora-glass aurora-glass--panel">
       <div class="settings-drawer-head">
         <span class="settings-drawer-title">设置</span>
-        <button type="button" class="settings-drawer-close" onclick="closeSettingsDrawer()" title="关闭设置" aria-label="关闭设置">✕</button>
+        <button type="button" class="settings-drawer-close" onclick="closeSettingsDrawer()" title="关闭设置" aria-label="关闭设置">×</button>
       </div>
       <div class="settings-drawer-body">
         <nav class="settings-nav" id="settingsNav" aria-label="设置分组"></nav>
