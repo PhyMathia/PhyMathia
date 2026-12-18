@@ -866,18 +866,40 @@ function captureShot(opts){
           var exclude=['input[type="password"]','[data-pm-phi-ignore]'];
           await waitPaint();
           var cap=await window.snapdom(document.body,{scale:scale,dpr:1,clip:"viewport",exclude:exclude});
+          var bgColor=(function(){
+            var pick=function(el){
+              try{
+                if(!el)return"";
+                var c=window.getComputedStyle(el).backgroundColor||"";
+                if(!c||c==="transparent"||c==="rgba(0, 0, 0, 0)")return"";
+                var m=c.match(/^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/i);
+                if(m&&parseFloat(m[1])<=0.02)return"";
+                return c;
+              }catch(e){return"";}
+            };
+            var c=pick(document.body)||pick(document.documentElement);
+            if(c)return c;
+            var th="";
+            try{th=String(document.documentElement.getAttribute("data-theme")||"");}catch(e){}
+            if(th==="light")return"#ffffff";
+            if(th==="dark")return"#0b1220";
+            try{if(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches)return"#0b1220";}catch(e){}
+            return"#0b1220";
+          })();
           var src=await cap.toCanvas();
           var out=document.createElement("canvas");
           out.width=Math.max(1,src.width||1);out.height=Math.max(1,src.height||1);
           var g=out.getContext("2d");
-          g.fillStyle="#ffffff";g.fillRect(0,0,out.width,out.height);
+          g.fillStyle=bgColor;g.fillRect(0,0,out.width,out.height);
           g.drawImage(src,0,0);
           var mime="image/png";
           var data=out.toDataURL(mime);
           // 极端复杂的画布 PNG 会过大：改用高质量 JPEG，仍明显高于旧 q0.82。
           if(!data||data.length>20000000){data=out.toDataURL("image/jpeg",0.95);mime="image/jpeg";}
           if(!/^data:image\/(?:png|jpeg);base64,/.test(data))throw new Error("截图编码失败");
-          resolve({dataUrl:data,width:out.width,height:out.height,source:"auto",mime:mime,meta:viewMeta(opts.point)});
+          var meta=viewMeta(opts.point);
+          meta.bgColor=bgColor;
+          resolve({dataUrl:data,width:out.width,height:out.height,source:"auto",mime:mime,meta:meta});
         }catch(e){reject(e);}
         finally{clearLongSkip(marked);shotBusy=false;}
       })();

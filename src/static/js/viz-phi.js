@@ -34,6 +34,8 @@ const VIZ_PHI_MAX_THREADS = 12;     // 每张图最多保留的会话数（超�
 const VIZ_PHI_MAX_THREAD_TITLE = 30;    // 会话改名长度上限（与主页面 Φ 会话一致）
 const VIZ_PHI_MAX_HISTORY_MSG = 4000;   // 同会话历史里单条助手消息字符上限
 const VIZ_PHI_MAX_HISTORY_CHARS = 20000; // 同会话历史总预算（从新到旧累加）
+const VIZ_PHI_MAX_FIX_HISTORY_MSG = 1500;   // 改图历史单条字符上限
+const VIZ_PHI_MAX_FIX_HISTORY_CHARS = 8000; // 改图历史总预算（精简防噪音）
 const VIZ_PHI_MAX_ERRORS = 20;      // 运行错误去重后上限
 const VIZ_PHI_STREAM_PAINT_MS = 90; // 流式文字刷新节流
 const VIZ_PHI_PET_SIZE = 86;        // 常驻 Φ 形象边长（px）＝主页面桌宠 108 的 80%，折叠/展开共用
@@ -372,13 +374,17 @@ function vizPhiStripBridges(html) {
 function vizPhiIntent(text) {
   const t = String(text || '').trim();
   if (!t) return '';
-  const FIX_RE = /(改成|换成|换掉|调整|调成|调大|调小|修一下|修下|修复|加个|加上|加一个|删掉|删除|去掉|放大|缩小|挪到|移到|颜色|位置|错位|不对|坏了|不显示|显示不|报错|空白|没反应|点不动|卡住|重叠|挡住|橙色|红色|蓝色|绿色|紫色|粗一点|细一点|大一点|小一点|宽一点|窄一点)/;
-  const QA_RE = /(为什么|为何|是什么|什么是|怎么|如何|解释|公式|含义|意思|区别|哪个|哪里|多少|作用|原理|表示|对应|关系|计算|证明|推导|单位|变量|参数|读法|趋势)/;
+  const FIX_RE = /(改成|换成|换掉|改为|变成|设为|调整|调成|调大|调小|修一下|修下|修复|加个|加上|加一个|增加|添加|补充|删掉|删除|去掉|移除|放大|缩小|挪到|移到|暂停|播放|拖拽|拖动|默认|隐藏|显示|自适应|居中|对齐|高亮|复位|重置|切换|开启|关闭|颜色|位置|错位|不对|坏了|不显示|显示不|报错|空白|没反应|点不动|卡住|重叠|挡住|橙色|红色|蓝色|绿色|紫色|粗一点|细一点|大一点|小一点|宽一点|窄一点)/;
+  const QA_RE = /(为什么|为何|是什么|什么是|怎么|如何|解释|公式|含义|意思|区别|哪个|哪里|多少|作用|原理|表示|对应|关系|计算|证明|推导|单位|变量|参数|读法|趋势|告诉我|请问)/;
+  const STRONG_QA_RE = /(解释|为什么|为何|含义|意思|告诉我|请问|是什么|什么是|怎么理解|怎么算|推导|证明|区别|原理)/;
+  const EXPLICIT_FIX_RE = /(改成|换成|换掉|改为|变成|设为|调成|调大|调小|修一下|修下|修复|帮我修|删掉|删除|去掉|移除|加个|加上|加一个|挪到|移到|粗一点|细一点|大一点|小一点|宽一点|窄一点)/;
   const hasFix = FIX_RE.test(t);
   const hasQa = QA_RE.test(t);
   if (hasFix && !hasQa) return 'fix';
   if (hasQa && !hasFix) return 'qa';
   if (!hasFix && !hasQa) return '';
+  // 强问答词优先于「帮我/请/麻烦」祈使标记，避免「帮我解释一下红色曲线的位置」误判改图。
+  if (STRONG_QA_RE.test(t) && !EXPLICIT_FIX_RE.test(t)) return 'qa';
   // 两边都有：明确在提问（问号/吗/呢，且不是「帮我/把…」祈使句）→ 答疑
   const asks = /[？?]|吗[？?]?$|呢[？?]?$/.test(t);
   const imperative = /(帮我|请|麻烦|把|给我)/.test(t);
@@ -917,12 +923,270 @@ function vizPhiBuildContext(html, chips, question, shots) {
   return _vizPhiBuildQaContext(html, chips, question, shots).context;
 }
 
-// 改图上下文（纯函数，冒烟直测）：完整源码 + 元素标签 + 运行错误 + 截图 + 修改要求。
-// 与答疑上下文分开：改图要求模型整体返回页面，所以源码不截断（超限在调用前就拒）；
-// 2026-12-16 起顺带压缩空白/注释/内联图（上限 120000 不变，压缩后仍超才拒）。
-function vizPhiBuildFixContext(html, chips, instruction, errors, shots) {
+// ===== 改图可编辑视图、占位符抽离还原、局部补丁协议与防退化校验（2026-12-18） =====
+function _vizPhiNormLf(text) {
+  return String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+}
+
+// 改图专用「可编辑视图」（纯函数，冒烟直测）：
+// 只去桥 + 归一 CRLF + 用稳定 token 抽离大块内联 data: URI；
+// 绝不压空白、不删注释，保证 <script>/<pre>/<textarea> 字节级原样，
+// 且与局部补丁（SEARCH/REPLACE）匹配视图 100% 一致。
+function vizPhiPrepareEditableHtml(html) {
+  const raw = _vizPhiNormLf(vizPhiStripBridges(html));
+  let prefix = '__PM_INLINE_';
+  let guard = 0;
+  while (raw.indexOf(prefix) >= 0 && guard < 16) {
+    guard++;
+    prefix = '__PM_INLINE_R' + guard + '_';
+  }
+  const tokens = [];
+  const dataRe = /data:[a-zA-Z0-9.+/-]+;base64,[A-Za-z0-9+/=]{64,}/g;
+  const view = raw.replace(dataRe, function (match) {
+    const token = prefix + tokens.length + '__';
+    tokens.push({ token, value: match });
+    return token;
+  });
+  return { view, tokens, prefix };
+}
+
+function vizPhiInstructionAllowsRemoveMedia(instruction) {
+  const t = String(instruction || '');
+  return /(删掉|删除|去掉|移除|清空|不要).{0,10}(图|图片|背景图|logo|图标|音频|字体|贴图|纹理|照片)/i.test(t);
+}
+
+// 还原内联资源 token（纯函数，冒烟直测）：
+// 校验缺失 token 与残留未知占位符；用户明确要求删图时允许缺失但仍拦截残留占位符。
+function vizPhiRestoreInlineTokens(html, tokens, opts) {
+  let out = _vizPhiNormLf(html);
+  const list = Array.isArray(tokens) ? tokens : [];
+  const prefix = (opts && opts.prefix) ? String(opts.prefix) : '__PM_INLINE_';
+  const allowMissing = !!(opts && opts.allowMissing);
+  const missing = [];
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || !item.token) continue;
+    if (out.indexOf(item.token) < 0) {
+      missing.push(item.token);
+    } else {
+      out = out.split(item.token).join(item.value);
+    }
+  }
+  const esc = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const strayRe = new RegExp(esc + '[A-Za-z0-9_]+__', 'g');
+  const stray = [];
+  let m;
+  while ((m = strayRe.exec(out)) !== null) {
+    if (stray.indexOf(m[0]) < 0) stray.push(m[0]);
+  }
+  const ok = stray.length === 0 && (allowMissing || missing.length === 0);
+  return { ok, html: out, missing, stray };
+}
+
+// 判定是否应跳过补丁直接走整页重写（纯函数，冒烟直测）：
+// 结构重构词 / 严重多报错 / 极短页面直接整页重写；其余默认先走局部补丁。
+function vizPhiShouldUseFullRewrite(instruction, errors, editableView) {
+  const t = String(instruction || '');
+  if (/(重写|重构|重做|重新生成|换一种实现|彻底改|从头写|推倒重来)/.test(t)) return true;
+  if (Array.isArray(errors) && errors.length >= 3) return true;
+  if (String(editableView || '').length < 1200) return true;
+  return false;
+}
+
+// 解析多块 SEARCH/REPLACE 补丁（纯函数，冒烟直测）。
+// 允许在首个补丁块前附 1–2 行极简改动摘要（限 160 字）。
+function vizPhiParseSearchReplaceBlocks(reply) {
+  const text = _vizPhiNormLf(reply);
+  const re = /<<<<<<< SEARCH\n([\s\S]*?)\n=======\n([\s\S]*?)\n>>>>>>> REPLACE/g;
+  const blocks = [];
+  let firstIdx = -1;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (firstIdx < 0) firstIdx = m.index;
+    blocks.push({ search: m[1], replace: m[2] });
+  }
+  if (!blocks.length) {
+    return { ok: false, blocks: [], summary: '', error: '未解析到 SEARCH/REPLACE 补丁块' };
+  }
+  let summary = '';
+  if (firstIdx > 0) {
+    summary = text.slice(0, firstIdx)
+      .replace(/```[a-zA-Z0-9_-]*\n?/g, '')
+      .replace(/\n+/g, ' ')
+      .trim()
+      .slice(0, 160);
+  }
+  return { ok: true, blocks, summary, error: '' };
+}
+
+// 在同一可编辑视图上按顺序精确唯一匹配应用补丁（纯函数，冒烟直测）。
+// 只做 CRLF 归一，不做模糊空白匹配（避免破坏 JS 模板字符串）。
+function vizPhiApplySearchReplace(viewHtml, blocks) {
+  let out = _vizPhiNormLf(viewHtml);
+  const list = Array.isArray(blocks) ? blocks : [];
+  if (!list.length) return { ok: false, html: '', reason: 'empty-blocks', index: 0, count: 0 };
+  for (let i = 0; i < list.length; i++) {
+    const b = list[i];
+    const search = _vizPhiNormLf(b && b.search);
+    const replace = _vizPhiNormLf(b && b.replace);
+    if (!search) return { ok: false, html: '', reason: 'empty-search', index: i, count: 0 };
+    const first = out.indexOf(search);
+    if (first < 0) return { ok: false, html: '', reason: 'not-found', index: i, count: 0 };
+    const second = out.indexOf(search, first + search.length);
+    if (second >= 0) {
+      let count = 2;
+      let pos = second + search.length;
+      while ((pos = out.indexOf(search, pos)) >= 0) { count++; pos += search.length; }
+      return { ok: false, html: '', reason: 'ambiguous', index: i, count };
+    }
+    out = out.slice(0, first) + replace + out.slice(first + search.length);
+  }
+  return { ok: true, html: out, appliedCount: list.length, reason: '', index: -1, count: 1 };
+}
+
+// 提取模型在 ```html 块前附带的极简说明（限 160 字）。
+function vizPhiExtractFixSummary(reply) {
+  const text = _vizPhiNormLf(reply);
+  const fenceAt = text.search(/```html\b/i);
+  if (fenceAt <= 0) return '';
+  return text.slice(0, fenceAt).replace(/\n+/g, ' ').trim().slice(0, 160);
+}
+
+// 防退化校验（纯函数，冒烟直测）：
+// 硬伤：不完整 HTML / 残留占位 token / 缺失 token（非删图）/ 懒惰省略标记 / 经典 script 语法错误；
+// 软警告：非简化意图下的长度骤降 >40%（触发重试或提示，不粗暴吞掉合法简化）。
+function vizPhiValidateFixedHtml(oldHtml, newHtml, opts) {
+  const errors = [];
+  const warnings = [];
+  const next = String(newHtml || '').trim();
+  const prev = String(oldHtml || '').trim();
+  const instruction = String((opts && opts.instruction) || '');
+  const complete = (typeof _looksLikeCompleteHtml === 'function')
+    ? _looksLikeCompleteHtml(next)
+    : (next.length >= 100 && /<html[\s>]|<!doctype|<body[\s>]/i.test(next) && /<\/html>|<\/body>/i.test(next));
+  if (!complete) errors.push('返回的 HTML 不完整（缺少结束标签）');
+  if (/(\/\/\s*\.\.\.|\/\*\s*\.\.\.|<!--\s*\.\.\.)\s*(其余|剩余|其他|原样|省略|unchanged|omitted)/i.test(next)) {
+    errors.push('源码中出现省略占位注释，可能丢掉了原有代码');
+  }
+  // 经典 <script> 语法检查：跳过带 src、非 JS type、module 及含顶层 import/export/await 的脚本
+  const scriptRe = /<script\b([^>]*)>([\s\S]*?)<\/script>/gi;
+  let sm;
+  let scriptIdx = 0;
+  while ((sm = scriptRe.exec(next)) !== null) {
+    scriptIdx++;
+    const attrs = String(sm[1] || '');
+    const code = String(sm[2] || '').trim();
+    if (!code) continue;
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const typeMatch = attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i);
+    if (typeMatch) {
+      const tp = typeMatch[1].toLowerCase();
+      if (tp === 'module' || tp === 'importmap' || tp === 'application/json' || tp === 'application/ld+json'
+          || (tp !== 'text/javascript' && tp !== 'application/javascript')) {
+        continue;
+      }
+    }
+    if (/^\s*(import|export)\b/m.test(code) || /\bawait\b/.test(code)) continue;
+    try {
+      // eslint-disable-next-line no-new-func
+      new Function(code);
+    } catch (e) {
+      errors.push('第 ' + scriptIdx + ' 段脚本存在语法错误：' + vizPhiClamp(e && e.message || 'SyntaxError', 120));
+      break;
+    }
+  }
+  const allowShrink = /(简化|精简|删掉|删除|去掉|只保留|移除|缩减|清空)/.test(instruction);
+  if (prev.length >= 2000 && next.length > 0 && next.length < prev.length * 0.6 && !allowShrink) {
+    const pct = Math.round((1 - next.length / prev.length) * 100);
+    warnings.push('新页面长度比原版骤降 ' + pct + '%，可能遗漏了原有组件或脚本');
+  }
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+// 轻量行级/字符级 diff 统计（纯函数，冒烟直测）：零依赖、确定性摘要。
+function vizPhiDiffStats(oldText, newText) {
+  const a = _vizPhiNormLf(oldText);
+  const b = _vizPhiNormLf(newText);
+  const aLines = a ? a.split('\n') : [];
+  const bLines = b ? b.split('\n') : [];
+  const freq = new Map();
+  for (let i = 0; i < aLines.length; i++) {
+    const line = aLines[i];
+    freq.set(line, (freq.get(line) || 0) + 1);
+  }
+  let common = 0;
+  for (let i = 0; i < bLines.length; i++) {
+    const line = bLines[i];
+    const c = freq.get(line) || 0;
+    if (c > 0) {
+      common++;
+      freq.set(line, c - 1);
+    }
+  }
+  const removed = Math.max(0, aLines.length - common);
+  const added = Math.max(0, bLines.length - common);
+  const charDelta = b.length - a.length;
+  const deltaStr = (charDelta >= 0 ? '+' : '') + charDelta;
+  const text = '（改动统计：+' + added + ' / -' + removed + ' 行，' + deltaStr + ' 字符）';
+  return { added, removed, charDelta, text };
+}
+
+// 局部补丁上下文（纯函数，冒烟直测）：基于与匹配一致的可编辑视图。
+function vizPhiBuildPatchContext(editableView, chips, instruction, errors, shots, hasTokens) {
   const parts = [];
-  let source = vizPhiCompactHtml(vizPhiStripBridges(html));
+  const source = _vizPhiNormLf(editableView);
+  parts.push('【当前交互可视化源码（请使用 SEARCH/REPLACE 块做局部修改，不要整页重写）】');
+  parts.push('```html\n' + source + '\n```');
+  if (hasTokens) {
+    parts.push('注意：源码中的 __PM_INLINE_*__ 是内联资源占位符，除非用户明确要求删除对应图片/资源，否则必须原样保留、禁止修改编号或内容。');
+  }
+  const list = Array.isArray(chips) ? chips : [];
+  if (list.length) {
+    const lines = ['【用户在图上选中的元素】'];
+    list.forEach((c, i) => {
+      if (!c) return;
+      let line = (i + 1) + '. 选择器: ' + vizPhiClamp(c.selector, 500);
+      if (c.htmlSummary) line += '\n   HTML 摘要: ' + vizPhiClamp(c.htmlSummary, 700);
+      if (c.text) line += '\n   可见文本: ' + vizPhiClamp(c.text, 200);
+      if (c.rect) line += '\n   位置（iframe 视口）: x=' + Math.round(Number(c.rect.x) || 0)
+        + ', y=' + Math.round(Number(c.rect.y) || 0)
+        + ', w=' + Math.round(Number(c.rect.w) || 0)
+        + ', h=' + Math.round(Number(c.rect.h) || 0);
+      if (c.alive === false) line += '\n   注意: 该元素已不在当前页面上';
+      lines.push(line);
+    });
+    lines.push('定位以选择器与 HTML 摘要为准；位置只作参考，不要猜位置。');
+    parts.push(lines.join('\n'));
+  }
+  const errList = Array.isArray(errors) ? errors.slice(-8) : [];
+  if (errList.length) {
+    const lines = ['【页面运行错误】'];
+    errList.forEach((err, i) => {
+      if (!err) return;
+      let line = (i + 1) + '. ' + vizPhiClamp(err.message, 500);
+      if (err.stack) line += '\n   堆栈: ' + vizPhiClamp(err.stack, 800);
+      lines.push(line);
+    });
+    lines.push('先修掉这些错误，再落实下面的修改要求；不要只把报错吞掉。');
+    parts.push(lines.join('\n'));
+  }
+  const shotsSection = vizPhiShotsSection(shots);
+  if (shotsSection) parts.push(shotsSection);
+  parts.push('【修改要求】\n' + String(instruction || '').trim());
+  parts.push('返回要求：先用 1 句话（不超过 60 字）概括改了什么，再输出一个或多个精确补丁块，格式严格如下：\n'
+    + '<<<<<<< SEARCH\n（从上面源码里原样复制的唯一片段，包含足够上下文行以保证全局唯一）\n=======\n（替换后的新代码）\n>>>>>>> REPLACE\n'
+    + '不要输出整页 HTML，不要用省略号，不要改写未涉及的缩进与空白。');
+  return parts.join('\n\n');
+}
+
+// 改图上下文（纯函数，冒烟直测）：完整源码（可编辑视图）+ 元素标签 + 运行错误 + 截图 + 修改要求。
+// 2026-12-18：不再复用答疑压缩，改用 vizPhiPrepareEditableHtml 抽离内联大资源并保留 script/pre 原始空白。
+function vizPhiBuildFixContext(html, chips, instruction, errors, shots, editableObj) {
+  const parts = [];
+  const prep = (editableObj && typeof editableObj.view === 'string')
+    ? editableObj
+    : vizPhiPrepareEditableHtml(html);
+  let source = prep.view;
   let truncated = false;
   if (source.length > VIZ_PHI_MAX_FIX_HTML) {
     source = source.slice(0, VIZ_PHI_MAX_FIX_HTML);
@@ -930,6 +1194,9 @@ function vizPhiBuildFixContext(html, chips, instruction, errors, shots) {
   }
   parts.push('【当前交互可视化源码（必须整体返回修改后的完整页面）】');
   parts.push('```html\n' + source + '\n```');
+  if (prep.tokens && prep.tokens.length) {
+    parts.push('注意：源码中的 ' + prep.prefix + '*__ 是内联资源占位符，除非用户明确要求删除对应图片/资源，否则必须原样保留、不得改写。');
+  }
   if (truncated) parts.push('（源码过长，已截断到 ' + VIZ_PHI_MAX_FIX_HTML + ' 字符；请在返回时保留未展示部分，不要删改看不到的代码。）');
   const list = Array.isArray(chips) ? chips : [];
   if (list.length) {
@@ -980,13 +1247,15 @@ function vizPhiExtractFixedHtml(reply) {
   return String(html || '').trim();
 }
 
-// 把消息 content 里第一个「完整的 ```html 围栏」替换成新页面；找不到返回 ''。
-// 只认完整页（半截片段不当写回目标，否则会把后续文本一起吃掉）。
-function vizPhiReplaceHtmlBlock(content, html) {
+// 把消息 content 里与 fromHtml 对应的「完整 ```html 围栏」替换成新页面；找不到返回 ''。
+// 2026-12-18：支持第 3 参 fromHtml 精确匹配；未传 fromHtml 保持旧 2 参兼容；
+// 传了 fromHtml 但精确匹配失败时：仅 1 个完整块仍允许替换，多个块则拒绝（返回 ''）避免写错位置。
+function vizPhiReplaceHtmlBlock(content, html, fromHtml) {
   const source = String(content || '');
   const next = String(html || '').trim().replace(/```/g, '`\u200b``');
   if (!source || !next) return '';
   const re = /```html\s*([\s\S]*?)```/gi;
+  const blocks = [];
   let match;
   while ((match = re.exec(source)) !== null) {
     const inner = String(match[1] || '').trim();
@@ -994,11 +1263,24 @@ function vizPhiReplaceHtmlBlock(content, html) {
       ? _looksLikeCompleteHtml(inner)
       : (inner.length >= 100 && /<\/html>|<\/body>/i.test(inner));
     if (!complete) continue;
-    const start = match.index;
-    const end = start + match[0].length;
-    return source.slice(0, start) + '```html\n' + next + '\n```' + source.slice(end);
+    blocks.push({ start: match.index, end: match.index + match[0].length, inner });
   }
-  return '';
+  if (!blocks.length) return '';
+  let picked = null;
+  if (typeof fromHtml === 'string' && fromHtml.trim()) {
+    const want = _vizPhiNormLf(vizPhiStripBridges(fromHtml)).trim();
+    for (let i = 0; i < blocks.length; i++) {
+      const cand = _vizPhiNormLf(vizPhiStripBridges(blocks[i].inner)).trim();
+      if (cand === want) { picked = blocks[i]; break; }
+    }
+    if (!picked) {
+      if (blocks.length === 1) picked = blocks[0];
+      else return '';
+    }
+  } else {
+    picked = blocks[0];
+  }
+  return source.slice(0, picked.start) + '```html\n' + next + '\n```' + source.slice(picked.end);
 }
 
 // 从成品 HTML（含桥）里取出四座桥脚本；预览页重渲染时要重新注入，否则新页面
@@ -1036,6 +1318,8 @@ function vizPhiWriteBackErrorText(reason) {
     'no-spec-block': '这条回答里找不到对应的 <viz-spec> 内容单（可能来自节点手动改动），改动没有保存。',
     'spec-invalid': '模型返回的内容单不合法，这次没有写回；可以再试一次或改回整页改图。',
     'no-opener': '主页面已关闭，改动只在当前预览页；请回主页面再改。',
+    'writeback-timeout': '主页面写回超时（可能已切换或无响应），改动没有保存。',
+    'multi-block': '这条回答里有多个 HTML 代码块且无法精确定位当前图，为避免写错位置已中止。',
     'writeback-failed': '写回失败，页面没有变化。',
   };
   return map[String(reason || '')] || '写回失败，页面没有变化。';
@@ -1043,7 +1327,7 @@ function vizPhiWriteBackErrorText(reason) {
 
 // 写回主页面：按归属消息时间戳找到原文 → 换掉完整 html 围栏 → 保存会话 → 重渲染。
 // 重渲染后同一槽位复用同一 vizId（render.js 的 _vizSlotKeys），面板消息/标签/撤销栈不断。
-async function vizPhiWriteBackToMessage(timestamp, newHtml) {
+async function vizPhiWriteBackToMessage(timestamp, newHtml, fromHtml) {
   const ts = String(timestamp || '');
   if (!ts) return { ok: false, reason: 'no-owner' };
   let history = null;
@@ -1054,8 +1338,11 @@ async function vizPhiWriteBackToMessage(timestamp, newHtml) {
   if (!Array.isArray(history)) return { ok: false, reason: 'no-message' };
   const message = history.find((item) => item && String(item.timestamp || '') === ts);
   if (!message) return { ok: false, reason: 'no-message' };
-  const nextContent = vizPhiReplaceHtmlBlock(message.content || '', newHtml);
-  if (!nextContent) return { ok: false, reason: 'no-block' };
+  const nextContent = vizPhiReplaceHtmlBlock(message.content || '', newHtml, fromHtml);
+  if (!nextContent) {
+    const hasAny = !!vizPhiReplaceHtmlBlock(message.content || '', newHtml);
+    return { ok: false, reason: hasAny ? 'multi-block' : 'no-block' };
+  }
   if (typeof window === 'undefined' || typeof window.updateChatHistoryMessage !== 'function') {
     return { ok: false, reason: 'no-message' };
   }
@@ -1071,11 +1358,11 @@ async function vizPhiWriteBackToMessage(timestamp, newHtml) {
 }
 
 // 统一写回入口：预览页有自己的宿主（window.vizPhiWriteBack），主应用写归属消息。
-async function vizPhiApplyHtml(st, newHtml) {
+async function vizPhiApplyHtml(st, newHtml, fromHtml) {
   if (!st || !newHtml) return { ok: false, reason: 'writeback-failed' };
   if (typeof window !== 'undefined' && typeof window.vizPhiWriteBack === 'function') {
     try {
-      const res = await window.vizPhiWriteBack(st.vizId, String(newHtml));
+      const res = await window.vizPhiWriteBack(st.vizId, String(newHtml), typeof fromHtml === 'string' ? fromHtml : '');
       if (res && typeof res === 'object') return res;
       return res === false ? { ok: false, reason: 'writeback-failed' } : { ok: true, target: 'preview' };
     } catch (e) {
@@ -1085,7 +1372,7 @@ async function vizPhiApplyHtml(st, newHtml) {
   let owner = null;
   try { owner = (typeof _vizOwner !== 'undefined' && _vizOwner) ? _vizOwner[st.vizId] : null; } catch (e) { owner = null; }
   if (!owner || !owner.timestamp) return { ok: false, reason: 'no-owner' };
-  return vizPhiWriteBackToMessage(owner.timestamp, String(newHtml));
+  return vizPhiWriteBackToMessage(owner.timestamp, String(newHtml), fromHtml);
 }
 
 // 新标签页把改好的 HTML postMessage 回主页面（第 3 期跨窗口写回）。
@@ -1108,13 +1395,16 @@ async function _vizPhiOnExternalWriteBack(ev) {
   } else {
     const html = String(d.html || '');
     if (!html || html.length > 400000) return;
-    res = await vizPhiWriteBackToMessage(d.timestamp, html);
+    res = await vizPhiWriteBackToMessage(d.timestamp, html, typeof d.fromHtml === 'string' ? d.fromHtml : '');
   }
   try {
     if (ev.source && typeof ev.source.postMessage === 'function') {
       ev.source.postMessage({
         type: isSpec ? 'phymathia-viz-phi-writeback-spec-ack' : 'phymathia-viz-phi-writeback-ack',
-        ok: !!(res && res.ok), timestamp: d.timestamp
+        ok: !!(res && res.ok),
+        reason: (res && res.reason) ? String(res.reason) : '',
+        reqId: d.reqId ? String(d.reqId) : '',
+        timestamp: d.timestamp
       }, location.origin);
     }
   } catch (e) { /* 预览页已关：写回成功就够 */ }
@@ -1246,13 +1536,19 @@ async function vizPhiRollbackToBefore(st, fixMsgIds) {
       if (!current) return { ok: false, reason: 'no-spec' };
       result = await vizPhiApplySpec(st, current, snap.spec);
     } else {
-      result = await vizPhiApplyHtml(st, snap.html);
+      const currentHtml = vizPhiHtmlForViz(st.vizId);
+      result = await vizPhiApplyHtml(st, snap.html, currentHtml);
     }
     if (!result || !result.ok) {
       return { ok: false, reason: (result && result.reason) || 'writeback-failed' };
     }
     delete msg._before;
     st.undoStack = (Array.isArray(st.undoStack) ? st.undoStack : []).filter((e) => !(e && e.msgId === msg.id));
+  }
+  if (entries.length) {
+    st.redoStack = [];
+    st.comparing = false;
+    _vizPhiClearErrors(st, true);
   }
   return { ok: true };
 }
@@ -1316,6 +1612,59 @@ function vizPhiHistoryMessages(thread, opts) {
 
 function _vizPhiHistoryHasFix(thread, opts) {
   return _vizPhiHistoryBuild(thread, opts).hasFix;
+}
+
+// 改图历史（2026-12-18，纯函数，冒烟直测）：
+// 预算更紧（默认 8000 / 单条 1500），跳过助手的改图套话（「已按你的要求改好…」等），
+// 只留用户指令与答疑结论，避免给改图模型塞满噪音。
+function _vizPhiFixHistoryBuild(thread, opts) {
+  const list = _vizPhiHistorySource(thread, opts);
+  const budget = (opts && Number.isFinite(Number(opts.maxChars)))
+    ? Number(opts.maxChars) : VIZ_PHI_MAX_FIX_HISTORY_CHARS;
+  const perMsg = (opts && Number.isFinite(Number(opts.maxMsgChars)))
+    ? Number(opts.maxMsgChars) : VIZ_PHI_MAX_FIX_HISTORY_MSG;
+  const boilerplateRe = /^(已按你的要求改好|已改好内容单|已改好，并交回主页面|已在本页改好)/;
+  const entries = [];
+  let hasFix = false;
+  list.forEach((msg) => {
+    if (!msg) return;
+    if (msg.role === 'user') {
+      entries.push({ role: 'user', content: String(msg.text || '') });
+      return;
+    }
+    if (msg.role !== 'assistant' || msg.streaming) return;
+    if (msg.kind === 'fix') {
+      hasFix = true;
+      const summary = String(msg.summary || '').trim();
+      const raw = String(msg.text || '').trim();
+      if (summary) {
+        entries.push({ role: 'assistant', content: '（此前已执行修改：' + vizPhiClamp(summary, 200) + '）', _fix: true });
+      } else if (raw && !boilerplateRe.test(raw)) {
+        entries.push({ role: 'assistant', content: vizPhiClamp(raw, Math.min(perMsg, 300)), _fix: true });
+      }
+      return;
+    }
+    if (msg.kind !== 'qa') return;
+    let text = String(msg.text || '');
+    if (text.length > perMsg) text = text.slice(0, perMsg) + '…';
+    entries.push({ role: 'assistant', content: text, _fix: false });
+  });
+  let used = 0;
+  let start = entries.length;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const len = entries[i].content.length;
+    if (used + len > budget) break;
+    used += len;
+    start = i;
+  }
+  const picked = entries.slice(start);
+  while (picked.length && picked[0].role === 'assistant') picked.shift();
+  const messages = picked.map((e) => ({ role: e.role, content: e.content }));
+  return { messages, hasFix: hasFix || picked.some((e) => !!e._fix) };
+}
+
+function vizPhiFixHistoryMessages(thread, opts) {
+  return _vizPhiFixHistoryBuild(thread, opts).messages;
 }
 
 // ===== 状态（按 vizId 的内存态 + localStorage 会话） =====
@@ -1506,6 +1855,7 @@ function _vizPhiNormalizeStored(data) {
   }
   if (Array.isArray(data.chips)) out.chips = data.chips.slice(-VIZ_PHI_MAX_CHIPS);
   if (Array.isArray(data.errors)) out.errors = data.errors.slice(-VIZ_PHI_MAX_ERRORS);
+  out.mode = (data.mode === 'qa' || data.mode === 'fix') ? data.mode : 'auto';
   out.ui = _vizPhiNormalizeUi(data.ui);
   return out;
 }
@@ -1547,6 +1897,7 @@ function _vizPhiAdoptParsed(st, parsed) {
   st.errors = Array.isArray(parsed.errors) ? parsed.errors : [];
   st.errorKeys = new Set();
   st.errors.forEach((e) => st.errorKeys.add(_vizPhiErrorKey(e)));
+  st.mode = (parsed.mode === 'qa' || parsed.mode === 'fix') ? parsed.mode : 'auto';
   st.ui = parsed.ui || _vizPhiDefaultUi();
 }
 
@@ -1562,6 +1913,12 @@ function _vizPhiState(vizId) {
     activeThreadId: '',
     chips: [],
     undoStack: [],
+    redoStack: [],
+    mode: 'auto',
+    comparing: false,
+    docGen: 0,
+    _awaitingReadyGen: 0,
+    _postFixCheck: null,
     errors: [],
     errorKeys: new Set(),
     // 截图附件（第 4 期）：只存内存，不落盘——一张 1600px JPEG 的 dataURL 就有几百 KB，
@@ -1638,6 +1995,7 @@ function _vizPhiSaveState(st) {
       threads,
       chips: (st.chips || []).slice(-VIZ_PHI_MAX_CHIPS),
       errors: (st.errors || []).slice(-VIZ_PHI_MAX_ERRORS),
+      mode: (st.mode === 'qa' || st.mode === 'fix') ? st.mode : 'auto',
       ui: st.ui,
     }));
   } catch (e) { /* 配额满/只读：面板照常工作，不落盘 */ }
@@ -1871,9 +2229,12 @@ function _vizPhiCreateMount(st, anchor) {
     + '<div class="viz-phi-compose">'
     + '<textarea class="viz-phi-input" rows="1" placeholder="提问或修改"></textarea>'
     + '<div class="viz-phi-actions">'
+    + '<button type="button" class="viz-phi-mode-btn" title="切换模式" aria-label="切换模式">自动</button>'
     + '<button type="button" class="viz-phi-pick" title="选择元素" aria-label="选择元素">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.pointer) || '◎') + '</button>'
     + '<button type="button" class="viz-phi-shot" title="截图" aria-label="截图">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.camera) || '▣') + '</button>'
     + '<button type="button" class="viz-phi-undo" hidden title="撤销" aria-label="撤销">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.undo) || '↶') + '</button>'
+    + '<button type="button" class="viz-phi-redo" hidden title="重做" aria-label="重做">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.redo) || '↷') + '</button>'
+    + '<button type="button" class="viz-phi-compare" hidden title="对比上一版" aria-label="对比上一版">对比</button>'
     + '<button type="button" class="viz-phi-stop" hidden title="停止" aria-label="停止">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.stop) || '■') + '</button>'
     + '<button type="button" class="viz-phi-send" title="发送" aria-label="发送">' + ((typeof UI_ICON_SVG !== 'undefined' && UI_ICON_SVG.send) || '➤') + '</button>'
     + '</div>'
@@ -1907,7 +2268,10 @@ function _vizPhiCreateMount(st, anchor) {
     input: root.querySelector('.viz-phi-input'),
     send: root.querySelector('.viz-phi-send'),
     stop: root.querySelector('.viz-phi-stop'),
+    modeBtn: root.querySelector('.viz-phi-mode-btn'),
     undo: root.querySelector('.viz-phi-undo'),
+    redo: root.querySelector('.viz-phi-redo'),
+    compareBtn: root.querySelector('.viz-phi-compare'),
     pick: root.querySelector('.viz-phi-pick'),
     shotBtn: root.querySelector('.viz-phi-shot'),
     errorFix: root.querySelector('.viz-phi-error-fix'),
@@ -1998,7 +2362,18 @@ function _vizPhiBindMount(mount) {
     if (target.closest('.viz-phi-stop')) { _vizPhiStop(); return; }
     if (target.closest('.viz-phi-pick')) { _vizPhiTogglePick(mount); return; }
     if (target.closest('.viz-phi-shot')) { _vizPhiRequestShot(mount); return; }
+    if (target.closest('.viz-phi-mode-btn')) { _vizPhiCycleMode(mount); return; }
     if (target.closest('.viz-phi-undo')) { _vizPhiUndo(mount); return; }
+    if (target.closest('.viz-phi-redo')) { _vizPhiRedo(mount); return; }
+    if (target.closest('.viz-phi-compare')) { _vizPhiToggleCompare(mount); return; }
+    const inlineBtn = target.closest('.viz-phi-inline-btn');
+    if (inlineBtn) {
+      const act = inlineBtn.dataset ? String(inlineBtn.dataset.inlineAct || '') : '';
+      const row = inlineBtn.closest('.viz-phi-msg');
+      const msgId = row && row.dataset ? String(row.dataset.msgId || '') : '';
+      _vizPhiHandleInlineAct(mount, act, msgId);
+      return;
+    }
     if (target.closest('.viz-phi-error-fix')) { _vizPhiAskFix(mount); return; }
     if (target.closest('.viz-phi-error-toggle')) { _vizPhiToggleErrorList(mount); return; }
     const threadRename = target.closest('.viz-phi-thread-rename');
@@ -3172,6 +3547,21 @@ function _vizPhiRenderMessages(mount, st) {
       tags.appendChild(tag);
       bubble.appendChild(tags);
     }
+    if (msg.role === 'assistant' && Array.isArray(msg.inlineActions) && msg.inlineActions.length) {
+      const bar = document.createElement('div');
+      bar.className = 'viz-phi-inline-acts';
+      msg.inlineActions.forEach((item) => {
+        if (!item || !item.act || !item.label) return;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'viz-phi-inline-btn' + (item.primary ? ' primary' : '');
+        b.dataset.inlineAct = String(item.act);
+        b.textContent = String(item.label);
+        if (pending) b.disabled = true;
+        bar.appendChild(b);
+      });
+      if (bar.childNodes.length) bubble.appendChild(bar);
+    }
     row.appendChild(bubble);
     const acts = document.createElement('div');
     acts.className = 'viz-phi-msg-acts';
@@ -3351,13 +3741,50 @@ function _vizPhiGrowInput(input) {
   input.style.overflowY = input.scrollHeight > max ? 'auto' : 'hidden';
 }
 
+const VIZ_PHI_MODES = [
+  { id: 'auto', label: '自动', placeholder: '提问或修改', title: '自动识别模式' },
+  { id: 'qa', label: '问答', placeholder: '仅答疑，不会改图', title: '仅问答模式' },
+  { id: 'fix', label: '改图', placeholder: '直接改图，跳过意图判断', title: '直接改图模式' },
+];
+
+function _vizPhiModeInfo(mode) {
+  return VIZ_PHI_MODES.find((m) => m.id === mode) || VIZ_PHI_MODES[0];
+}
+
+function _vizPhiCycleMode(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const idx = VIZ_PHI_MODES.findIndex((m) => m.id === (st.mode || 'auto'));
+  const next = VIZ_PHI_MODES[(idx + 1) % VIZ_PHI_MODES.length];
+  st.mode = next.id;
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+}
+
 function _vizPhiRenderComposer(mount, st) {
   if (!mount) return;
   const pending = _vizPhiThreadPending(st);
+  const modeInfo = _vizPhiModeInfo(st.mode);
+  if (mount.modeBtn) {
+    mount.modeBtn.textContent = modeInfo.label;
+    mount.modeBtn.title = modeInfo.title;
+    mount.modeBtn.dataset.mode = modeInfo.id;
+    mount.modeBtn.disabled = pending;
+  }
   if (mount.send) mount.send.disabled = pending;
   if (mount.stop) mount.stop.hidden = !pending;
   if (mount.undo) mount.undo.hidden = pending || !st.undoStack.length;
-  if (mount.input) mount.input.disabled = pending;
+  if (mount.redo) mount.redo.hidden = pending || !(Array.isArray(st.redoStack) && st.redoStack.length);
+  if (mount.compareBtn) {
+    mount.compareBtn.hidden = pending || !st.undoStack.length;
+    mount.compareBtn.classList.toggle('active', !!st.comparing);
+    mount.compareBtn.textContent = st.comparing ? '回改后' : '对比';
+    mount.compareBtn.title = st.comparing ? '退出对比' : '对比上一版';
+  }
+  if (mount.input) {
+    mount.input.disabled = pending;
+    if (!st.editing) mount.input.placeholder = modeInfo.placeholder;
+  }
   if (mount.pick) mount.pick.classList.toggle('active', !!st.selectOn);
   if (mount.shotBtn) {
     mount.shotBtn.disabled = pending || st.shotPending;
@@ -4088,7 +4515,8 @@ function _vizPhiShotScrollRefresh(s, seq, pt) {
         base.height = h;
         const g = base.getContext('2d');
         if (!g) throw new Error('canvas');
-        g.fillStyle = '#ffffff';
+        const bg = (shot.meta && shot.meta.bgColor) || (s.meta && s.meta.bgColor) || '#0b1220';
+        g.fillStyle = bg;
         g.fillRect(0, 0, w, h);
         g.drawImage(img, 0, 0, w, h);
         s.base = base;
@@ -4101,13 +4529,29 @@ function _vizPhiShotScrollRefresh(s, seq, pt) {
         s.sel = null;
         s.strokes = [];
         s.draft = null;
-        s.refreshing = false;
-        s.root.classList.remove('scrolling');
-        if (s.hint) {
-          s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
-          s.hint.hidden = false;
+        const reveal = () => {
+          if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+          s.refreshing = false;
+          _vizPhiShotRelayout(s);
+          const finish = () => {
+            if (_vizPhiShotSession !== s || s.refreshToken !== token) return;
+            if (s.root) s.root.classList.remove('scrolling');
+            if (s.hint) {
+              s.hint.textContent = s.hintDefault || '拖拽选择区域 · Esc 取消';
+              s.hint.hidden = false;
+            }
+          };
+          if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+            window.requestAnimationFrame(finish);
+          } else {
+            finish();
+          }
+        };
+        if (typeof s.image.decode === 'function') {
+          s.image.decode().then(reveal, reveal);
+        } else {
+          reveal();
         }
-        _vizPhiShotRelayout(s);
       } catch (e) {
         s.refreshing = false;
         s.root.classList.remove('scrolling');
@@ -4189,6 +4633,7 @@ function _vizPhiShotLayout(s) {
   _vizPhiShotBox(s.image, s.imgRect.x, s.imgRect.y, s.imgRect.w, s.imgRect.h);
   const sel = s.sel;
   if (!sel) {
+    s.root.classList.remove('has-selection');
     _vizPhiShotBox(s.dims.top, 0, 0, vw, vh);
     _vizPhiShotBox(s.dims.bottom, 0, vh, 0, 0);
     _vizPhiShotBox(s.dims.left, 0, 0, 0, 0);
@@ -4199,14 +4644,9 @@ function _vizPhiShotLayout(s) {
     s.toolbar.hidden = true;
     return;
   }
-  const x1 = Math.max(0, sel.x);
-  const y1 = Math.max(0, sel.y);
-  const x2 = Math.min(vw, sel.x + sel.w);
-  const y2 = Math.min(vh, sel.y + sel.h);
-  _vizPhiShotBox(s.dims.top, 0, 0, vw, y1);
-  _vizPhiShotBox(s.dims.bottom, 0, y2, vw, vh - y2);
-  _vizPhiShotBox(s.dims.left, 0, y1, x1, y2 - y1);
-  _vizPhiShotBox(s.dims.right, x2, y1, vw - x2, y2 - y1);
+  // 选区存在时由 .viz-shot-selection 的外扩阴影统一承接暗幕，彻底消除四块矩形
+  // 在非整数坐标/高分屏下的 1px 亮缝闪烁（保留四块 DOM 节点兼容既有结构）。
+  s.root.classList.add('has-selection');
   s.selBox.hidden = false;
   s.selBox.classList.toggle('selecting', !!s.selecting);
   _vizPhiShotBox(s.selBox, sel.x, sel.y, sel.w, sel.h);
@@ -4214,8 +4654,8 @@ function _vizPhiShotLayout(s) {
   const crop = vizPhiShotCropRect(s.imgRect, s.imgW, s.imgH, sel);
   s.sizeTag.textContent = crop ? (Math.round(crop.w) + ' × ' + Math.round(crop.h)) : '';
   const tagX = Math.max(4, Math.min(sel.x, vw - 120));
-  let tagY = sel.y - 26;
-  if (tagY < 4) tagY = sel.y + 4;
+  let tagY = sel.y - 28;
+  if (tagY < 4) tagY = sel.y + 6;
   s.sizeTag.style.left = Math.round(tagX) + 'px';
   s.sizeTag.style.top = Math.round(tagY) + 'px';
   s.hint.hidden = true;
@@ -4223,14 +4663,20 @@ function _vizPhiShotLayout(s) {
     s.toolbar.hidden = true;
   } else {
     s.toolbar.hidden = false;
-    const bw = s.toolbar.offsetWidth || 360;
-    const bh = s.toolbar.offsetHeight || 40;
-    const pos = vizPhiShotBarPos(sel, vw, vh, bw, bh, 10);
+    // 拖拽移动/缩放期间复用已测得的工具条尺寸，避免每帧写样式后立刻读 offsetWidth 触发同步重排
+    if (!s._tbW || !s._tbH || !s.drag) {
+      s._tbW = s.toolbar.offsetWidth || 360;
+      s._tbH = s.toolbar.offsetHeight || 40;
+    }
+    const pos = vizPhiShotBarPos(sel, vw, vh, s._tbW, s._tbH, 10);
     s.toolbar.style.left = pos.x + 'px';
     s.toolbar.style.top = pos.y + 'px';
   }
-  _vizPhiShotRender(s);
-  _vizPhiShotSyncTools(s);
+  // 拉框选择阶段没有任何笔画，跳过 canvas 尺寸重置与清屏，消除显存缓冲重建引起的闪烁
+  if (!s.selecting || s.strokes.length || s.draft) {
+    _vizPhiShotRender(s);
+  }
+  if (!s.drag) _vizPhiShotSyncTools(s);
 }
 
 function _vizPhiShotSyncTools(s) {
@@ -4373,7 +4819,7 @@ function _vizPhiShotFlatten(s, maxEdge) {
   canvas.height = outH;
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = (s.meta && s.meta.bgColor) || '#0b1220';
   ctx.fillRect(0, 0, outW, outH);
   ctx.drawImage(s.base, crop.x, crop.y, crop.w, crop.h, 0, 0, outW, outH);
   const kx = outW / crop.w;
@@ -4474,13 +4920,47 @@ function _vizPhiShotOnHandleDown(s, ev, handle) {
   _vizPhiShotBindDrag(s);
 }
 
+function _vizPhiShotScheduleFrame(s, mode) {
+  if (!s) return;
+  if (mode === 'layout') s._rafNeedLayout = true;
+  else s._rafNeedRender = true;
+  if (s._rafId) return;
+  const run = () => {
+    s._rafId = 0;
+    const needLayout = !!s._rafNeedLayout;
+    const needRender = !!s._rafNeedRender;
+    s._rafNeedLayout = false;
+    s._rafNeedRender = false;
+    if (_vizPhiShotSession !== s || !s.root) return;
+    if (needLayout) _vizPhiShotLayout(s);
+    else if (needRender) _vizPhiShotRender(s);
+  };
+  if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+    s._rafId = window.requestAnimationFrame(run);
+  } else {
+    run();
+  }
+}
+
+function _vizPhiShotCancelFrame(s) {
+  if (!s || !s._rafId) return;
+  try {
+    if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+      window.cancelAnimationFrame(s._rafId);
+    }
+  } catch (e) { /* 忽略 */ }
+  s._rafId = 0;
+  s._rafNeedLayout = false;
+  s._rafNeedRender = false;
+}
+
 function _vizPhiShotOnMove(s, ev) {
   const d = s && s.drag;
   if (!d) return;
   const pt = _vizPhiShotPoint(ev);
   if (d.kind === 'select') {
     s.sel = vizPhiShotClampRect(vizPhiShotRect(d.startX, d.startY, pt.x, pt.y), s.limit);
-    _vizPhiShotLayout(s);
+    _vizPhiShotScheduleFrame(s, 'layout');
     return;
   }
   if (d.kind === 'move') {
@@ -4489,7 +4969,7 @@ function _vizPhiShotOnMove(s, ev) {
     const x = Math.max(s.limit.x, Math.min(d.origin.x + dx, s.limit.x + s.limit.w - d.origin.w));
     const y = Math.max(s.limit.y, Math.min(d.origin.y + dy, s.limit.y + s.limit.h - d.origin.h));
     s.sel = { x, y, w: d.origin.w, h: d.origin.h };
-    _vizPhiShotLayout(s);
+    _vizPhiShotScheduleFrame(s, 'layout');
     return;
   }
   if (d.kind === 'resize') {
@@ -4505,8 +4985,12 @@ function _vizPhiShotOnMove(s, ev) {
     const clamped = vizPhiShotClampRect({ x: x1, y: y1, w: x2 - x1, h: y2 - y1 }, s.limit);
     if (clamped && clamped.w >= VIZ_PHI_SHOT_MIN_SEL && clamped.h >= VIZ_PHI_SHOT_MIN_SEL) {
       s.sel = clamped;
-      _vizPhiShotLayout(s);
+      _vizPhiShotScheduleFrame(s, 'layout');
     }
+    return;
+  }
+  if (d.kind === 'move' || d.kind === 'resize') {
+    _vizPhiShotLayout(s);
     return;
   }
   if (d.kind === 'draw') {
@@ -4520,13 +5004,14 @@ function _vizPhiShotOnMove(s, ev) {
       if (!last || Math.abs(last.x - img.x) + Math.abs(last.y - img.y) > 0.5) points.push(img);
     }
     s.draft = cmd;
-    _vizPhiShotRender(s);
+    _vizPhiShotScheduleFrame(s, 'render');
   }
 }
 
 function _vizPhiShotOnUp(s) {
   const d = s && s.drag;
   if (!d) return;
+  _vizPhiShotCancelFrame(s);
   _vizPhiShotUnbindDrag(s);
   s.drag = null;
   if (d.kind === 'select') {
@@ -4851,6 +5336,7 @@ function _vizPhiShotDone(s) {
 function _vizPhiShotClose(cancelled) {
   const s = _vizPhiShotSession;
   if (!s) return;
+  _vizPhiShotCancelFrame(s);
   _vizPhiShotSession = null;
   try {
     if (s.image) {
@@ -6251,20 +6737,88 @@ function _vizPhiShotOpen(mount, shot, replaceIdx, useAnchor) {
   image.src = String(shot.dataUrl || '');
 }
 
-// ===== 运行错误 =====
+// ===== 运行错误（按文档代次隔离 + 改后新报错验收） =====
+function _vizPhiClearErrors(st, bumpGen) {
+  if (!st) return;
+  if (st._postFixCheck && st._postFixCheck.timer) {
+    try { window.clearTimeout(st._postFixCheck.timer); } catch (e) {}
+  }
+  st._postFixCheck = null;
+  st.errors = [];
+  st.errorKeys = new Set();
+  if (bumpGen !== false) {
+    st.docGen = (Number(st.docGen) || 0) + 1;
+    st._awaitingReadyGen = st.docGen;
+  }
+  if (!_vizPhiThreadPending(st) && st.petMode === 'error') {
+    _vizPhiSetPetMode(st, 'idle');
+  }
+  _vizPhiSaveState(st);
+}
+
+function _vizPhiArmPostFixCheck(st, preKeys, thread) {
+  if (!st) return;
+  if (st._postFixCheck && st._postFixCheck.timer) {
+    try { window.clearTimeout(st._postFixCheck.timer); } catch (e) {}
+  }
+  st._postFixCheck = {
+    docGen: Number(st.docGen) || 0,
+    preKeys: preKeys instanceof Set ? preKeys : new Set(),
+    thread: thread || _vizPhiActiveThread(st),
+    newErrors: [],
+    timer: 0,
+    reported: false,
+  };
+}
+
+function _vizPhiFlushPostFixCheck(st) {
+  const chk = st && st._postFixCheck;
+  if (!chk || chk.reported) return;
+  chk.reported = true;
+  if (chk.timer) {
+    try { window.clearTimeout(chk.timer); } catch (e) {}
+    chk.timer = 0;
+  }
+  if (!chk.newErrors.length) {
+    st._postFixCheck = null;
+    return;
+  }
+  const first = chk.newErrors[0];
+  const msg = {
+    role: 'assistant',
+    kind: 'error',
+    text: '改图后新出现 ' + chk.newErrors.length + ' 个运行错误：' + vizPhiClamp(first.message, 160),
+    at: Date.now(),
+    inlineActions: [
+      { act: 'auto-fix-new-error', label: '一键自动修复', primary: true },
+      { act: 'undo-last-fix', label: '撤销本次改图' },
+    ],
+  };
+  _vizPhiPushMessage(st, chk.thread || _vizPhiActiveThread(st), msg);
+  _vizPhiSaveState(st);
+  _vizPhiRenderAll(st);
+  st._postFixCheck = null;
+}
+
 function _vizPhiAddError(st, raw) {
   if (!st || !raw || !raw.message) return;
+  if (st._awaitingReadyGen && st._awaitingReadyGen === st.docGen) return;
   const err = {
     message: vizPhiClamp(raw.message, 500),
     stack: vizPhiClamp(raw.stack, 2000),
     source: vizPhiClamp(raw.source, 200),
     at: Number(raw.at) || Date.now(),
+    docGen: Number(st.docGen) || 0,
   };
   const key = _vizPhiErrorKey(err);
   if (st.errorKeys.has(key)) return;
   st.errorKeys.add(key);
   st.errors.push(err);
   while (st.errors.length > VIZ_PHI_MAX_ERRORS) st.errors.shift();
+  const chk = st._postFixCheck;
+  if (chk && !chk.reported && chk.docGen === (Number(st.docGen) || 0) && !chk.preKeys.has(key)) {
+    chk.newErrors.push(err);
+  }
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
   if (!_vizPhiThreadPending(st)) _vizPhiSetPetMode(st, 'error');
@@ -6309,6 +6863,14 @@ function _vizPhiOnMessage(ev) {
   if (d.op === 'scroll-result' || d.op === 'scroll-info') return;
   if (d.op === 'ready') {
     st.ready = true;
+    if (st._awaitingReadyGen && st._awaitingReadyGen === st.docGen) {
+      st._awaitingReadyGen = 0;
+    }
+    if (st._postFixCheck && !st._postFixCheck.reported && !st._postFixCheck.timer
+        && st._postFixCheck.docGen === (Number(st.docGen) || 0)) {
+      st._postFixCheck.timer = (typeof window !== 'undefined' && window.setTimeout)
+        ? window.setTimeout(() => _vizPhiFlushPostFixCheck(st), 700) : 0;
+    }
     if (mount) _vizPhiPostMount(mount, { op: 'get-errors' });
     if (st.selectOn && mount) _vizPhiPostMount(mount, { op: 'select', on: true });
     if (st.chips.length && mount) {
@@ -6506,7 +7068,12 @@ function _vizPhiAssistantNotice(st, text, kind, thread) {
   _vizPhiRenderAll(st);
 }
 
-async function _vizPhiClassifyIntent(text) {
+async function _vizPhiClassifyIntent(text, signal) {
+  if (signal && signal.aborted) {
+    const err = new Error('已停止');
+    err.name = 'AbortError';
+    throw err;
+  }
   let model = null;
   try { model = (typeof getActiveModelForRole === 'function') ? getActiveModelForRole('agent') : null; } catch (e) { model = null; }
   if (!model || typeof proxyChatWithModel !== 'function') return 'qa';
@@ -6524,7 +7091,7 @@ async function _vizPhiClassifyIntent(text) {
       max_tokens: 24,
       thinking: 'floor',
       session_bucket: 'phymathia-viz-phi',
-    });
+    }, signal);
     let data = null;
     try { data = await resp.json(); } catch (e) { data = null; }
     const content = String(data && data.choices && data.choices[0]
@@ -6532,6 +7099,7 @@ async function _vizPhiClassifyIntent(text) {
     const m = content.match(/\b(qa|fix)\b/i);
     return m ? m[1].toLowerCase() : 'qa';
   } catch (e) {
+    if ((e && e.name === 'AbortError') || (signal && signal.aborted)) throw e;
     return 'qa';
   }
 }
@@ -6590,13 +7158,23 @@ function _vizPhiQaSystem() {
     + '如果源码被截断，明确说明你只看到了可见部分。';
 }
 
+function _vizPhiPatchSystem() {
+  return '你是 PhyMathia 的交互式可视化改图助手。用户看着一张 AI 生成的 HTML 交互页面，要求你做局部修改。'
+    + '你会收到当前完整源码、用户在图上点选的元素标签与修改要求。'
+    + '硬性规则：① 先按选择器与 HTML 摘要精确定位目标组件，不要靠位置猜、不要改到别的元素；'
+    + '② 只用 SEARCH/REPLACE 块输出改动，不要重写整页 HTML；'
+    + '③ 每个 SEARCH 块必须从当前源码原样逐字符复制，并带足够上下文行保证全局唯一；'
+    + '④ 源码中的 __PM_INLINE_*__ 是内联资源占位符，除非用户明确要求删除，否则原样保留；'
+    + '⑤ 可在第一个 SEARCH 块前写 1 句不超过 60 字的改动概括；不要引入任何外部 CDN 资源。';
+}
+
 function _vizPhiFixSystem() {
   return '你是 PhyMathia 的交互式可视化改图助手。用户看着一张 AI 生成的 HTML 交互页面，要求你修改它。'
     + '你会收到当前完整源码、用户在图上点选的元素标签（选择器 / HTML 摘要 / 可见文本 / 位置）和修改要求。'
     + '硬性规则：① 先按选择器与 HTML 摘要精确定位目标组件，不要靠位置猜、不要改到别的元素；'
-    + '② 只改与要求相关的部分，其余结构、样式、脚本原样保留；'
+    + '② 只改与要求相关的部分，其余结构、样式、脚本与 __PM_INLINE_*__ 资源占位符原样保留；'
     + '③ 必须输出完整、可独立运行的 HTML 页面（从 <!DOCTYPE html> 到 </html>），整页包在一个 ```html 代码块里；'
-    + '④ 不要输出解释、diff、省略号或占位符——不能被截断；'
+    + '④ 可在代码块前写 1 句不超过 60 字的改动概括，代码块内不要输出 diff、省略号或占位符——不能被截断；'
     + '⑤ 不要引入任何外部 CDN 资源，公式与图表继续用页面现有机制。';
 }
 
@@ -6642,18 +7220,33 @@ async function _vizPhiRun(st, text, shots, opts) {
     _vizPhiRestoreShots(st, shots);
     return;
   }
+  if (st.comparing) {
+    const activeMount = _vizPhiActiveOrFirst(st);
+    if (activeMount) _vizPhiExitCompare(activeMount, st);
+  }
   thread.pending = true;
-  thread.abort = null;
+  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
+  const runSignal = thread.abort ? thread.abort.signal : undefined;
   const triggerMsg = (opts && opts.triggerMsg) || null;
   const chips = (opts && opts.chips) || (triggerMsg && triggerMsg.chips) || st.chips || [];
   st.sourceHint = '';
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
-    let intent = (opts && opts.forceQa) ? 'qa' : vizPhiIntent(text);
-    if (!intent) intent = await _vizPhiClassifyIntent(text);
+    let intent = '';
+    if (opts && opts.forceQa) intent = 'qa';
+    else if (opts && opts.forceFix) intent = 'fix';
+    else if (st.mode === 'qa') intent = 'qa';
+    else if (st.mode === 'fix') intent = 'fix';
+    else intent = vizPhiIntent(text);
+    if (!intent) intent = await _vizPhiClassifyIntent(text, runSignal);
+    if (runSignal && runSignal.aborted) {
+      _vizPhiRestoreShots(st, shots);
+      _vizPhiAssistantNotice(st, '（已停止）', 'notice', thread);
+      return;
+    }
     if (intent === 'fix') {
-      await _vizPhiFix(st, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips });
+      await _vizPhiFix(st, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips, signal: runSignal });
       return;
     }
     let model = null;
@@ -6663,7 +7256,16 @@ async function _vizPhiRun(st, text, shots, opts) {
       _vizPhiAssistantNotice(st, '未配置主模型，请先在模型设置中配置后再问。', 'notice', thread);
       return;
     }
-    await _vizPhiAnswer(st, model, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips });
+    await _vizPhiAnswer(st, model, text, shots, { thread: thread, triggerMsg: triggerMsg, chips: chips, signal: runSignal });
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      _vizPhiRestoreShots(st, shots);
+      _vizPhiAssistantNotice(st, '（已停止）', 'notice', thread);
+    } else {
+      _vizPhiRestoreShots(st, shots);
+      _vizPhiAssistantNotice(st, '请求失败：' + vizPhiClamp((err && (err.message || err)) || '未知错误', 300), 'error', thread);
+      _vizPhiSetPetMode(st, 'error');
+    }
   } finally {
     thread.pending = false;
     thread.abort = null;
@@ -6732,6 +7334,7 @@ async function _vizPhiAskFix(mount) {
   _vizPhiSaveState(st);
   _vizPhiRenderAll(st);
   await _vizPhiRun(st, '修一下页面里的运行错误，让页面恢复正常显示与交互。', shots, {
+    forceFix: true,
     thread: thread,
     triggerMsg: msg,
     chips: msg.chips,
@@ -6765,8 +7368,10 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots, opts) {
   const msg = { role: 'assistant', text: '正在改内容单…', kind: 'fix', at: Date.now(), streaming: true };
   _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);
-  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = thread.abort ? thread.abort.signal : undefined;
+  if (!thread.abort && typeof AbortController === 'function') thread.abort = new AbortController();
+  const signal = (opts && opts.signal) || (thread.abort ? thread.abort.signal : undefined);
+  const historyOpts = (trigger && trigger.id) ? { beforeMessageId: trigger.id } : {};
+  const fixHist = _vizPhiFixHistoryBuild(thread, historyOpts);
   let lastPaint = 0;
   try {
     let parsed = null;
@@ -6776,13 +7381,15 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots, opts) {
         ? '\n\n上一次返回的内容单没有通过校验：' + (lastErrors.length ? lastErrors.join('；') : '不是完整 JSON')
           + '。这次只返回一个 ```json 代码块，内容是完整 JSON 对象，不要输出解释。'
         : '';
-      const context = vizPhiBuildSpecFixContext(specMeta.spec, chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors, shots);
+      let context = vizPhiBuildSpecFixContext(specMeta.spec, chips, String(instruction || '') + retryHint, specMeta.fieldMap, st.errors, shots);
+      if (fixHist.hasFix) {
+        context = '（历史对话可能针对改图前的页面；如有不一致，以当前内容单为准。）\n\n' + context;
+      }
       const images = vizPhiShotDataUrls(shots);
+      const reqMessages = [{ role: 'system', content: _vizPhiSpecSystem() }]
+        .concat(fixHist.messages, [{ role: 'user', content: context }]);
       const payload = {
-        messages: [
-          { role: 'system', content: _vizPhiSpecSystem() },
-          { role: 'user', content: context },
-        ],
+        messages: reqMessages,
         stream: true,
         session_bucket: 'phymathia-viz-phi',
         thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('html') : undefined,
@@ -6810,14 +7417,20 @@ async function _vizPhiFixSpec(st, specMeta, instruction, shots, opts) {
       _vizPhiSetPetMode(st, 'error');
       return;
     }
+    const preKeys = new Set(st.errorKeys || []);
     const snap = { kind: 'spec', spec: beforeSpec, raw: beforeRaw };
     if (trigger) trigger._before = snap;
+    st.redoStack = [];
     _vizPhiPushUndo(st, { kind: 'spec', spec: beforeSpec, raw: beforeRaw, at: Date.now(), msgId: trigger ? trigger.id : '' });
+    _vizPhiClearErrors(st, true);
+    _vizPhiArmPostFixCheck(st, preKeys, thread);
+    const diff = vizPhiDiffStats(JSON.stringify(beforeSpec, null, 2), JSON.stringify(parsed.spec, null, 2));
     msg.kind = 'fix';
     const fixNote = parsed.changes && parsed.changes.length
       ? '（自动校正 ' + parsed.changes.length + ' 处）' : '';
     msg.text = (result.note ? String(result.note) + '\n\n' : '')
-      + '已改好内容单' + fixNote + '，参数/标注/文案已更新。颜色、字体、布局请在主题里切换，内容单不管这些。';
+      + '已改好内容单' + fixNote + '，参数/标注/文案已更新。' + diff.text
+      + ' 颜色、字体、布局请在主题里切换，内容单不管这些。';
     _vizPhiCelebrate(st);
   } catch (err) {
     msg.streaming = false;
@@ -6867,64 +7480,160 @@ async function _vizPhiFix(st, instruction, shots, opts) {
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
-  const compacted = vizPhiCompactHtml(vizPhiStripBridges(html));
-  if (compacted.length > VIZ_PHI_MAX_FIX_HTML) {
+  const editable = vizPhiPrepareEditableHtml(html);
+  if (editable.view.length > VIZ_PHI_MAX_FIX_HTML) {
     _vizPhiRestoreShots(st, shots);
-    _vizPhiAssistantNotice(st, '这张图源码太长（' + compacted.length + ' 字符，上限 ' + VIZ_PHI_MAX_FIX_HTML
-      + '），模型无法整体返回；请在卡片里直接改代码，或让我只答疑。', 'notice', thread);
+    _vizPhiAssistantNotice(st, '这张图源码太长（' + editable.view.length + ' 字符，上限 ' + VIZ_PHI_MAX_FIX_HTML
+      + '），超出改图上限；请在卡片里直接改代码，或让我只答疑。', 'notice', thread);
     _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
     return;
   }
   const msg = { role: 'assistant', text: '正在改图…', kind: 'fix', at: Date.now(), streaming: true };
   _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);
-  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = thread.abort ? thread.abort.signal : undefined;
+  if (!thread.abort && typeof AbortController === 'function') thread.abort = new AbortController();
+  const signal = (opts && opts.signal) || (thread.abort ? thread.abort.signal : undefined);
+  const historyOpts = (trigger && trigger.id) ? { beforeMessageId: trigger.id } : {};
+  const fixHist = _vizPhiFixHistoryBuild(thread, historyOpts);
+  const allowRemoveMedia = vizPhiInstructionAllowsRemoveMedia(instruction);
+  const images = vizPhiShotDataUrls(shots);
+  const htmlThinking = (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('html') : undefined;
   let lastPaint = 0;
+
+  const callHtmlModel = async (sysPrompt, userCtx, stageLabel) => {
+    const finalUser = fixHist.hasFix
+      ? ('（历史对话可能针对改图前的页面；如有不一致，以当前页面源码为准。）\n\n' + userCtx)
+      : userCtx;
+    const payload = {
+      messages: [{ role: 'system', content: sysPrompt }].concat(fixHist.messages, [{ role: 'user', content: finalUser }]),
+      stream: true,
+      session_bucket: 'phymathia-viz-phi',
+      thinking: htmlThinking,
+    };
+    if (images.length) payload.images = images;
+    const resp = await proxyChatWithModel(htmlModel, payload, signal);
+    return _vizPhiCollectStream(resp, (partial) => {
+      msg.text = stageLabel + '（已接收 ' + String(partial || '').length + ' 字符）';
+      const now = Date.now();
+      if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
+        lastPaint = now;
+        _vizPhiUpdateStreaming(st, msg, thread && thread.id);
+      }
+    }, signal);
+  };
+
   try {
-    let newHtml = '';
-    for (let attempt = 0; attempt < 2 && !newHtml; attempt++) {
-      const retryHint = attempt
-        ? '\n\n上一次没有返回完整 HTML 页面。这次必须从 <!DOCTYPE html> 开始，到 </html> 结束，整页放在一个 ```html 代码块里。'
-        : '';
-      const context = vizPhiBuildFixContext(html, chips, String(instruction || '') + retryHint, st.errors, shots);
-      const images = vizPhiShotDataUrls(shots);
-      const payload = {
-        messages: [
-          { role: 'system', content: _vizPhiFixSystem() },
-          { role: 'user', content: context },
-        ],
-        stream: true,
-        session_bucket: 'phymathia-viz-phi',
-        thinking: (typeof getSlotThinkingForRole === 'function') ? getSlotThinkingForRole('html') : undefined,
-      };
-      if (images.length) payload.images = images;
-      const resp = await proxyChatWithModel(htmlModel, payload, signal);
-      const reply = await _vizPhiCollectStream(resp, (partial) => {
-        msg.text = '正在改图…（已接收 ' + String(partial || '').length + ' 字符）';
-        const now = Date.now();
-        if (now - lastPaint >= VIZ_PHI_STREAM_PAINT_MS) {
-          lastPaint = now;
-          _vizPhiUpdateStreaming(st, msg, thread && thread.id);
+    let finalHtml = '';
+    let modelSummary = '';
+    let usedPatch = false;
+    let warnNotes = [];
+    const preferFull = vizPhiShouldUseFullRewrite(instruction, st.errors, editable.view);
+
+    // 阶段 A：优先局部补丁（SEARCH/REPLACE），失败带提示重试 1 次，仍失败回落整页重写
+    if (!preferFull) {
+      let patchErr = '';
+      for (let attempt = 0; attempt < 2 && !finalHtml; attempt++) {
+        const retryHint = attempt
+          ? ('\n\n上一次补丁未应用成功：' + patchErr + '。请严格按源码逐行复制 SEARCH 块并补足唯一上下文行。')
+          : '';
+        const patchCtx = vizPhiBuildPatchContext(editable.view, chips, String(instruction || '') + retryHint, st.errors, shots, editable.tokens.length > 0);
+        const reply = await callHtmlModel(_vizPhiPatchSystem(), patchCtx, attempt ? '补丁重试中…' : '正在局部改图…');
+        const parsed = vizPhiParseSearchReplaceBlocks(reply);
+        if (!parsed.ok) {
+          patchErr = parsed.error || '未输出有效补丁块';
+          continue;
         }
-      }, signal);
-      newHtml = vizPhiExtractFixedHtml(reply);
+        const applied = vizPhiApplySearchReplace(editable.view, parsed.blocks);
+        if (!applied.ok) {
+          patchErr = applied.reason === 'ambiguous'
+            ? ('第 ' + (applied.index + 1) + ' 块匹配到 ' + applied.count + ' 处，不唯一')
+            : ('第 ' + (applied.index + 1) + ' 块在源码中未找到精确匹配');
+          continue;
+        }
+        const restored = vizPhiRestoreInlineTokens(applied.html, editable.tokens, { prefix: editable.prefix, allowMissing: allowRemoveMedia });
+        if (!restored.ok) {
+          patchErr = restored.stray.length ? ('存在未还原占位符 ' + restored.stray.join(', ')) : ('遗漏内联资源占位符 ' + restored.missing.join(', '));
+          continue;
+        }
+        const check = vizPhiValidateFixedHtml(html, restored.html, { instruction });
+        if (!check.ok) {
+          patchErr = check.errors.join('；');
+          continue;
+        }
+        finalHtml = restored.html;
+        modelSummary = parsed.summary || '';
+        usedPatch = true;
+        warnNotes = check.warnings || [];
+      }
     }
-    if (!newHtml) throw new Error('模型没有返回完整 HTML 页面');
-    const result = await vizPhiApplyHtml(st, newHtml);
+
+    // 阶段 B：整页重写（直接进入或补丁回落），最多 2 次
+    if (!finalHtml) {
+      let lastProblem = '';
+      for (let attempt = 0; attempt < 2 && !finalHtml; attempt++) {
+        const retryHint = attempt
+          ? ('\n\n上一次输出未通过校验：' + (lastProblem || '未返回完整 HTML 页面')
+            + '。这次必须从 <!DOCTYPE html> 到 </html> 完整输出在一个 ```html 代码块里，保留原有结构和所有 __PM_INLINE_*__ 占位符。')
+          : '';
+        const context = vizPhiBuildFixContext(html, chips, String(instruction || '') + retryHint, st.errors, shots, editable);
+        const reply = await callHtmlModel(_vizPhiFixSystem(), context, preferFull ? '正在改图…' : '局部补丁未命中，已切整页改图…');
+        const candidate = vizPhiExtractFixedHtml(reply);
+        if (!candidate) {
+          lastProblem = '模型没有返回完整 HTML 页面';
+          continue;
+        }
+        const restored = vizPhiRestoreInlineTokens(candidate, editable.tokens, { prefix: editable.prefix, allowMissing: allowRemoveMedia });
+        if (!restored.ok) {
+          lastProblem = restored.stray.length ? ('残留占位符 ' + restored.stray.join(', ')) : ('遗漏内联资源占位符 ' + restored.missing.join(', '));
+          continue;
+        }
+        const check = vizPhiValidateFixedHtml(html, restored.html, { instruction });
+        if (!check.ok) {
+          lastProblem = check.errors.join('；');
+          continue;
+        }
+        // 软警告（长度骤降 >40%）：第 1 次先带提示重试，第 2 次仍通过则放行并附提示
+        if (check.warnings.length && attempt === 0) {
+          lastProblem = check.warnings.join('；');
+          continue;
+        }
+        finalHtml = restored.html;
+        modelSummary = vizPhiExtractFixSummary(reply);
+        warnNotes = check.warnings || [];
+      }
+    }
+    if (!finalHtml) throw new Error('模型没有返回通过校验的完整 HTML 页面');
+    const result = await vizPhiApplyHtml(st, finalHtml, html);
     msg.streaming = false;
     if (!result || !result.ok) {
       msg.kind = 'error';
       msg.text = vizPhiWriteBackErrorText(result && result.reason);
+      if (result && result.pendingLocalHtml) {
+        msg._pendingLocalHtml = result.pendingLocalHtml;
+        msg.inlineActions = [{ act: 'preview-local-only', label: '仅在本页临时预览' }];
+      }
       _vizPhiSetPetMode(st, 'error');
       return;
     }
+    const preKeys = new Set(st.errorKeys || []);
     const snap = { kind: 'html', html: html };
     if (trigger) trigger._before = snap;
+    st.redoStack = [];
     _vizPhiPushUndo(st, { kind: 'html', html: html, at: Date.now(), msgId: trigger ? trigger.id : '' });
+    _vizPhiClearErrors(st, true);
+    _vizPhiArmPostFixCheck(st, preKeys, thread);
+    const diff = vizPhiDiffStats(html, finalHtml);
     msg.kind = 'fix';
-    msg.text = (result.note ? String(result.note) + '\n\n' : '')
-      + (result.target === 'session' ? '已按你的要求改好，预览已刷新。不满意可以点「撤销」。' : '已按你的要求改好。');
+    if (modelSummary) msg.summary = modelSummary;
+    const lines = [];
+    if (result.note) lines.push(String(result.note));
+    const head = (result.target === 'session'
+      ? (usedPatch ? '已局部改好，预览已刷新。不满意可以点「撤销」或「对比」。' : '已按你的要求改好，预览已刷新。不满意可以点「撤销」或「对比」。')
+      : (usedPatch ? '已局部改好。' : '已按你的要求改好。'));
+    lines.push(head + ' ' + diff.text);
+    if (modelSummary) lines.push('改动要点：' + modelSummary);
+    if (warnNotes.length) lines.push('提示：' + warnNotes.join('；'));
+    msg.text = lines.join('\n');
     _vizPhiCelebrate(st);
   } catch (err) {
     msg.streaming = false;
@@ -6943,6 +7652,84 @@ async function _vizPhiFix(st, instruction, shots, opts) {
 }
 
 // 撤销上一次修改：从内存栈弹回上一版并写回。
+function _vizPhiPushRedo(st, entry) {
+  if (!st || !entry) return;
+  if (!Array.isArray(st.redoStack)) st.redoStack = [];
+  while (st.redoStack.length >= VIZ_PHI_MAX_UNDO) st.redoStack.shift();
+  st.redoStack.push(entry);
+}
+
+function _vizPhiRenderCompareFrame(mount, rawHtml) {
+  const ctx = _vizPhiResolveMount(mount);
+  const iframe = (ctx && ctx.iframe) || (mount && mount.iframe) || null;
+  if (!iframe) return false;
+  try {
+    if (typeof window !== 'undefined' && typeof window.vizPhiPreviewTempHtml === 'function') {
+      window.vizPhiPreviewTempHtml(rawHtml);
+      return true;
+    }
+    const bridges = vizPhiBridgeScriptsFrom(vizPhiHtmlForViz(mount.vizId));
+    const withBridges = bridges ? vizPhiAttachBridges(rawHtml, bridges) : rawHtml;
+    iframe.srcdoc = withBridges;
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function _vizPhiExitCompare(mount, st) {
+  if (!st || !st.comparing) return;
+  st.comparing = false;
+  const curHtml = vizPhiHtmlForViz(st.vizId);
+  if (curHtml && mount) _vizPhiRenderCompareFrame(mount, curHtml);
+  _vizPhiRenderAll(st);
+}
+
+function _vizPhiToggleCompare(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  if (_vizPhiThreadPending(st)) return;
+  if (st.comparing) {
+    _vizPhiExitCompare(mount, st);
+    return;
+  }
+  const entry = st.undoStack[st.undoStack.length - 1];
+  if (!entry) return;
+  let prevHtml = '';
+  if (entry.kind === 'spec') {
+    try { prevHtml = (typeof vizSpecRenderHtml === 'function') ? vizSpecRenderHtml(entry.spec) : ''; } catch (e) { prevHtml = ''; }
+  } else {
+    prevHtml = String(entry.html || '');
+  }
+  if (!prevHtml) return;
+  if (_vizPhiRenderCompareFrame(mount, prevHtml)) {
+    st.comparing = true;
+    _vizPhiRenderAll(st);
+  }
+}
+
+function _vizPhiHandleInlineAct(mount, act, msgId) {
+  if (!mount || !act) return;
+  const st = _vizPhiState(mount.vizId);
+  if (_vizPhiThreadPending(st)) return;
+  if (act === 'undo-last-fix') {
+    _vizPhiUndo(mount);
+    return;
+  }
+  if (act === 'auto-fix-new-error') {
+    if (st.errors.length) _vizPhiAskFix(mount);
+    return;
+  }
+  if (act === 'preview-local-only') {
+    const msg = _vizPhiFindMsgById(st, msgId);
+    const html = msg && msg._pendingLocalHtml ? String(msg._pendingLocalHtml) : '';
+    if (!html) return;
+    if (_vizPhiRenderCompareFrame(mount, html)) {
+      if (typeof showToast === 'function') showToast('已仅在本页临时预览（未写回主会话）');
+    }
+  }
+}
+
 async function _vizPhiUndo(mount) {
   if (!mount) return;
   const st = _vizPhiState(mount.vizId);
@@ -6950,12 +7737,14 @@ async function _vizPhiUndo(mount) {
   if (!thread || thread.pending) return;
   const entry = st.undoStack[st.undoStack.length - 1];
   if (!entry) return;
+  if (st.comparing) st.comparing = false;
   thread.pending = true;
   thread.abort = null;
   _vizPhiSetPetMode(st, 'working');
   _vizPhiRenderAll(st);
   try {
     let result = null;
+    let redoEntry = null;
     let undoText = '已撤销上一次修改，页面回到上一版。';
     if (entry.kind === 'spec') {
       const current = vizPhiSpecForViz(st.vizId);
@@ -6964,18 +7753,74 @@ async function _vizPhiUndo(mount) {
         _vizPhiSetPetMode(st, 'error');
         return;
       }
+      redoEntry = { kind: 'spec', spec: JSON.parse(JSON.stringify(current.spec || {})), raw: String(current.raw || ''), at: Date.now() };
       result = await vizPhiApplySpec(st, current, entry.spec);
       undoText = '已撤销上一次内容单修改，参数/标注/文案回到上一版。';
     } else {
-      result = await vizPhiApplyHtml(st, entry.html);
+      const currentHtml = vizPhiHtmlForViz(st.vizId);
+      redoEntry = { kind: 'html', html: currentHtml, at: Date.now() };
+      result = await vizPhiApplyHtml(st, entry.html, currentHtml);
     }
     if (result && result.ok) {
       st.undoStack.pop();
+      if (redoEntry) _vizPhiPushRedo(st, redoEntry);
       if (entry.msgId) _vizPhiClearBeforeById(st, entry.msgId);
+      _vizPhiClearErrors(st, true);
       _vizPhiAssistantNotice(st, undoText, 'notice', thread);
       _vizPhiCelebrate(st);
     } else {
       _vizPhiAssistantNotice(st, '撤销没写回去：' + vizPhiWriteBackErrorText(result && result.reason), 'error', thread);
+      _vizPhiSetPetMode(st, 'error');
+    }
+  } finally {
+    thread.pending = false;
+    thread.abort = null;
+    if (st.petMode === 'working') _vizPhiSetPetMode(st, st.errors.length ? 'error' : 'idle');
+    _vizPhiSaveState(st);
+    _vizPhiRenderAll(st);
+  }
+}
+
+async function _vizPhiRedo(mount) {
+  if (!mount) return;
+  const st = _vizPhiState(mount.vizId);
+  const thread = _vizPhiActiveThread(st);
+  if (!thread || thread.pending) return;
+  if (!Array.isArray(st.redoStack) || !st.redoStack.length) return;
+  const entry = st.redoStack[st.redoStack.length - 1];
+  if (!entry) return;
+  if (st.comparing) st.comparing = false;
+  thread.pending = true;
+  thread.abort = null;
+  _vizPhiSetPetMode(st, 'working');
+  _vizPhiRenderAll(st);
+  try {
+    let result = null;
+    let undoEntry = null;
+    let redoText = '已重做修改，页面恢复到改后版本。';
+    if (entry.kind === 'spec') {
+      const current = vizPhiSpecForViz(st.vizId);
+      if (!current) {
+        _vizPhiAssistantNotice(st, '重做没写回去：当前页面找不到对应的内容单。', 'error', thread);
+        _vizPhiSetPetMode(st, 'error');
+        return;
+      }
+      undoEntry = { kind: 'spec', spec: JSON.parse(JSON.stringify(current.spec || {})), raw: String(current.raw || ''), at: Date.now() };
+      result = await vizPhiApplySpec(st, current, entry.spec);
+      redoText = '已重做内容单修改。';
+    } else {
+      const currentHtml = vizPhiHtmlForViz(st.vizId);
+      undoEntry = { kind: 'html', html: currentHtml, at: Date.now() };
+      result = await vizPhiApplyHtml(st, entry.html, currentHtml);
+    }
+    if (result && result.ok) {
+      st.redoStack.pop();
+      if (undoEntry) _vizPhiPushUndo(st, undoEntry);
+      _vizPhiClearErrors(st, true);
+      _vizPhiAssistantNotice(st, redoText, 'notice', thread);
+      _vizPhiCelebrate(st);
+    } else {
+      _vizPhiAssistantNotice(st, '重做没写回去：' + vizPhiWriteBackErrorText(result && result.reason), 'error', thread);
       _vizPhiSetPetMode(st, 'error');
     }
   } finally {
@@ -7009,8 +7854,8 @@ async function _vizPhiAnswer(st, model, question, shots, opts) {
   if (history.hasFix) {
     context = '（历史问答可能针对改图前的页面；如有不一致，以当前页面源码/内容单为准。）\n\n' + context;
   }
-  thread.abort = (typeof AbortController === 'function') ? new AbortController() : null;
-  const signal = thread.abort ? thread.abort.signal : undefined;
+  if (!thread.abort && typeof AbortController === 'function') thread.abort = new AbortController();
+  const signal = (opts && opts.signal) || (thread.abort ? thread.abort.signal : undefined);
   const msg = { role: 'assistant', text: '', kind: 'qa', at: Date.now(), streaming: true };
   _vizPhiPushMessage(st, thread, msg);
   _vizPhiRenderAll(st);

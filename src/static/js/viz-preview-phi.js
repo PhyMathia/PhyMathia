@@ -646,58 +646,110 @@
   }
   window.addEventListener('message', previewOnLoadPush);
 
-  window.vizPhiWriteBack = async function (vizId, nextHtml) {
-    applyPreviewHtml(nextHtml);
+  // 2026-12-18：跨窗口写回 ACK 等待器（先等主页面写回成功再应用预览，避免两边分叉）
+  const _previewAckWaiters = new Map();
+  let _previewAckSeq = 0;
+  window.addEventListener('message', function (e) {
+    const d = e && e.data;
+    if (!d || (d.type !== 'phymathia-viz-phi-writeback-ack' && d.type !== 'phymathia-viz-phi-writeback-spec-ack')) return;
+    try { if (!e.origin || e.origin !== location.origin) return; } catch (err) { return; }
+    const reqId = d.reqId ? String(d.reqId) : '';
+    let key = reqId;
+    if (!key || !_previewAckWaiters.has(key)) {
+      // 兼容不带 reqId 的旧主页面 ACK：按 type + timestamp 匹配最早一个等待者
+      for (const [k, w] of _previewAckWaiters.entries()) {
+        if (w.ackType === d.type && String(w.timestamp) === String(d.timestamp || '')) { key = k; break; }
+      }
+    }
+    const waiter = key ? _previewAckWaiters.get(key) : null;
+    if (!waiter) return;
+    window.clearTimeout(waiter.timer);
+    _previewAckWaiters.delete(key);
+    waiter.resolve({ ok: !!d.ok, reason: String(d.reason || '') });
+  });
+
+  function _previewSendAndWaitAck(opener, payload, ackType, timeoutMs) {
+    return new Promise((resolve) => {
+      const reqId = 'wb_' + (++_previewAckSeq) + '_' + Date.now().toString(36);
+      const timer = window.setTimeout(() => {
+        if (_previewAckWaiters.has(reqId)) {
+          _previewAckWaiters.delete(reqId);
+          resolve({ ok: false, reason: 'writeback-timeout' });
+        }
+      }, timeoutMs > 0 ? timeoutMs : 3500);
+      _previewAckWaiters.set(reqId, { ackType, timestamp: payload.timestamp, timer, resolve });
+      try {
+        opener.postMessage(Object.assign({}, payload, { reqId }), location.origin);
+      } catch (e) {
+        window.clearTimeout(timer);
+        _previewAckWaiters.delete(reqId);
+        resolve({ ok: false, reason: 'writeback-failed' });
+      }
+    });
+  }
+
+  // 供对比模式 / 写回失败后「仅在本页临时预览」调用（不改 __VIZ_PREVIEW_HTML 原文快照）
+  window.vizPhiPreviewTempHtml = function (tempHtml) {
+    const saved = window.__VIZ_PREVIEW_HTML;
+    applyPreviewHtml(tempHtml);
+    window.__VIZ_PREVIEW_HTML = saved;
+  };
+
+  window.vizPhiWriteBack = async function (vizId, nextHtml, fromHtml) {
     const timestamp = previewOwner && previewOwner.timestamp
       ? String(previewOwner.timestamp) : '';
     const opener = window.opener;
     if (!timestamp) {
+      applyPreviewHtml(nextHtml);
       return { ok: true, target: 'preview', note: '已在本页改好；这个预览页不知道原回答，无法写回会话。' };
     }
     if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
+      applyPreviewHtml(nextHtml);
       return { ok: true, target: 'preview', note: '已在本页改好；主页面已关闭，无法写回会话——请回主页面再改。' };
     }
-    try {
-      opener.postMessage({
-        type: 'phymathia-viz-phi-writeback',
-        timestamp,
-        html: String(nextHtml || ''),
-      }, location.origin);
-      return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
-    } catch (e) {
-      return { ok: false, reason: 'writeback-failed' };
+    const ack = await _previewSendAndWaitAck(opener, {
+      type: 'phymathia-viz-phi-writeback',
+      timestamp,
+      html: String(nextHtml || ''),
+      fromHtml: typeof fromHtml === 'string' ? fromHtml : String(window.__VIZ_PREVIEW_HTML || ''),
+    }, 'phymathia-viz-phi-writeback-ack', 3500);
+    if (!ack.ok) {
+      return { ok: false, reason: ack.reason || 'writeback-failed', pendingLocalHtml: String(nextHtml || '') };
     }
+    applyPreviewHtml(nextHtml);
+    return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
   };
 
-  // 第 3 步：内容单级改图。预览页自己载了 viz-spec.js，先用同一模板重渲染本页，
-  // 再把新旧内容单交给主页面写回回答消息；不重写整页 HTML。
+  // 第 3 步：内容单级改图。预览页自己载了 viz-spec.js，先等主页面写回 ACK 成功，
+  // 再用同一模板重渲染本页，避免主页面失败时两边分叉。
   window.vizPhiWriteBackSpec = async function (vizId, fromSpec, toSpec) {
     let nextHtml = '';
     try {
       if (typeof vizSpecRenderHtml === 'function') nextHtml = vizSpecRenderHtml(toSpec);
     } catch (e) { nextHtml = ''; }
     if (!nextHtml) return { ok: false, reason: 'spec-invalid' };
-    applyPreviewHtml(nextHtml);
     const timestamp = previewOwner && previewOwner.timestamp
       ? String(previewOwner.timestamp) : '';
     const opener = window.opener;
     if (!timestamp) {
+      applyPreviewHtml(nextHtml);
       return { ok: true, target: 'preview', note: '已在本页改好；这个预览页不知道原回答，无法写回会话。' };
     }
     if (!opener || (typeof opener.closed === 'boolean' && opener.closed)) {
+      applyPreviewHtml(nextHtml);
       return { ok: true, target: 'preview', note: '已在本页改好；主页面已关闭，无法写回会话——请回主页面再改。' };
     }
-    try {
-      opener.postMessage({
-        type: 'phymathia-viz-phi-writeback-spec',
-        timestamp,
-        fromSpec,
-        toSpec,
-      }, location.origin);
-      return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
-    } catch (e) {
-      return { ok: false, reason: 'writeback-failed' };
+    const ack = await _previewSendAndWaitAck(opener, {
+      type: 'phymathia-viz-phi-writeback-spec',
+      timestamp,
+      fromSpec,
+      toSpec,
+    }, 'phymathia-viz-phi-writeback-spec-ack', 3500);
+    if (!ack.ok) {
+      return { ok: false, reason: ack.reason || 'writeback-failed', pendingLocalHtml: nextHtml };
     }
+    applyPreviewHtml(nextHtml);
+    return { ok: true, target: 'opener', note: '已改好，并交回主页面写回会话。' };
   };
 
   function boot() {

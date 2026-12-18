@@ -1378,6 +1378,108 @@ export function run() {
       if (!css.includes('.viz-phi-msg-bubble')) throw new Error('缺气泡节点样式');
       return true;
     });
+
+    check('viz-phi：第 1 批隐患修复（可编辑视图占位符抽离还原/保留空白/fromHtml 精确写回/ACK/清错/分类中止）', () => {
+      const b64 = 'data:image/png;base64,' + 'A'.repeat(120);
+      const raw = '<!DOCTYPE html><html><body><pre>  keep  \n\n  indent</pre><script>const s = `line1\n  line2`;</script><img src="' + b64 + '"></body></html>';
+      const prep = sandbox.vizPhiPrepareEditableHtml(raw);
+      if (prep.tokens.length !== 1) throw new Error('应抽离 1 个内联资源');
+      if (prep.view.includes(b64)) throw new Error('可编辑视图不应残留原 base64');
+      if (!prep.view.includes('<pre>  keep  \n\n  indent</pre>')) throw new Error('pre 空白被破坏');
+      if (!prep.view.includes('const s = `line1\n  line2`;')) throw new Error('script 模板字符串空白被破坏');
+      const okRestore = sandbox.vizPhiRestoreInlineTokens(prep.view, prep.tokens, { prefix: prep.prefix });
+      if (!okRestore.ok || okRestore.html !== raw) throw new Error('内联资源还原不一致');
+      const missRestore = sandbox.vizPhiRestoreInlineTokens(prep.view.replace(prep.tokens[0].token, ''), prep.tokens, { prefix: prep.prefix });
+      if (missRestore.ok || !missRestore.missing.length) throw new Error('缺失 token 应拦住');
+      const allowDel = sandbox.vizPhiRestoreInlineTokens(prep.view.replace(prep.tokens[0].token, ''), prep.tokens, { prefix: prep.prefix, allowMissing: true });
+      if (!allowDel.ok) throw new Error('明确删图时应允许缺失 token');
+      const strayRestore = sandbox.vizPhiRestoreInlineTokens(prep.view + '__PM_INLINE_99__', prep.tokens, { prefix: prep.prefix });
+      if (strayRestore.ok || !strayRestore.stray.length) throw new Error('残留未知占位符应拦住');
+
+      // fromHtml 精确匹配：多块时只改对应块，对不上则拒绝
+      const h1 = '<html><body><p>' + 'a'.repeat(120) + '</p></body></html>';
+      const h2 = '<html><body><p>' + 'b'.repeat(120) + '</p></body></html>';
+      const h3 = '<html><body><p>' + 'c'.repeat(120) + '</p></body></html>';
+      const multi = '一\n```html\n' + h1 + '\n```\n二\n```html\n' + h2 + '\n```';
+      const rep2 = sandbox.vizPhiReplaceHtmlBlock(multi, h3, h2);
+      if (!rep2.includes('a'.repeat(120)) || !rep2.includes('c'.repeat(120)) || rep2.includes('b'.repeat(120))) {
+        throw new Error('多块写回未精准替换第 2 块');
+      }
+      const repMiss = sandbox.vizPhiReplaceHtmlBlock(multi, h3, '<html><body><p>' + 'z'.repeat(120) + '</p></body></html>');
+      if (repMiss !== '') throw new Error('多块且原文对不上时应拒绝写回');
+
+      const viz = read('viz-phi.js');
+      if (!viz.includes('_vizPhiClearErrors(st, true)')) throw new Error('写回成功后未按代次清空旧错误');
+      if (!viz.includes('_vizPhiClassifyIntent(text, runSignal)')) throw new Error('分类调用未接 AbortSignal');
+      const preview = read('viz-preview-phi.js');
+      if (!preview.includes('_previewSendAndWaitAck')) throw new Error('预览页写回未接入 ACK 等待');
+      return true;
+    });
+
+    check('viz-phi：第 2 批局部补丁协议（解析/唯一匹配/歧义拦截/整页回落判定）', () => {
+      const base = '<!DOCTYPE html>\n<html>\n<body>\n<button id="a">旧文案</button>\n<p>重复行</p>\n<p>重复行</p>\n</body>\n</html>';
+      const reply = '把按钮文案改成新文案\n<<<<<<< SEARCH\n<button id="a">旧文案</button>\n=======\n<button id="a">新文案</button>\n>>>>>>> REPLACE';
+      const parsed = sandbox.vizPhiParseSearchReplaceBlocks(reply);
+      if (!parsed.ok || parsed.blocks.length !== 1 || !parsed.summary.includes('按钮文案')) {
+        throw new Error('补丁解析失败：' + JSON.stringify(parsed));
+      }
+      const applied = sandbox.vizPhiApplySearchReplace(base, parsed.blocks);
+      if (!applied.ok || !applied.html.includes('新文案') || applied.html.includes('旧文案')) {
+        throw new Error('补丁应用失败');
+      }
+      const amb = sandbox.vizPhiApplySearchReplace(base, [{ search: '<p>重复行</p>', replace: '<p>改</p>' }]);
+      if (amb.ok || amb.reason !== 'ambiguous' || amb.count !== 2) {
+        throw new Error('不唯一匹配未拦截：' + JSON.stringify(amb));
+      }
+      const miss = sandbox.vizPhiApplySearchReplace(base, [{ search: '<p>不存在</p>', replace: '<p>改</p>' }]);
+      if (miss.ok || miss.reason !== 'not-found') throw new Error('未命中未拦截');
+      if (!sandbox.vizPhiShouldUseFullRewrite('帮我重写整个页面', [], 'x'.repeat(3000))) {
+        throw new Error('重构指令应走整页重写');
+      }
+      if (sandbox.vizPhiShouldUseFullRewrite('把按钮改成蓝色', [], 'x'.repeat(3000))) {
+        throw new Error('普通局部修改应优先走补丁');
+      }
+      return true;
+    });
+
+    check('viz-phi：第 3 批改图历史与强问答正则优先', () => {
+      if (sandbox.vizPhiIntent('帮我解释一下红色曲线的位置') !== 'qa') throw new Error('强问答词应压过祈使句与颜色词');
+      if (sandbox.vizPhiIntent('请告诉我为什么这里不显示') !== 'qa') throw new Error('为什么+不显示应判答疑');
+      if (sandbox.vizPhiIntent('让动画默认暂停') !== 'fix') throw new Error('新增改动词应命中 fix');
+      const hist = sandbox.vizPhiFixHistoryMessages([
+        { role: 'user', text: '这个峰是什么？' },
+        { role: 'assistant', kind: 'qa', text: '这是共振峰' },
+        { role: 'user', text: '改成红色' },
+        { role: 'assistant', kind: 'fix', text: '已按你的要求改好，预览已刷新。' },
+        { role: 'user', text: '把刚才说的共振峰标出来' },
+      ]);
+      if (hist.some((m) => m.content.includes('已按你的要求改好'))) throw new Error('改图历史应跳过改图套话');
+      if (!hist.some((m) => m.content.includes('这是共振峰'))) throw new Error('改图历史应保留答疑结论');
+      return true;
+    });
+
+    check('viz-phi：第 4 批防退化校验、diff 统计与重做/对比契约', () => {
+      const prev = '<!DOCTYPE html><html><body>' + '<p>hello</p>\n'.repeat(200) + '<script>const x = 1;</script></body></html>';
+      const badSyntax = '<!DOCTYPE html><html><body><script>const x = ;</script></body></html>';
+      const r1 = sandbox.vizPhiValidateFixedHtml(prev, badSyntax, { instruction: '改一下' });
+      if (r1.ok) throw new Error('经典 script 语法错应被拦下');
+      const modHtml = '<!DOCTYPE html><html><body><script type="module">import x from "./a.js"; await Promise.resolve();</script>' + '<p>hello</p>\n'.repeat(200) + '</body></html>';
+      const r2 = sandbox.vizPhiValidateFixedHtml(prev, modHtml, { instruction: '改一下' });
+      if (!r2.ok) throw new Error('module script 不应误报语法错：' + JSON.stringify(r2));
+      const shrunk = '<!DOCTYPE html><html><body><p>short</p></body></html>';
+      const r3 = sandbox.vizPhiValidateFixedHtml(prev, shrunk, { instruction: '改颜色' });
+      if (!r3.warnings.length) throw new Error('非简化意图的骤降应触发警告');
+      const r4 = sandbox.vizPhiValidateFixedHtml(prev, shrunk, { instruction: '帮我简化页面只保留一段' });
+      if (r4.warnings.length) throw new Error('明确简化意图不应误报骤降警告');
+      const diff = sandbox.vizPhiDiffStats('a\nb\nc', 'a\nx\nc\nd');
+      if (diff.added !== 2 || diff.removed !== 1) throw new Error('diff 统计不符：' + JSON.stringify(diff));
+      const viz = read('viz-phi.js');
+      for (const needle of ['_vizPhiRedo', 'redoStack', '_vizPhiToggleCompare', 'viz-phi-mode-btn', '_vizPhiArmPostFixCheck']) {
+        if (!viz.includes(needle)) throw new Error('第 3-4 批缺契约：' + needle);
+      }
+      return true;
+    });
+
   } finally {
     for (const key of cleanupKeys) {
       try { sandbox.localStorage.removeItem(key); } catch (e) { /* 清理失败不掩盖用例失败 */ }
